@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <gtest/gtest.h>
+#include <map>
 #include <set>
 
 // Mirrors the reference's TestMultiColorCSGMerge: a real boolean CSG merge
@@ -267,4 +268,30 @@ TEST(MultiColorCsgMerge, SingleChildUnionNoMergeLeavesTriColorsUnset) {
     Evaluated e = evalSrc("union() { color([1,0,0,0.5]) cube(1); }");
     ASSERT_EQ(e.bodies.size(), 1u);
     EXPECT_FALSE(e.bodies[0].triColors.has_value());
+}
+
+TEST(MultiColorExport, SameColourBodiesAreNotCutByEachOther) {
+    // A later body used to cut every earlier one, same colour too, before
+    // the pieces of one colour were added back together. Cut-and-re-add
+    // left the cone's pieces touching the cylinder along a line: edges
+    // with four faces, which a slicer reports as open contours. The blue
+    // cube only makes the colours differ, so the per-body path runs.
+    Evaluated e = evalSrc(
+        "color(\"red\") cylinder(d = 20, h = 10, $fn = 72);"
+        "color(\"red\") translate([9, 0, -2]) cylinder(d1 = 5, d2 = 0.2, h = 14, $fn = 72);"
+        "color(\"blue\") translate([40, 0, 0]) cube(5);");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies, nullptr, false, true);
+    ASSERT_EQ(objs.size(), 2u);
+    for (const ExportObject& o : objs) {
+        // Count by position, as a file reader sees it: every edge needs exactly two faces.
+        using P = std::array<float, 3>;
+        auto at = [&](uint32_t i) { return P{o.verts[3 * i], o.verts[3 * i + 1], o.verts[3 * i + 2]}; };
+        std::map<std::pair<P, P>, int> uses;
+        for (size_t t = 0; t < o.tris.size(); t += 3)
+            for (int k = 0; k < 3; ++k) {
+                P a = at(o.tris[t + k]), b = at(o.tris[t + (k + 1) % 3]);
+                ++uses[std::minmax(a, b)];
+            }
+        for (const auto& [edge, n] : uses) EXPECT_EQ(n, 2);
+    }
 }
