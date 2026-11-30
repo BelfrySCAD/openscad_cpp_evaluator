@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -222,10 +223,32 @@ private:
 };
 
 // Insertion-ordered key/value pairs, not a map: object()'s iteration order
-// and `==` are order-sensitive (doc: openscad_evaluator/docs/evaluator.md,
-// the object() entry).
+// is observable (doc: openscad_evaluator/docs/evaluator.md, the object()
+// entry); `==` ignores it (oscEqual).
+//
+// find() scans the pairs, except in an object of kIndexMin keys or more,
+// which builds a hash index at its first lookup: a flat open-addressed table
+// of positions into `items`, sized once from the key count, since an object
+// never changes once built. An object that is never looked up -- most of
+// object()'s intermediates -- never pays for one.
 struct ValueObject {
     std::vector<std::pair<std::string, Value>> items;
+
+    static constexpr size_t kIndexMin = 8;
+
+    ValueObject() = default;
+    explicit ValueObject(std::vector<std::pair<std::string, Value>> pairs) : items(std::move(pairs)) {}
+    ValueObject(const ValueObject& other) : items(other.items) {}   // the index is not copied
+    ValueObject& operator=(const ValueObject&) = delete;
+    ~ValueObject() { delete[] index_.load(std::memory_order_relaxed); }
+
+    const Value* find(std::string_view key) const;
+
+private:
+    const uint32_t* buildIndex() const;
+    // [0] the slot mask, then one slot per bucket: a position in `items`
+    // plus one, 0 when empty. Published once, by compare-and-swap.
+    mutable std::atomic<const uint32_t*> index_{nullptr};
 };
 
 // "undefined" | "bool" | "number" | "string" | "vector" | "object" -- used

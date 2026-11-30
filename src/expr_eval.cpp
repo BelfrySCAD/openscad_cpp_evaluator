@@ -933,9 +933,7 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
     }
     if (const ObjectPtr* o = std::get_if<ObjectPtr>(&obj)) {
         if (const SharedString* key = std::get_if<SharedString>(&idx); key && *o) {
-            for (const auto& [k, v] : (*o)->items) {
-                if (k == *key) return v;
-            }
+            if (const Value* v = (*o)->find(*key)) return *v;
         }
         return Value{};
     }
@@ -949,9 +947,7 @@ Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member) 
         return Value{};
     }
     if (const ObjectPtr* o = std::get_if<ObjectPtr>(&obj); o && *o) {
-        for (const auto& [k, v] : (*o)->items) {
-            if (k == member) return v;
-        }
+        if (const Value* v = (*o)->find(member)) return *v;
         return Value{};
     }
     return Value{};

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
+#include <thread>
 
 using namespace oscadeval;
 
@@ -788,4 +789,56 @@ TEST(SharedStringValue, CopiesShareOneBuffer) {
     EXPECT_EQ(sa.data(), std::get<SharedString>(b).data());
     EXPECT_EQ(sa.data(), std::get<SharedString>(std::get<ListPtr>(l)->items[1]).data());
     EXPECT_TRUE(oscEqual(a, Value{SharedString(std::string(100, 'x'))}));
+}
+
+// -- ValueObject::find -------------------------------------------------------
+
+namespace {
+ObjectPtr objectWithKeys(size_t n) {
+    std::vector<std::pair<std::string, Value>> pairs;
+    for (size_t i = 0; i < n; ++i) pairs.emplace_back("key_" + std::to_string(i), num(static_cast<double>(i)));
+    return std::make_shared<const ValueObject>(std::move(pairs));
+}
+} // namespace
+
+TEST(ObjectFind, FindsEveryKeyAndNoOtherAtEverySize) {
+    // Either side of the threshold, and sizes whose tables fill unevenly.
+    for (size_t n : {0u, 1u, 7u, 8u, 9u, 33u, 1000u}) {
+        const ObjectPtr o = objectWithKeys(n);
+        for (size_t i = 0; i < n; ++i) {
+            const Value* v = o->find("key_" + std::to_string(i));
+            ASSERT_NE(v, nullptr) << n << " " << i;
+            EXPECT_EQ(asNum(*v), static_cast<double>(i));
+        }
+        EXPECT_EQ(o->find("key_" + std::to_string(n)), nullptr) << n;
+        EXPECT_EQ(o->find(""), nullptr) << n;
+        EXPECT_EQ(o->find("key_"), nullptr) << n;
+    }
+}
+
+TEST(ObjectFind, ACopyBuildsItsOwnIndex) {
+    const ObjectPtr o = objectWithKeys(50);
+    ASSERT_NE(o->find("key_3"), nullptr);   // builds o's index
+    const ValueObject copy(*o);
+    const Value* v = copy.find("key_49");
+    ASSERT_NE(v, nullptr);
+    EXPECT_EQ(v, &copy.items[49].second);   // into the copy, not the original
+}
+
+TEST(ObjectFind, ConcurrentFirstLookupsAgree) {
+    for (int round = 0; round < 50; ++round) {
+        const ObjectPtr o = objectWithKeys(200);
+        std::atomic<int> wrong{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t] {
+                for (size_t i = static_cast<size_t>(t); i < 200; i += 3) {
+                    const Value* v = o->find("key_" + std::to_string(i));
+                    if (!v || asNum(*v) != static_cast<double>(i)) ++wrong;
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        ASSERT_EQ(wrong.load(), 0);
+    }
 }
