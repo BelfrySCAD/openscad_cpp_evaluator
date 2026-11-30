@@ -421,3 +421,34 @@ TEST(TailCalls, ShallowNonTailRecursionStillWorksUnderTheDepthGuard) {
     const std::string script = "function fact(n) = n <= 1 ? 1 : n * fact(n - 1);\necho(fact(10));";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 3.6288e+6");
 }
+
+// Building a list at either end, by concat() or by `each`, in both
+// execution paths: correct elements, and linear (quadratic took ~90 s at
+// this size for the prepending forms before listPrepend).
+TEST(TailCalls, AccumulatorListsGrowLinearlyAtEitherEnd) {
+    const std::pair<const char*, bool> forms[] = {
+        {"concat(acc, [i])", true}, {"[each acc, i]", true}, {"concat([i], acc)", false}, {"[i, each acc]", false}};
+    for (bool useVm : {false, true}) {
+        ScopedVm vm(useVm);
+        for (const auto& [form, appends] : forms) {
+            const std::string script = std::string("function f(i, acc) = i == 200000 ? acc : f(i + 1, ") + form +
+                                       ");\nr = f(0, []);\necho(len(r), r[0], r[199999]);";
+            const auto start = std::chrono::steady_clock::now();
+            EXPECT_EQ(runCapturingEcho(script), appends ? "ECHO: 200000, 0, 199999" : "ECHO: 200000, 199999, 0")
+                << form << (useVm ? " (VM)" : " (interpreter)");
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            EXPECT_LT(ms, 15000.0) << form << " took " << ms << "ms -- quadratic again?";
+        }
+    }
+}
+
+TEST(TailCalls, ListsPrependedToTheSameListDoNotSeeEachOther) {
+    for (bool useVm : {false, true}) {
+        ScopedVm vm(useVm);
+        const std::string script = "function f(i, acc) = i == 20 ? acc : f(i + 1, [i, each acc]);\n"
+                                   "a = f(0, []);\nb = concat([100], a);\nc = [200, each a];\nd = concat(a, [300]);\n"
+                                   "echo(b[0], c[0], d[0], d[20], len(a), a[0], b[1], c[1]);";
+        EXPECT_EQ(runCapturingEcho(script), "ECHO: 100, 200, 19, 300, 20, 19, 19, 19") << useVm;
+    }
+}

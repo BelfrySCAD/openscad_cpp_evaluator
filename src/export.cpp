@@ -629,7 +629,13 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             for (size_t n = solids.size(); n-- > 0;) {
                 Solid& s = solids[n];
                 blockers.clear();
+                // A later body of the SAME key is not a blocker: both end up
+                // in one object, and (A - B) + B == A + B. Cutting anyway
+                // and re-adding leaves zero-width seams where the pieces
+                // touch along a line, which a slicer sees as non-manifold
+                // edges (open contours).
                 for (size_t m = n + 1; m < solids.size(); ++m) {
+                    if (keys[m] == keys[n]) continue;
                     if (boxesOverlap(boxes[n], boxes[m])) blockers.push_back(solids[m].man);
                 }
                 manifold::Manifold piece = s.man;

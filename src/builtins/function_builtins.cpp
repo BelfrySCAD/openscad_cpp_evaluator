@@ -1384,13 +1384,20 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
                                 &node.position());
         }
         case BuiltinFnId::Concat: {
-            // Everything after the first argument, appended to the first
-            // when it is a list: listAppend extends its buffer in place when
-            // it can, so an accumulator loop is linear, not quadratic.
+            // Everything else joined onto whichever of the first and last
+            // arguments is the longer list: listAppend/listPrepend extend
+            // its buffer in place when they can, so an accumulator loop is
+            // linear, not quadratic, whichever end it grows at.
             const size_t count = positionalCount(args);
-            const ListPtr* first = count ? std::get_if<ListPtr>(&positionalAt(args, 0)) : nullptr;
+            auto listAt = [&](size_t i) -> const ListPtr* {
+                const ListPtr* l = std::get_if<ListPtr>(&positionalAt(args, i));
+                return l && *l ? l : nullptr;
+            };
+            const ListPtr* first = count ? listAt(0) : nullptr;
+            const ListPtr* last = count > 1 ? listAt(count - 1) : nullptr;
+            const bool prepend = last && (!first || (*last)->items.size() > (*first)->items.size());
             std::vector<Value> out;
-            for (size_t i = (first && *first) ? 1 : 0; i < count; ++i) {
+            for (size_t i = (first && !prepend) ? 1 : 0, end = prepend ? count - 1 : count; i < end; ++i) {
                 const Value& a = positionalAt(args, i);
                 if (const ListPtr* l = std::get_if<ListPtr>(&a); l && *l) {
                     out.insert(out.end(), (*l)->items.begin(), (*l)->items.end());
@@ -1398,7 +1405,8 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
                     out.push_back(a);
                 }
             }
-            if (first && *first) return Value{listAppend(*first, std::move(out))};
+            if (prepend) return Value{listPrepend(std::move(out), *last)};
+            if (first) return Value{listAppend(*first, std::move(out))};
             return listOf(std::move(out));
         }
         case BuiltinFnId::Len: {

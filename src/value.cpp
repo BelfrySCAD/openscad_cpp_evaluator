@@ -741,17 +741,34 @@ void appendEachInto(std::vector<Value>& out, const Value& v) {
 }
 
 void ListBuilder::appendEach(const Value& v) {
-    if (!seed && rest.empty()) {
-        if (const ListPtr* l = std::get_if<ListPtr>(&v); l && *l) {
+    if (const ListPtr* l = std::get_if<ListPtr>(&v); l && *l) {
+        if (!seed && rest.empty() && !tail) {
             seed = *l;
             return;
         }
+        if (!(*l)->items.empty()) {
+            // Held, not copied: if nothing follows, it is prepended to.
+            flushTail();
+            tail = *l;
+            return;
+        }
     }
+    flushTail();
     appendEachInto(rest, v);
 }
 
+void ListBuilder::flushTail() {
+    if (!tail) return;
+    rest.insert(rest.end(), tail->items.begin(), tail->items.end());
+    tail.reset();
+}
+
 ListPtr ListBuilder::finish() {
-    if (seed) return listAppend(seed, std::move(rest));
+    if (seed) {
+        flushTail();
+        return listAppend(seed, std::move(rest));
+    }
+    if (tail) return listPrepend(std::move(rest), tail);
     return makeList(std::move(rest));
 }
 
@@ -767,16 +784,34 @@ struct ListBlock {
 };
 } // namespace
 
-ListPtr makeList(std::vector<Value> items) {
+// A new list viewing slots[front..]: slots[0, front) are spare room for
+// prepending (undef). One allocation for the list and its buffer together.
+ListPtr makeListWithRoom(std::vector<Value> slots, size_t front) {
     auto block = std::make_shared<ListBlock>();
     ListBuffer& buf = block->buffer;
-    buf.v = std::move(items);
+    buf.v = std::move(slots);
+    buf.lo.store(static_cast<uint32_t>(front), std::memory_order_relaxed);
     buf.used.store(static_cast<uint32_t>(buf.v.size()), std::memory_order_relaxed);
     ListItems& view = block->list.items;
     view.buf_ = &buf;
-    view.data_ = buf.v.data();
-    view.n_ = buf.v.size();
+    view.data_ = buf.v.data() + front;
+    view.n_ = buf.v.size() - front;
     return ListPtr(block, &block->list);   // shares the block's ownership
+}
+
+ListPtr makeList(std::vector<Value> items) { return makeListWithRoom(std::move(items), 0); }
+
+// A new list viewing n elements of base's buffer from `data`, keeping alive
+// whatever owns that buffer.
+ListPtr listViewOf(const ListPtr& base, ListBuffer* buf, const Value* data, size_t n) {
+    const ListItems& items = base->items;
+    auto list = std::make_shared<ValueList>();
+    ListItems& view = list->items;
+    view.keep_ = items.keep_ ? items.keep_ : std::shared_ptr<const void>(base);
+    view.buf_ = buf;
+    view.data_ = data;
+    view.n_ = n;
+    return list;
 }
 
 ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra) {
@@ -784,22 +819,18 @@ ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra) {
     if (extra.empty()) return base;
     const ListItems& items = base->items;
     const size_t n = items.n_, k = extra.size();
-    if (ListBuffer* buf = items.buf_; buf && buf->v.capacity() - n >= k && n + k <= UINT32_MAX) {
-        uint32_t expected = static_cast<uint32_t>(n);
-        if (buf->used.compare_exchange_strong(expected, static_cast<uint32_t>(n + k), std::memory_order_acq_rel)) {
-            // This list ended at the buffer's frontier and now owns the
-            // slots after it. Within capacity, push_back never reallocates,
-            // so every other view's elements stay where they are.
-            for (Value& x : extra) buf->v.push_back(std::move(x));
-            auto list = std::make_shared<ValueList>();
-            ListItems& view = list->items;
-            // Keep alive whatever owns the buffer: base's own allocation, or
-            // whatever base itself was keeping.
-            view.keep_ = items.keep_ ? items.keep_ : std::shared_ptr<const void>(base);
-            view.buf_ = buf;
-            view.data_ = buf->v.data();
-            view.n_ = n + k;
-            return list;
+    if (ListBuffer* buf = items.buf_) {
+        const size_t end = static_cast<size_t>(items.data_ - buf->v.data()) + n;
+        if (buf->v.capacity() - end >= k && end + k <= UINT32_MAX) {
+            uint32_t expected = static_cast<uint32_t>(end);
+            if (buf->used.compare_exchange_strong(expected, static_cast<uint32_t>(end + k),
+                                                  std::memory_order_acq_rel)) {
+                // This list ended at the buffer's frontier and now owns the
+                // slots after it. Within capacity, push_back never
+                // reallocates, so every other view's elements stay put.
+                for (Value& x : extra) buf->v.push_back(std::move(x));
+                return listViewOf(base, buf, items.data_, n + k);
+            }
         }
     }
     // Copy: a fresh buffer with half again the room if this list has been
@@ -811,6 +842,36 @@ ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra) {
     for (Value& x : extra) out.push_back(std::move(x));
     ListPtr list = makeList(std::move(out));
     list->items.buf_->fromAppend = true;
+    return list;
+}
+
+ListPtr listPrepend(std::vector<Value>&& extra, const ListPtr& base) {
+    if (!base) return makeList(std::move(extra));
+    if (extra.empty()) return base;
+    const ListItems& items = base->items;
+    const size_t n = items.n_, k = extra.size();
+    if (ListBuffer* buf = items.buf_) {
+        const size_t start = static_cast<size_t>(items.data_ - buf->v.data());
+        uint32_t expected = static_cast<uint32_t>(start);
+        if (start >= k && buf->lo.compare_exchange_strong(expected, static_cast<uint32_t>(start - k),
+                                                          std::memory_order_acq_rel)) {
+            // This list started at the buffer's front frontier and now owns
+            // the k spare slots before it, which no view has ever seen.
+            Value* slot = buf->v.data() + (start - k);
+            for (size_t i = 0; i < k; ++i) slot[i] = std::move(extra[i]);
+            return listViewOf(base, buf, slot, n + k);
+        }
+    }
+    // Copy, as listAppend does, but with the room in front.
+    const bool growing = items.buf_ && items.buf_->fromPrepend;
+    const size_t total = n + k, room = growing ? total / 2 + 1 : 0;
+    std::vector<Value> out;
+    out.reserve(room + total);
+    out.resize(room);
+    for (Value& x : extra) out.push_back(std::move(x));
+    out.insert(out.end(), items.begin(), items.end());
+    ListPtr list = makeListWithRoom(std::move(out), room);
+    list->items.buf_->fromPrepend = true;
     return list;
 }
 
