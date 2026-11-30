@@ -505,3 +505,15 @@ TEST(RenderExpr, TwoPointListIsNotMistakenForAVnf) {
     EXPECT_NE(log[0].find("Unable to convert faces = undef"), std::string::npos) << log[0];
     for (const ColoredBody& b : e.bodies) EXPECT_TRUE(!b.body || b.body->IsEmpty());
 }
+
+TEST(RenderExpr, EveryResultIsTaggedAsGeometry) {
+    // 3D, 2D and empty all lead with _type = "geom".
+    Measured r = runScript("a = render() { cube(1); };\n"
+                           "b = render() { square(1); };\n"
+                           "c = render() { };\n"
+                           "echo(a._type, b._type, c._type, [for (k = a) k][0]);\n"
+                           "echo(supported_feature(\"render-expr\"));");
+    ASSERT_EQ(r.echoes.size(), 2u);
+    EXPECT_EQ(r.echoes[0], "ECHO: \"geom\", \"geom\", \"geom\", \"_type\"");
+    EXPECT_EQ(r.echoes[1], "ECHO: 2");
+}

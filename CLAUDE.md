@@ -1873,9 +1873,13 @@ iteration and `echo()` follow it):
 
 | dim | keys |
 |---|---|
-| 3 | `vertices`, `faces`, `volume`, `area`, `genus`, `boundingbox`, `dim`, `vnf` |
-| 2 | `vertices`, `paths`, `area`, `perimeter`, `boundingbox`, `dim` |
+| 3 | `_type`, `vertices`, `faces`, `volume`, `area`, `genus`, `boundingbox`, `dim`, `vnf` |
+| 2 | `_type`, `vertices`, `paths`, `area`, `perimeter`, `boundingbox`, `dim` |
 | 0 | the 3D key set, all zero, `boundingbox = undef` |
+
+`_type` is always `"geom"`, so a script can tell a measurement from any other
+object without probing for its keys. `supported_feature("render-expr")` is
+**2** from the version that added it (1 before).
 
 `vertices`/`faces` are VNF-shaped — `[x,y,z]` points, 0-based N-gon index lists,
 **clockwise seen from outside** — so they feed `polyhedron()` and BOSL2 unchanged.
