@@ -38,7 +38,10 @@ Value listOf(std::vector<Value> items) {
 Value pointOf(double x, double y, double z) { return listOf({Value{x}, Value{y}, Value{z}}); }
 Value pointOf(double x, double y) { return listOf({Value{x}, Value{y}}); }
 
+// Every render() result, whatever its dim, leads with `_type = "geom"`, so a
+// script can tell a measurement from any other object without probing keys.
 Value objectOfPairs(std::vector<std::pair<std::string, Value>> items) {
+    items.insert(items.begin(), {"_type", Value{std::string("geom")}});
     return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})};
 }
 

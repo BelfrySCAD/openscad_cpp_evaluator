@@ -1014,7 +1014,7 @@ namespace {
 // Guarding on supported_feature() is how a script says so out loud.
 const std::unordered_map<std::string, double>& featureLevels() {
     static const std::unordered_map<std::string, double> levels = {
-        {"render-expr", 1.0},        // render() in expression position
+        {"render-expr", 2.0},        // render() in expression position; 2: its object has _type = "geom"
         {"linear-solve", 1.0},       // linear_solve(A, b) -> {x, det, singular}
         {"levelset", 3.0},           // levelset(field, bounds, isovalue); 2: edge may be a vector; 3: edge alone places a field array
         {"polyhedron-vnf", 1.0},     // polyhedron(vnf) / polyhedron(object)
