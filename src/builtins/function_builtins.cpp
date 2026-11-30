@@ -643,9 +643,9 @@ Value builtinSearch(const CallArgs& args, Evaluator& ev, const oscad::Position* 
     if (std::holds_alternative<double>(needle)) {
         return listOf(indicesWhere(entries.size(), [&](size_t j) { return entryMatches(entries[j], needle); }));
     }
-    if (const std::string* text = std::get_if<std::string>(&needle)) {
+    if (const SharedString* text = std::get_if<SharedString>(&needle)) {
         const std::vector<std::string> chars = utf8Chars(*text);
-        if (const std::string* hayText = std::get_if<std::string>(&haystack)) {
+        if (const SharedString* hayText = std::get_if<SharedString>(&haystack)) {
             const std::vector<std::string> hayChars = utf8Chars(*hayText);
             for (const std::string& c : chars) {
                 collect(indicesWhere(hayChars.size(), [&](size_t j) { return hayChars[j] == c; }), true);
@@ -668,7 +668,7 @@ Value builtinSearch(const CallArgs& args, Evaluator& ev, const oscad::Position* 
             collect(indicesWhere(entries.size(),
                                  [&](size_t j) {
                                      const Value& cell = std::get<ListPtr>(entries[j])->items[column];
-                                     const std::string* s = std::get_if<std::string>(&cell);
+                                     const SharedString* s = std::get_if<SharedString>(&cell);
                                      return s && !s->empty() && utf8CharAt(*s, 0) == c;
                                  }),
                     true);
@@ -752,8 +752,8 @@ Value builtinCross(Evaluator& ev, const ListItems& a, const ListItems& b,
 }
 
 std::string asStringOr(const Value& v, const std::string& fallback) {
-    const std::string* s = std::get_if<std::string>(&v);
-    return s ? *s : fallback;
+    const SharedString* s = std::get_if<SharedString>(&v);
+    return s ? s->str() : fallback;
 }
 
 Value objectOf(std::vector<std::pair<std::string, Value>> items) {
@@ -954,7 +954,7 @@ Value mergeObjectArgs(Evaluator& ev, const std::vector<std::pair<std::optional<s
                 return Value{};
             }
             const Value& key = (*pair)->items[0];
-            if (!std::holds_alternative<std::string>(key)) {
+            if (!std::holds_alternative<SharedString>(key)) {
                 const std::string shape = n == 2 ? "[<" + oscTypeName(key) + ">,value]"
                                                   : "[<" + oscTypeName(key) + ">]";
                 ev.warn(argPrefix + where + shape + "]) The key of the entry is not <string> but <" +
@@ -963,9 +963,9 @@ Value mergeObjectArgs(Evaluator& ev, const std::vector<std::pair<std::optional<s
                 return Value{};
             }
             if (n == 2) {
-                setKey(std::get<std::string>(key), (*pair)->items[1]);
+                setKey(std::get<SharedString>(key), (*pair)->items[1]);
             } else {
-                deleteKey(std::get<std::string>(key));
+                deleteKey(std::get<SharedString>(key));
             }
         }
     }
@@ -1089,7 +1089,7 @@ enum : unsigned {
 unsigned typeBit(const Value& v) {
     if (std::holds_alternative<bool>(v)) return TBool;
     if (std::holds_alternative<double>(v)) return TNum;
-    if (std::holds_alternative<std::string>(v)) return TStr;
+    if (std::holds_alternative<SharedString>(v)) return TStr;
     if (std::holds_alternative<ListPtr>(v)) return TVec;
     if (std::holds_alternative<OscRange>(v)) return TRange;
     if (std::holds_alternative<ClosurePtr>(v)) return TFunc;
@@ -1413,14 +1413,14 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             const Value x = getArg(args, 0, "x", Value{});
             if (const ListPtr* l = std::get_if<ListPtr>(&x); l && *l) return Value{static_cast<double>((*l)->items.size())};
             // Characters, not bytes: the reference reports len("aé—z") as 4.
-            if (const std::string* s = std::get_if<std::string>(&x)) return Value{static_cast<double>(utf8Length(*s))};
+            if (const SharedString* s = std::get_if<SharedString>(&x)) return Value{static_cast<double>(utf8Length(*s))};
             if (const ObjectPtr* o = std::get_if<ObjectPtr>(&x); o && *o) return Value{static_cast<double>((*o)->items.size())};
             return Value{};
         }
         case BuiltinFnId::Str: {
             std::string out;
             for (const Value& a : allPositional(args)) {
-                if (const std::string* s = std::get_if<std::string>(&a)) {
+                if (const SharedString* s = std::get_if<SharedString>(&a)) {
                     out += *s;
                 } else {
                     out += fmtValue(a);
@@ -1461,7 +1461,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
         }
         case BuiltinFnId::Ord: {
             const Value s = getArg(args, 0, "s", Value{});
-            const std::string* str = std::get_if<std::string>(&s);
+            const SharedString* str = std::get_if<SharedString>(&s);
             if (!str || str->empty()) return Value{};
             return Value{static_cast<double>(utf8DecodeFirst(*str))};
         }
@@ -1472,7 +1472,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             return Value{d != nullptr && !std::isnan(*d)};
         }
         case BuiltinFnId::IsBool: return Value{std::holds_alternative<bool>(getArg(args, 0, "x", Value{}))};
-        case BuiltinFnId::IsString: return Value{std::holds_alternative<std::string>(getArg(args, 0, "x", Value{}))};
+        case BuiltinFnId::IsString: return Value{std::holds_alternative<SharedString>(getArg(args, 0, "x", Value{}))};
         case BuiltinFnId::IsList: {
             const Value x = getArg(args, 0, "x", Value{});
             return Value{std::holds_alternative<ListPtr>(x) && std::get<ListPtr>(x) != nullptr};
@@ -1495,7 +1495,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             // A non-string key is an argument-conversion failure in the
             // reference (expected string), so it is undef -- not the "no,
             // that key isn't present" false this used to answer.
-            const std::string* key = std::get_if<std::string>(&keyArg);
+            const SharedString* key = std::get_if<SharedString>(&keyArg);
             if (!key) return Value{};
             for (const auto& [k, v] : (*obj)->items) {
                 if (k == *key) return Value{true};
@@ -1520,7 +1520,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
         }
         case BuiltinFnId::SupportedFeature: {
             const Value name = getArg(args, 0, "feature", Value{});
-            const std::string* s = std::get_if<std::string>(&name);
+            const SharedString* s = std::get_if<SharedString>(&name);
             // A non-string is 0 rather than an error, same as an unknown
             // name: the whole point of this function is that asking is
             // always safe.

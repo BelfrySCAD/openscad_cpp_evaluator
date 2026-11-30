@@ -201,7 +201,7 @@ std::vector<DeclInfo> collectDeclarations(const std::vector<const oscad::ASTNode
             d.name = decl.name->name;
             d.params = paramSignature(decl.parameters);
         }
-        d.origin = n->position().origin.empty() ? mainPath : n->position().origin;
+        d.origin = n->position().origin.empty() ? mainPath : n->position().origin.str();
         d.line = n->position().line;
         decls.push_back(std::move(d));
     }

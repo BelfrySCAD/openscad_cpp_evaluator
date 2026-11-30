@@ -383,7 +383,7 @@ std::shared_ptr<const std::vector<ColoredBody>> transformParts(const std::vector
 
 std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& params,
                                             const std::vector<std::unique_ptr<CSGNode>>& children, const oscad::ASTNode&) {
-    const std::string& name = std::get<std::string>(params.at("name"));
+    const SharedString& name = std::get<SharedString>(params.at("name"));
 
     if (name == "resize") {
         const CallArgs args = valueToCallArgs(params.at("args"));

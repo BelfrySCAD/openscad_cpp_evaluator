@@ -1178,7 +1178,7 @@ CSGParams computeRoofParams(Evaluator& ev, const CallArgs& args, EvalContext& ef
     // would show it; undef means the default.
     const Value methodArg = getArg(args, std::nullopt, "method", Value{});
     std::string method = "voronoi";
-    if (const std::string* name = std::get_if<std::string>(&methodArg)) method = *name;
+    if (const SharedString* name = std::get_if<SharedString>(&methodArg)) method = *name;
     else if (!std::holds_alternative<std::monostate>(methodArg)) method = fmtValue(methodArg);
     if (method != "voronoi" && method != "straight") {
         ev.warn("Unknown roof method '" + method + "'. Using 'voronoi'.", where);
@@ -1209,7 +1209,7 @@ std::vector<ColoredBody> generateRoof(Evaluator& ev, const CSGParams& params, co
     if (cs->ToPolygons().empty()) return {};
 
     try {
-        manifold::Manifold body = std::get<std::string>(params.at("method")) == "straight"
+        manifold::Manifold body = std::get<SharedString>(params.at("method")) == "straight"
                                       ? straightRoof(*cs)
                                       : voronoiRoof(*cs, std::get<double>(params.at("fa")), std::get<double>(params.at("fs")));
         if (body.IsEmpty()) return {};

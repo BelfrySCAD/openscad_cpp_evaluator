@@ -24,6 +24,7 @@
 // and reuse it verbatim, rather than re-serialising a parsed value and
 // losing how the author wrote it (1.500 -> 1.5, 1e3 -> 1000).
 
+#include "shared_string_caster.hpp"
 #include "openscad_cpp_parser/api.hpp"
 #include "openscad_cpp_parser/pretty_print.hpp"
 #include "openscad_cpp_parser/ast/ast_node.hpp"

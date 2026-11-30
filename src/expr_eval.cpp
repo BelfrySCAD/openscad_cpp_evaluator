@@ -39,7 +39,7 @@ std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(s
 std::optional<bool> valueLess(const Value& a, const Value& b) {
     if (const bool* ba = std::get_if<bool>(&a)) return static_cast<int>(*ba) < static_cast<int>(std::get<bool>(b));
     if (const double* da = std::get_if<double>(&a)) return *da < std::get<double>(b);
-    if (const std::string* sa = std::get_if<std::string>(&a)) return *sa < std::get<std::string>(b);
+    if (const SharedString* sa = std::get_if<SharedString>(&a)) return *sa < std::get<SharedString>(b);
 
     const ListPtr& la = std::get<ListPtr>(a);
     const ListPtr& lb = std::get<ListPtr>(b);
@@ -909,7 +909,7 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
         }
         return Value{};
     }
-    if (const std::string* s = std::get_if<std::string>(&obj)) {
+    if (const SharedString* s = std::get_if<SharedString>(&obj)) {
         if (const double* d = std::get_if<double>(&idx)) {
             const int i = static_cast<int>(*d);
             if (i < 0) return Value{};
@@ -932,7 +932,7 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
         return Value{};
     }
     if (const ObjectPtr* o = std::get_if<ObjectPtr>(&obj)) {
-        if (const std::string* key = std::get_if<std::string>(&idx); key && *o) {
+        if (const SharedString* key = std::get_if<SharedString>(&idx); key && *o) {
             for (const auto& [k, v] : (*o)->items) {
                 if (k == *key) return v;
             }

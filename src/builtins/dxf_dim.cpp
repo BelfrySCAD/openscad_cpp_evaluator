@@ -83,12 +83,12 @@ std::optional<std::vector<DxfEntity>> readDxf(const std::string& path, const Pla
 // The file as the script wrote it, for messages.
 std::string fileLabel(const Value& file) {
     if (std::holds_alternative<std::monostate>(file)) return "";
-    if (std::holds_alternative<std::string>(file)) return std::get<std::string>(file);
+    if (std::holds_alternative<SharedString>(file)) return std::get<SharedString>(file);
     return fmtValue(file);
 }
 
 std::string stringOr(const Value& v) {
-    return std::holds_alternative<std::string>(v) ? std::get<std::string>(v) : std::string();
+    return std::holds_alternative<SharedString>(v) ? std::get<SharedString>(v).str() : std::string();
 }
 
 Placement readPlacement(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& node, const char* fn) {

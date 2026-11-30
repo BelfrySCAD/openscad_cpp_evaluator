@@ -350,7 +350,7 @@ std::pair<std::string, int> DebugRepl::frameLocation(int k, const std::vector<Ca
     int curLine = pauseLine;
     for (int i = 0; i < k && i < n; ++i) {
         const oscad::Position* callPos = callStack[static_cast<size_t>(n - 1 - i)].callPosition;
-        curOrigin = callPos ? callPos->origin : sourcePath_;
+        curOrigin = callPos ? callPos->origin.str() : sourcePath_;
         curLine = callPos ? callPos->line : 0;
     }
     return {curOrigin, curLine};

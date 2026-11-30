@@ -22,7 +22,7 @@ Value evalSrc(const std::string& code, Evaluator& ev) {
 double asNum(const Value& v) { return std::get<double>(v); }
 bool asBool(const Value& v) { return std::get<bool>(v); }
 bool isUndef(const Value& v) { return std::holds_alternative<std::monostate>(v); }
-std::string asStr(const Value& v) { return std::get<std::string>(v); }
+std::string asStr(const Value& v) { return std::get<SharedString>(v); }
 const ListItems& asList(const Value& v) { return std::get<ListPtr>(v)->items; }
 
 } // namespace

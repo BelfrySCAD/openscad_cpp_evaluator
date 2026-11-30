@@ -26,7 +26,7 @@ namespace oscadeval {
 // directory, not the process CWD. Shared by every file-reading builtin
 // (import/surface/DXF/SVG), declared in builtins.hpp.
 std::string resolveFilePath(const Value& fileArg, const oscad::ASTNode& node) {
-    const std::string path = std::holds_alternative<std::string>(fileArg) ? std::get<std::string>(fileArg) : fmtValue(fileArg);
+    const std::string path = std::holds_alternative<SharedString>(fileArg) ? std::get<SharedString>(fileArg).str() : fmtValue(fileArg);
     const std::string& origin = node.position().origin;
     std::filesystem::path p(path);
     if (!origin.empty() && p.is_relative()) {
@@ -64,7 +64,7 @@ bool isMeshExt(const std::string& ext) {
 // numbers warns and is ignored; a scale that is not a positive number is 1.
 DxfOptions dxfOptions(Evaluator& ev, const CallArgs& args, const Value& layerArg, const oscad::ASTNode& node) {
     DxfOptions opts;
-    if (const std::string* s = std::get_if<std::string>(&layerArg)) {
+    if (const SharedString* s = std::get_if<SharedString>(&layerArg)) {
         if (!s->empty()) opts.layer = *s;
     } else if (!std::holds_alternative<std::monostate>(layerArg)) {
         opts.layer = fmtValue(layerArg);
@@ -210,8 +210,8 @@ std::vector<Contour2d> importSvg(Evaluator& ev, const CallArgs& args, const Valu
     // A number names "5"; undef (or absent) is no filter.
     const auto filterText = [](const Value& v) -> std::optional<std::string> {
         if (std::holds_alternative<std::monostate>(v)) return std::nullopt;
-        const std::string* s = std::get_if<std::string>(&v);
-        return s ? *s : fmtValue(v);
+        const SharedString* s = std::get_if<SharedString>(&v);
+        return s ? s->str() : fmtValue(v);
     };
     SvgFilter filter;
     filter.id = filterText(getArg(args, std::nullopt, "id", Value{}));
@@ -307,8 +307,8 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
     const std::string path = resolveFilePath(fileArg, node);
     const std::string ext = lowerExt(path);
     if (ext != ".dxf" && ext != ".svg" && !isMeshExt(ext)) {
-        const std::string* given = std::get_if<std::string>(&fileArg);
-        return unsupported(given ? *given : fmtValue(fileArg));
+        const SharedString* given = std::get_if<SharedString>(&fileArg);
+        return unsupported(given ? given->str() : fmtValue(fileArg));
     }
 
     if (!std::filesystem::exists(path)) {
@@ -413,14 +413,14 @@ std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, 
                                          const oscad::ASTNode& node) {
     const auto kindIt = params.find("kind");
     if (kindIt == params.end()) return {};
-    const std::string& kind = std::get<std::string>(kindIt->second);
+    const SharedString& kind = std::get<SharedString>(kindIt->second);
     if (kind == "failed") {
-        ev.emitWarning("ERROR: " + std::get<std::string>(params.at("message")));
+        ev.emitWarning("ERROR: " + std::get<SharedString>(params.at("message")));
         return {};
     }
     if (kind == "missing") {
         // OpenSCAD's own wording, which names a line rather than a file.
-        const std::string& path = std::get<std::string>(params.at("path"));
+        const SharedString& path = std::get<SharedString>(params.at("path"));
         ev.warn(std::get<bool>(params.at("dxf"))
                     ? "Can't open DXF file '" + path + "'."
                     : "Can't open import file '" + path + "', import() at line " +
@@ -430,7 +430,7 @@ std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, 
     }
     if (kind == "region") {
         if (const auto it = params.find("dxfWarnings"); it != params.end())
-            for (const Value& w : std::get<ListPtr>(it->second)->items) ev.warn(std::get<std::string>(w), nullptr);
+            for (const Value& w : std::get<ListPtr>(it->second)->items) ev.warn(std::get<SharedString>(w), nullptr);
         const std::vector<Contour2d> contours = valueToContours(params.at("contours"));
         manifold::Polygons polys;
         polys.reserve(contours.size());

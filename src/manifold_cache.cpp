@@ -80,7 +80,7 @@ std::string canonValue(const Value& v) {
                 return val ? "bT" : "bF";
             } else if constexpr (std::is_same_v<T, double>) {
                 return "d" + hexBits(val);
-            } else if constexpr (std::is_same_v<T, std::string>) {
+            } else if constexpr (std::is_same_v<T, SharedString>) {
                 std::string out = "s";
                 appendLenPrefixed(out, val);
                 return out;

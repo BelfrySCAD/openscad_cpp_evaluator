@@ -214,7 +214,7 @@ CSGParams resolve2d(Evaluator& ev, const oscad::ModularCall& node, EvalContext& 
 
 std::vector<ColoredBody> generate2d(Evaluator&, const CSGParams& params, const std::vector<std::unique_ptr<CSGNode>>&,
                                      const oscad::ASTNode&) {
-    const std::string& name = std::get<std::string>(params.at("name"));
+    const SharedString& name = std::get<SharedString>(params.at("name"));
     manifold::CrossSection cs;
 
     if (name == "circle") {

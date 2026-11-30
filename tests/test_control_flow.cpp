@@ -622,8 +622,8 @@ TEST(ListComprehension, ForIfElseMapsBothBranches) {
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
     ASSERT_EQ(items.size(), 4u);
-    EXPECT_EQ(std::get<std::string>(items[0]), "even");
-    EXPECT_EQ(std::get<std::string>(items[1]), "odd");
+    EXPECT_EQ(std::get<SharedString>(items[0]), "even");
+    EXPECT_EQ(std::get<SharedString>(items[1]), "odd");
 }
 
 // The two tests above assert only the resulting LIST, which an eager
@@ -737,8 +737,8 @@ TEST(ListComprehension, IfElseClauseSyntax) {
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
     ASSERT_EQ(items.size(), 4u);
-    EXPECT_EQ(std::get<std::string>(items[0]), "even");
-    EXPECT_EQ(std::get<std::string>(items[1]), "odd");
+    EXPECT_EQ(std::get<SharedString>(items[0]), "even");
+    EXPECT_EQ(std::get<SharedString>(items[1]), "odd");
 }
 
 TEST(ListComprehension, EachWrappingAForClauseFlattensIt) {

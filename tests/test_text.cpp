@@ -242,7 +242,7 @@ TEST(Fontmetrics, BundledFontFamilyIsLiberationSans) {
     Evaluator ev;
     Value v = asExpr("fontmetrics(size=10)", ev);
     Value font = objGet(v, "font");
-    EXPECT_EQ(std::get<std::string>(objGet(font, "family")), "Liberation Sans");
+    EXPECT_EQ(std::get<SharedString>(objGet(font, "family")), "Liberation Sans");
 }
 
 TEST(Fontmetrics, NominalAscentIsPositive) {
@@ -259,7 +259,7 @@ TEST(Fontmetrics, UnmatchedFontFallsBackToTheBundledOne) {
     // doesn't have must still render, not error.
     Evaluator ev;
     Value v = asExpr("fontmetrics(size=10, font=\"No Such Font Exists Anywhere\")", ev);
-    EXPECT_EQ(std::get<std::string>(objGet(objGet(v, "font"), "family")), "Liberation Sans");
+    EXPECT_EQ(std::get<SharedString>(objGet(objGet(v, "font"), "family")), "Liberation Sans");
 }
 
 // -- shaping ---------------------------------------------------------------

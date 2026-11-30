@@ -548,7 +548,7 @@ std::vector<ColoredBody> generateOffset(Evaluator& ev, const CSGParams& params,
                                          const oscad::ASTNode& node) {
     const std::vector<ColoredBody> bodies = flattenCsgTree(children);
     const double delta = std::get<double>(params.at("delta"));
-    const std::string& join = std::get<std::string>(params.at("join"));
+    const SharedString& join = std::get<SharedString>(params.at("join"));
     const int segs = static_cast<int>(std::get<double>(params.at("segs")));
 
     // 3D children (the dimension rule has already settled on one dimension

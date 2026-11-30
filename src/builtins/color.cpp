@@ -33,7 +33,7 @@ BuiltinWrapParams computeColorParams(Evaluator& ev, const oscad::ModularCall& no
     const Value alphaArg = getArg(args, 1, "alpha");
 
     std::optional<std::array<double, 4>> rgba;
-    if (const std::string* s = std::get_if<std::string>(&cArg)) {
+    if (const SharedString* s = std::get_if<SharedString>(&cArg)) {
         rgba = parseColor(*s);
         if (!rgba) ev.warn("Unable to parse color \"" + *s + "\"", &node.position());
     } else if (const ListPtr* l = std::get_if<ListPtr>(&cArg); l && *l) {
