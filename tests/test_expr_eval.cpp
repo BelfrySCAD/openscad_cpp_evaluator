@@ -33,7 +33,7 @@ TEST(ExprEvalLiterals, NumberBoolStringUndef) {
     EXPECT_DOUBLE_EQ(asNum(evalSrc("42", ev)), 42.0);
     EXPECT_TRUE(asBool(evalSrc("true", ev)));
     EXPECT_FALSE(asBool(evalSrc("false", ev)));
-    EXPECT_EQ(std::get<std::string>(evalSrc("\"hi\"", ev)), "hi");
+    EXPECT_EQ(std::get<SharedString>(evalSrc("\"hi\"", ev)), "hi");
     EXPECT_TRUE(std::holds_alternative<std::monostate>(evalSrc("undef", ev)));
 }
 
@@ -424,7 +424,7 @@ TEST(ExprEvalVectorLiterals, NestedAndMixedTypes) {
     const ListPtr items_list = std::get<ListPtr>(v);
     const auto& items = items_list->items;
     ASSERT_EQ(items.size(), 3u);
-    EXPECT_EQ(std::get<std::string>(items[1]), "a");
+    EXPECT_EQ(std::get<SharedString>(items[1]), "a");
     const ListPtr nested_list = std::get<ListPtr>(items[2]);
     const auto& nested = nested_list->items;
     EXPECT_DOUBLE_EQ(asNum(nested[0]), 2.0);
@@ -518,7 +518,7 @@ TEST(ExprEvalBitwiseOps, NonNumericOperandIsUndefAndWarns) {
 
 TEST(ExprEvalIndexing, StringIndexingValidAndOutOfRange) {
     Evaluator ev;
-    EXPECT_EQ(std::get<std::string>(evalSrc("\"abc\"[1]", ev)), "b");
+    EXPECT_EQ(std::get<SharedString>(evalSrc("\"abc\"[1]", ev)), "b");
     EXPECT_TRUE(std::holds_alternative<std::monostate>(evalSrc("\"abc\"[10]", ev)));
     EXPECT_TRUE(std::holds_alternative<std::monostate>(evalSrc("\"abc\"[-1]", ev)));
 }

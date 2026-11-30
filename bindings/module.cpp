@@ -17,6 +17,7 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/string.h>
 
+#include "shared_string_caster.hpp"
 #include "openscad_cpp_evaluator/colored_body.hpp"
 #include "openscad_cpp_evaluator/csg_node.hpp"
 #include "openscad_cpp_evaluator/eval_context.hpp"
@@ -103,7 +104,7 @@ nb::object valueToPy(const oscadeval::Value& v) {
     if (std::holds_alternative<std::monostate>(v)) return nb::none();
     if (const bool* b = std::get_if<bool>(&v)) return nb::cast(*b);
     if (const double* d = std::get_if<double>(&v)) return nb::cast(*d);
-    if (const std::string* s = std::get_if<std::string>(&v)) return nb::cast(*s);
+    if (const oscadeval::SharedString* s = std::get_if<oscadeval::SharedString>(&v)) return nb::cast(*s);
     if (const oscadeval::ListPtr* lp = std::get_if<oscadeval::ListPtr>(&v)) {
         nb::list out;
         if (*lp)

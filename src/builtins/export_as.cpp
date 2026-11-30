@@ -18,7 +18,7 @@ CSGParams resolveExportAs(Evaluator& ev, const oscad::ModularCall& node, EvalCon
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
     CSGParams params;
     const Value name = getArg(args, 0, "name");
-    const std::string* s = std::get_if<std::string>(&name);
+    const SharedString* s = std::get_if<SharedString>(&name);
     if (s && !s->empty()) params["name"] = *s;
     else ev.warn("export_as() needs a non-empty name string; its children are exported unnamed", &node.position());
     EvalContext blockCtx = ev.blockScope(effCtx);
@@ -32,7 +32,7 @@ std::vector<ColoredBody> generateExportAs(Evaluator&, const CSGParams& params,
     std::vector<ColoredBody> result = flattenCsgTree(children);
     auto it = params.find("name");
     if (it == params.end()) return result;
-    const std::string& name = std::get<std::string>(it->second);
+    const SharedString& name = std::get<SharedString>(it->second);
     for (ColoredBody& b : result) {
         if (!b.exportName) b.exportName = name;
     }
@@ -59,7 +59,7 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& no
         if (c->isBuiltin && c->kind == "export_as") {
             auto it = c->params.find("name");
             if (it != c->params.end() && c->node) {
-                const std::string& name = std::get<std::string>(it->second);
+                const SharedString& name = std::get<SharedString>(it->second);
                 if (merger) {
                     ev.warn("export_as(\"" + name + "\") is inside " + merger->kind + "(), which merges it with " +
                                 "its siblings, so the name is lost",

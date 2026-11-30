@@ -29,7 +29,7 @@ std::string oscTypeName(const Value& v) {
     if (std::holds_alternative<std::monostate>(v)) return "undefined";
     if (std::holds_alternative<bool>(v)) return "bool";
     if (std::holds_alternative<double>(v)) return "number";
-    if (std::holds_alternative<std::string>(v)) return "string";
+    if (std::holds_alternative<SharedString>(v)) return "string";
     if (std::holds_alternative<ListPtr>(v)) return "vector";
     if (std::holds_alternative<ObjectPtr>(v)) return "object";
     // The reference names these too (Value.cc's getTypeName), and its
@@ -102,7 +102,7 @@ double toDoubleLenient(const Value& v) {
 bool truthy(const Value& v) {
     if (const bool* b = std::get_if<bool>(&v)) return *b;
     if (const double* d = std::get_if<double>(&v)) return *d != 0.0; // NaN != 0.0 is true
-    if (const std::string* s = std::get_if<std::string>(&v)) return !s->empty();
+    if (const SharedString* s = std::get_if<SharedString>(&v)) return !s->empty();
     if (const ListPtr* l = std::get_if<ListPtr>(&v)) return *l && !(*l)->items.empty();
     if (const ObjectPtr* o = std::get_if<ObjectPtr>(&v)) return *o && !(*o)->items.empty();
     if (std::holds_alternative<std::monostate>(v)) return false;
@@ -115,7 +115,7 @@ bool oscComparable(const Value& a, const Value& b) {
     if (aBool || bBool) return aBool && bBool;
 
     if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) return true;
-    if (std::holds_alternative<std::string>(a) && std::holds_alternative<std::string>(b)) return true;
+    if (std::holds_alternative<SharedString>(a) && std::holds_alternative<SharedString>(b)) return true;
     if (std::holds_alternative<ListPtr>(a) && std::holds_alternative<ListPtr>(b)) return true;
     return false;
 }
@@ -198,7 +198,7 @@ Value vecCombine(const Value& a, const Value& b, NumericOp numericOp) {
 } // namespace
 
 Value vecAdd(const Value& a, const Value& b) {
-    if (std::holds_alternative<std::string>(a) || std::holds_alternative<std::string>(b)) return Value{};
+    if (std::holds_alternative<SharedString>(a) || std::holds_alternative<SharedString>(b)) return Value{};
     return vecCombine(a, b, [](double x, double y) { return x + y; });
 }
 
@@ -638,7 +638,7 @@ std::string fmtValue(const Value& v) {
         }
         return s + " }";
     }
-    if (const std::string* s = std::get_if<std::string>(&v)) return "\"" + *s + "\"";
+    if (const SharedString* s = std::get_if<SharedString>(&v)) return "\"" + *s + "\"";
     if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v)) {
         // The reference prints a function literal as its own source. Falling
         // back only when the closure has no node, which nothing constructs
@@ -706,7 +706,7 @@ IterableValues expandIterable(const Value& v, const RangeTooManyFn& onTooMany) {
         }
         return IterableValues{std::move(out)};
     }
-    if (const std::string* s = std::get_if<std::string>(&v)) {
+    if (const SharedString* s = std::get_if<SharedString>(&v)) {
         // Characters, not bytes -- `[for (c = "aé—z") c]` yields four.
         std::vector<Value> out;
         for (std::string& ch : utf8Chars(*s)) out.push_back(Value{std::move(ch)});
@@ -733,7 +733,7 @@ void appendEachInto(std::vector<Value>& out, const Value& v) {
     //
     // A number, a boolean and an object stay whole (`[each 5]` is [5]), and
     // undef contributes nothing.
-    if (std::holds_alternative<std::string>(v) || std::holds_alternative<OscRange>(v)) {
+    if (std::holds_alternative<SharedString>(v) || std::holds_alternative<OscRange>(v)) {
         for (const Value& x : expandIterable(v, nullptr)) out.push_back(x);
         return;
     }

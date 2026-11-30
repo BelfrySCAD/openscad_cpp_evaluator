@@ -1101,8 +1101,8 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
         if (!std::holds_alternative<double>(v)) {
             // Skipped like an out-of-range index, and printed unquoted, as
             // OpenSCAD prints it: children(["x", 0]) is child 0.
-            const std::string* s = std::get_if<std::string>(&v);
-            warn("Bad parameter type (" + (s ? *s : fmtValue(v)) +
+            const SharedString* s = std::get_if<SharedString>(&v);
+            warn("Bad parameter type (" + (s ? s->str() : fmtValue(v)) +
                      ") for children, only accept: empty, number, vector, range.",
                  currentWarnEntry());
             continue;

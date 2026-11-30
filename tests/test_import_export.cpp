@@ -781,7 +781,7 @@ TEST(ImportExpressionContext, JsonReturnsNativeValues) {
     const auto& obj = std::get<ObjectPtr>(v)->items;
     ASSERT_EQ(obj.size(), 4u);
     EXPECT_EQ(obj[0].first, "name");
-    EXPECT_EQ(std::get<std::string>(obj[0].second), "x");
+    EXPECT_EQ(std::get<SharedString>(obj[0].second), "x");
     EXPECT_EQ(obj[1].first, "n");
     EXPECT_DOUBLE_EQ(std::get<double>(obj[1].second), 3.0);
     const auto& nested = std::get<ObjectPtr>(obj[2].second)->items;

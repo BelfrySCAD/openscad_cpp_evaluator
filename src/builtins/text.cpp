@@ -26,8 +26,8 @@ namespace oscadeval {
 
 namespace {
 std::string asStringOr(const Value& v, const std::string& fallback) {
-    const std::string* s = std::get_if<std::string>(&v);
-    return s ? *s : fallback;
+    const SharedString* s = std::get_if<SharedString>(&v);
+    return s ? s->str() : fallback;
 }
 } // namespace
 
@@ -49,7 +49,7 @@ CSGParams resolveText(Evaluator& ev, const oscad::ModularCall& node, EvalContext
     const Value textArg = getArg(args, 0, "text", Value{std::string("")});
     // A non-string draws nothing, with the reference's warning; undef is
     // silent.
-    if (!std::holds_alternative<std::string>(textArg) && !std::holds_alternative<std::monostate>(textArg))
+    if (!std::holds_alternative<SharedString>(textArg) && !std::holds_alternative<std::monostate>(textArg))
         ev.warn("text(..., text=" + fmtValue(textArg) + ") Invalid type: expected string, found " + oscTypeName(textArg),
                 &node.position());
     const std::string text = asStringOr(textArg, "");

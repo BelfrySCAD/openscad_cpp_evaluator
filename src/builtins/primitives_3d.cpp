@@ -496,7 +496,7 @@ CSGParams resolveSphere(Evaluator& ev, const oscad::ModularCall& node, EvalConte
 
     const Value styleArg = getArg(args, 2, "style", Value{});
     std::string style = "orig";
-    if (const std::string* sv = std::get_if<std::string>(&styleArg)) {
+    if (const SharedString* sv = std::get_if<SharedString>(&styleArg)) {
         static const std::set<std::string> known{"orig", "aligned", "stagger", "octa", "icosa"};
         if (known.count(*sv)) {
             style = *sv;

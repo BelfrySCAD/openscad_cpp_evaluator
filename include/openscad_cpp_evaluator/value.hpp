@@ -1,6 +1,7 @@
 #pragma once
 
 #include "openscad_cpp_evaluator/osc_range.hpp"
+#include "openscad_cpp_parser/shared_string.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -27,6 +28,10 @@ struct Closure;
 using ListPtr = std::shared_ptr<const ValueList>;
 using ObjectPtr = std::shared_ptr<const ValueObject>;
 using ClosurePtr = std::shared_ptr<const Closure>;
+// A string value: copying one shares its characters (see SharedString), so
+// passing a string through variables, arguments, lists and objects never
+// copies it.
+using SharedString = oscad::SharedString;
 
 // The OpenSCAD dynamic value type. `bool` is a distinct alternative from
 // `double` throughout the evaluator -- never implicitly coerced, unlike
@@ -42,7 +47,7 @@ using ClosurePtr = std::shared_ptr<const Closure>;
 using Value = std::variant<std::monostate, // undef
                             bool,
                             double, // OpenSCAD has one numeric type
-                            std::string,
+                            SharedString,
                             ListPtr,
                             OscRange,
                             ObjectPtr,

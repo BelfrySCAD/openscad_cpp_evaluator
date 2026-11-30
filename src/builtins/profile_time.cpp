@@ -16,10 +16,11 @@ std::string fmtMs(double ms) {
 }
 
 std::string profileLabel(const Value& label, const oscad::Position& pos) {
-    if (const std::string* s = std::get_if<std::string>(&label)) return *s;
+    if (const SharedString* s = std::get_if<SharedString>(&label)) return *s;
     if (!std::holds_alternative<std::monostate>(label)) return fmtValue(label);
     std::string where = "line " + std::to_string(pos.line);
-    if (!pos.origin.empty()) where += " of " + pos.origin.substr(pos.origin.find_last_of("/\\") + 1);
+    const std::string& origin = pos.origin;
+    if (!origin.empty()) where += " of " + origin.substr(origin.find_last_of("/\\") + 1);
     return where;
 }
 

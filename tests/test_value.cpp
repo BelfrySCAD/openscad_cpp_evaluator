@@ -346,15 +346,15 @@ TEST(ExpandIterable, ObjectExpandsToItsKeys) {
     auto obj = std::make_shared<const ValueObject>(ValueObject{{{"a", num(1)}, {"b", num(2)}}});
     auto items = expandIterable(Value{obj});
     ASSERT_EQ(items.size(), 2u);
-    EXPECT_EQ(std::get<std::string>(items[0]), "a");
-    EXPECT_EQ(std::get<std::string>(items[1]), "b");
+    EXPECT_EQ(std::get<SharedString>(items[0]), "a");
+    EXPECT_EQ(std::get<SharedString>(items[1]), "b");
 }
 
 TEST(ExpandIterable, StringExpandsToItsCharacters) {
     auto items = expandIterable(Value{std::string("ab")});
     ASSERT_EQ(items.size(), 2u);
-    EXPECT_EQ(std::get<std::string>(items[0]), "a");
-    EXPECT_EQ(std::get<std::string>(items[1]), "b");
+    EXPECT_EQ(std::get<SharedString>(items[0]), "a");
+    EXPECT_EQ(std::get<SharedString>(items[1]), "b");
 }
 
 TEST(ExpandIterable, BareScalarWrapsToSingleElementList) {
@@ -775,4 +775,17 @@ TEST(ListGrowth, PrependedListsKeepTheirOwnElementsAndBranchSafely) {
     EXPECT_EQ(asNum(d->items[0]), 49);
     EXPECT_EQ(asNum(d->items[50]), -1);
     EXPECT_EQ(acc->items.size(), 50u);
+}
+
+// -- SharedString ----------------------------------------------------------
+
+TEST(SharedStringValue, CopiesShareOneBuffer) {
+    // Long enough that a std::string copy would allocate its own buffer.
+    const Value a{SharedString(std::string(100, 'x'))};
+    const Value b = a;
+    const Value l = list({a, b});
+    const auto& sa = std::get<SharedString>(a);
+    EXPECT_EQ(sa.data(), std::get<SharedString>(b).data());
+    EXPECT_EQ(sa.data(), std::get<SharedString>(std::get<ListPtr>(l)->items[1]).data());
+    EXPECT_TRUE(oscEqual(a, Value{SharedString(std::string(100, 'x'))}));
 }
