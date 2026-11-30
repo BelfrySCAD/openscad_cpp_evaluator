@@ -716,3 +716,63 @@ TEST(ListAppend, EmptyExtraAndNullBase) {
     EXPECT_EQ(listAppend(base, {}), base);
     EXPECT_EQ(nums(listAppend(nullptr, one(5))), (std::vector<double>{5}));
 }
+
+// -- listAppend / listPrepend ---------------------------------------------
+
+namespace {
+// How many of `steps` extensions of a list, one element at a time, reused
+// the previous list's buffer rather than copying it.
+template <class Extend>
+int inPlaceSteps(int steps, Extend extend) {
+    ListPtr acc = makeList();
+    int inPlace = 0;
+    for (int i = 0; i < steps; ++i) {
+        ListPtr next = extend(acc, i);
+        if (!acc->items.empty() &&
+            (next->items.data() == acc->items.data() || next->items.data() + 1 == acc->items.data()))
+            ++inPlace;
+        acc = next;
+    }
+    return inPlace;
+}
+} // namespace
+
+TEST(ListGrowth, RepeatedPrependReusesTheBufferAsAppendDoes) {
+    const int app = inPlaceSteps(1000, [](const ListPtr& acc, int i) { return listAppend(acc, {num(i)}); });
+    const int pre = inPlaceSteps(1000, [](const ListPtr& acc, int i) { return listPrepend({num(i)}, acc); });
+    // Copies happen only when the room runs out: O(log n) of them.
+    EXPECT_GT(app, 970);
+    EXPECT_GT(pre, 970);
+}
+
+TEST(ListGrowth, PrependedListsKeepTheirOwnElementsAndBranchSafely) {
+    ListPtr acc = makeList();
+    std::vector<ListPtr> history;
+    for (int i = 0; i < 50; ++i) {
+        acc = listPrepend({num(i)}, acc);
+        history.push_back(acc);
+    }
+    // Two lists prepended to the same list: the second cannot claim the
+    // slot the first took, so it copies, and neither sees the other.
+    ListPtr b = listPrepend({num(100)}, acc);
+    ListPtr c = listPrepend({num(200)}, acc);
+    EXPECT_EQ(asNum(b->items[0]), 100);
+    EXPECT_EQ(asNum(c->items[0]), 200);
+    ASSERT_EQ(b->items.size(), 51u);
+    ASSERT_EQ(c->items.size(), 51u);
+    for (size_t i = 0; i < 50; ++i) {
+        EXPECT_EQ(asNum(b->items[i + 1]), 49 - static_cast<double>(i));
+        EXPECT_EQ(asNum(c->items[i + 1]), 49 - static_cast<double>(i));
+    }
+    // Every earlier list still holds exactly what it held.
+    for (size_t j = 0; j < history.size(); ++j) {
+        ASSERT_EQ(history[j]->items.size(), j + 1);
+        for (size_t i = 0; i <= j; ++i) EXPECT_EQ(asNum(history[j]->items[i]), static_cast<double>(j - i));
+    }
+    // And a prepend-grown list can still be appended to.
+    ListPtr d = listAppend(acc, {num(-1)});
+    EXPECT_EQ(d->items.size(), 51u);
+    EXPECT_EQ(asNum(d->items[0]), 49);
+    EXPECT_EQ(asNum(d->items[50]), -1);
+    EXPECT_EQ(acc->items.size(), 50u);
+}

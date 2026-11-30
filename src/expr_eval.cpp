@@ -374,7 +374,21 @@ Value Evaluator::evalListLiteral(const oscad::ListComprehension& node, EvalConte
             first = 1;
         }
     }
-    for (size_t i = first; i < node.elements.size(); ++i) evalListElement(*node.elements[i], ctx, list.rest);
+    // `[..., each acc]`: likewise end AS acc, prepending what came before.
+    size_t end = node.elements.size();
+    const oscad::ListCompEach* lastEach = nullptr;
+    if (end > first && node.elements[end - 1]->kind() == oscad::NodeKind::ListCompEach) {
+        auto& n = static_cast<const oscad::ListCompEach&>(*node.elements[end - 1]);
+        if (!isListCompClauseKind(n.body->kind())) {
+            lastEach = &n;
+            --end;
+        }
+    }
+    for (size_t i = first; i < end; ++i) evalListElement(*node.elements[i], ctx, list.rest);
+    if (lastEach) {
+        checkDebug(*lastEach, ctx, /*forced=*/false, /*exprLevel=*/true);
+        list.appendEach(evalExpr(static_cast<const oscad::Expression&>(*lastEach->body), ctx));
+    }
     return Value{list.finish()};
 }
 

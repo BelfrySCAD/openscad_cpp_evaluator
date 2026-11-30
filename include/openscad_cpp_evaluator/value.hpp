@@ -101,26 +101,32 @@ inline std::shared_ptr<TrailView<Value>> capturedLetTrail(const Closure& c) {
     return std::static_pointer_cast<TrailView<Value>>(c.capturedLet);
 }
 
-// A list's elements: a read-only view of the first `size()` elements of a
-// buffer that other lists may share. Lists that are prefixes of one another
-// share one buffer, which is what makes repeated appending cheap: `acc`
-// and `concat(acc, [x])` are the same buffer, the second one element
-// longer (listAppend). Defined after Value so both can hold Value by value
-// -- the standard recursive-variant pattern.
+// A list's elements: a read-only view of a run of a buffer that other lists
+// may share. Lists that are prefixes or suffixes of one another share one
+// buffer, which is what makes repeated appending and prepending cheap: `acc`
+// and `concat(acc, [x])` are the same buffer, the second one element longer
+// (listAppend); `acc` and `concat([x], acc)` likewise, the second starting
+// one slot earlier (listPrepend). Defined after Value so both can hold Value
+// by value -- the standard recursive-variant pattern.
 //
 // The buffer only ever grows within the capacity it was given, so element
 // addresses never move while any view of it is alive, and an element, once
-// written, is never changed. `used` is how far the longest view reaches;
-// only a list ending exactly there may extend it, claiming the new slots
-// with one compare-and-swap, so two lists sharing a prefix can never write
-// the same slot (the loser copies).
+// written, is never changed. `lo` and `used` bound the slots any view
+// reaches; only a list starting exactly at `lo` may extend it downwards, and
+// only one ending exactly at `used` may extend it upwards, each claiming its
+// new slots with one compare-and-swap, so two lists sharing elements can
+// never write the same slot (the loser copies). Slots below `lo` are spare
+// room for prepending: undef, and seen by no view.
 struct ListBuffer {
     std::vector<Value> v;      // never reallocated once a list views it
-    std::atomic<uint32_t> used{0};   // with fromAppend, packs into one word
-    // Set when this buffer came from appending: a list that was appended
-    // to once is likely to be again, so ITS copies grow geometrically,
-    // while a one-off concat's result is allocated at exactly its size.
+    std::atomic<uint32_t> lo{0};     // first slot any view reaches
+    std::atomic<uint32_t> used{0};   // one past the last slot any view reaches
+    // Set when this buffer came from appending (prepending): a list that was
+    // extended at one end once is likely to be again at the same end, so ITS
+    // copies get half again their size of room at that end, while a one-off
+    // concat's result is allocated at exactly its size.
     bool fromAppend = false;
+    bool fromPrepend = false;
 };
 
 // A list's elements: the first `size()` of a buffer. A list made by
@@ -156,6 +162,9 @@ private:
     size_t n_ = 0;
     friend ListPtr makeList(std::vector<Value> items);
     friend ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra);
+    friend ListPtr listPrepend(std::vector<Value>&& extra, const ListPtr& base);
+    friend ListPtr makeListWithRoom(std::vector<Value> slots, size_t front);
+    friend ListPtr listViewOf(const ListPtr& base, ListBuffer* buf, const Value* data, size_t n);
 };
 
 struct ValueList {
@@ -177,17 +186,34 @@ inline ListPtr makeList() { return makeList(std::vector<Value>{}); }
 // its own elements.
 ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra);
 
+// `extra` followed by `base`: listAppend's mirror image, sharing base's
+// buffer whenever base is the earliest-starting list using it and the
+// buffer has room in front -- so f(i, concat([x], acc)) and
+// f(i, [x, each acc]) are linear too.
+ListPtr listPrepend(std::vector<Value>&& extra, const ListPtr& base);
+
 // Builds a list literal or comprehension result from its contributions. When
 // the first contribution is `each <a list>`, the result starts AS that list
 // and everything after it is appended with listAppend -- so the other
 // accumulator idiom, f(i, [each acc, x]), extends acc in place just as
-// concat(acc, [x]) does, instead of copying it.
+// concat(acc, [x]) does, instead of copying it. Failing that, when the LAST
+// contribution is `each <a list>`, everything before it is prepended to that
+// list with listPrepend, so f(i, [x, each acc]) extends acc in place too.
+// Only the interpreter writes `rest` directly, and only before its last
+// appendEach.
 struct ListBuilder {
     ListPtr seed;              // the list an `each` started from, if any
     std::vector<Value> rest;   // everything contributed after it
-    void push(Value v) { rest.push_back(std::move(v)); }
+    ListPtr tail;              // an `each` list contributed last, so far
+    void push(Value v) {
+        flushTail();
+        rest.push_back(std::move(v));
+    }
     void appendEach(const Value& v);   // as appendEachInto
     ListPtr finish();
+
+private:
+    void flushTail();          // tail stops being last: copy it into rest
 };
 
 // Insertion-ordered key/value pairs, not a map: object()'s iteration order
