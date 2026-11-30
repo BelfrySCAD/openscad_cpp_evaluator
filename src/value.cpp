@@ -3,6 +3,7 @@
 #include "openscad_cpp_evaluator/format_closure.hpp"
 #include "openscad_cpp_evaluator/utf8.hpp"
 
+#include <bit>
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -67,10 +68,9 @@ bool oscEqual(const Value& a, const Value& b) {
         const auto& pb = (*ob)->items;
         if (pa.size() != pb.size()) return false;
         // Key order does not matter (OpenSCAD 2026.11, upstream #7176).
-        // ponytail: O(n^2) key match; objects are small, index it if one isn't.
         for (const auto& [key, val] : pa) {
-            const auto it = std::find_if(pb.begin(), pb.end(), [&key](const auto& kv) { return kv.first == key; });
-            if (it == pb.end() || !oscEqual(val, it->second)) return false;
+            const Value* other = (*ob)->find(key);
+            if (!other || !oscEqual(val, *other)) return false;
         }
         return true;
     }
@@ -770,6 +770,37 @@ ListPtr ListBuilder::finish() {
     }
     if (tail) return listPrepend(std::move(rest), tail);
     return makeList(std::move(rest));
+}
+
+const uint32_t* ValueObject::buildIndex() const {
+    const size_t mask = std::bit_ceil(2 * items.size()) - 1;   // load factor at most 1/2
+    auto* table = new uint32_t[mask + 2]();
+    table[0] = static_cast<uint32_t>(mask);
+    for (size_t i = 0; i < items.size(); ++i) {
+        size_t h = std::hash<std::string_view>{}(items[i].first) & mask;
+        while (table[1 + h]) h = (h + 1) & mask;
+        table[1 + h] = static_cast<uint32_t>(i + 1);
+    }
+    const uint32_t* expected = nullptr;
+    if (index_.compare_exchange_strong(expected, table, std::memory_order_acq_rel)) return table;
+    delete[] table;   // another thread built it first
+    return expected;
+}
+
+const Value* ValueObject::find(std::string_view key) const {
+    if (items.size() < kIndexMin) {
+        for (const auto& [k, v] : items) {
+            if (k == key) return &v;
+        }
+        return nullptr;
+    }
+    const uint32_t* table = index_.load(std::memory_order_acquire);
+    if (!table) table = buildIndex();
+    const size_t mask = table[0];
+    for (size_t h = std::hash<std::string_view>{}(key) & mask; const uint32_t slot = table[1 + h]; h = (h + 1) & mask) {
+        if (items[slot - 1].first == key) return &items[slot - 1].second;
+    }
+    return nullptr;
 }
 
 const Value& ListItems::at(size_t i) const {

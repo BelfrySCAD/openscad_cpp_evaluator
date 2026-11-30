@@ -1497,10 +1497,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             // that key isn't present" false this used to answer.
             const SharedString* key = std::get_if<SharedString>(&keyArg);
             if (!key) return Value{};
-            for (const auto& [k, v] : (*obj)->items) {
-                if (k == *key) return Value{true};
-            }
-            return Value{false};
+            return Value{(*obj)->find(*key) != nullptr};
         }
         // The OpenSCAD release we track. version_num() is that same
         // year/month/day folded as y * 10000 + m * 100 + d, exactly like the

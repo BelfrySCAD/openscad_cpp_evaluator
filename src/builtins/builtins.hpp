@@ -98,10 +98,7 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies);
 inline const Value* objectFieldOrNull(const Value& v, const std::string& key) {
     const ObjectPtr* o = std::get_if<ObjectPtr>(&v);
     if (!o || !*o) return nullptr;
-    for (const std::pair<std::string, Value>& kv : (*o)->items) {
-        if (kv.first == key) return &kv.second;
-    }
-    return nullptr;
+    return (*o)->find(key);
 }
 inline bool isObject(const Value& v) {
     const ObjectPtr* o = std::get_if<ObjectPtr>(&v);
