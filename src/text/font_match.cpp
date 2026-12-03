@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/font_match.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -48,12 +49,11 @@ bool isDir(const fs::path& p) {
 }
 
 void addDir(std::vector<std::string>& out, const fs::path& p) {
-    if (isDir(p)) out.push_back(p.string());
+    if (isDir(p)) out.push_back(oscad::utf8FromPath(p));
 }
 
 std::string envOr(const char* name, const std::string& fallback) {
-    const char* v = std::getenv(name);
-    return v ? std::string(v) : fallback;
+    return oscad::getenvUtf8(name).value_or(fallback);
 }
 
 } // namespace
@@ -234,19 +234,19 @@ std::vector<std::string> systemFontDirs() {
     addDir(dirs, "/System/Library/Fonts/Supplemental");
     addDir(dirs, "/Library/Fonts");
     addDir(dirs, "/Network/Library/Fonts");
-    if (!home.empty()) addDir(dirs, fs::path(home) / "Library" / "Fonts");
+    if (!home.empty()) addDir(dirs, oscad::pathFromUtf8(home) / "Library" / "Fonts");
 #elif defined(_WIN32)
-    addDir(dirs, fs::path(envOr("SystemRoot", "C:\\Windows")) / "Fonts");
+    addDir(dirs, oscad::pathFromUtf8(envOr("SystemRoot", "C:\\Windows")) / "Fonts");
     const std::string localApp = envOr("LOCALAPPDATA", "");
-    if (!localApp.empty()) addDir(dirs, fs::path(localApp) / "Microsoft" / "Windows" / "Fonts");
+    if (!localApp.empty()) addDir(dirs, oscad::pathFromUtf8(localApp) / "Microsoft" / "Windows" / "Fonts");
 #else
     addDir(dirs, "/usr/share/fonts");
     addDir(dirs, "/usr/local/share/fonts");
     // Flatpak exposes the host's fonts here; harmless to look elsewhere.
     addDir(dirs, "/run/host/fonts");
     if (!home.empty()) {
-        addDir(dirs, fs::path(home) / ".fonts");
-        addDir(dirs, fs::path(home) / ".local" / "share" / "fonts");
+        addDir(dirs, oscad::pathFromUtf8(home) / ".fonts");
+        addDir(dirs, oscad::pathFromUtf8(home) / ".local" / "share" / "fonts");
     }
 #endif
 
@@ -258,7 +258,7 @@ std::vector<std::string> systemFontDirs() {
 #endif
     for (const std::string& p : splitOn(envOr("OPENSCAD_FONT_PATH", ""), sep)) {
         const std::string t = trim(p);
-        if (!t.empty()) addDir(dirs, t);
+        if (!t.empty()) addDir(dirs, oscad::pathFromUtf8(t));
     }
     return dirs;
 }
@@ -271,14 +271,14 @@ std::vector<std::string> findFontFiles() {
         // aborting the whole walk; the error_code overloads keep a
         // vanishing file (a font installed or removed mid-scan) from
         // throwing out of a render.
-        fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
+        fs::recursive_directory_iterator it(oscad::pathFromUtf8(dir), fs::directory_options::skip_permission_denied, ec);
         if (ec) continue;
         for (fs::recursive_directory_iterator end; it != end; it.increment(ec)) {
             if (ec) break;
             if (!it->is_regular_file(ec) || ec) continue;
-            const std::string ext = lower(it->path().extension().string());
+            const std::string ext = lower(oscad::utf8FromPath(it->path().extension()));
             if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") {
-                files.push_back(it->path().string());
+                files.push_back(oscad::utf8FromPath(it->path()));
             }
         }
     }

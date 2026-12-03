@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/debug_repl.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/value.hpp"
@@ -31,11 +32,11 @@ extern "C" void handleSigint(int) {
 
 std::string realpath(const std::string& path) {
     std::error_code ec;
-    std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
-    return ec ? path : resolved.string();
+    std::filesystem::path resolved = std::filesystem::weakly_canonical(oscad::pathFromUtf8(path), ec);
+    return ec ? path : oscad::utf8FromPath(resolved);
 }
 
-std::string basename(const std::string& path) { return std::filesystem::path(path).filename().string(); }
+std::string basename(const std::string& path) { return oscad::utf8FromPath(oscad::pathFromUtf8(path).filename()); }
 
 const DeclInfo* findDecl(const std::vector<DeclInfo>& decls, const std::string& name) {
     for (const DeclInfo& d : decls) {
@@ -57,7 +58,7 @@ void printDecls(std::ostream& out, const std::vector<DeclInfo>& decls, const cha
 
 std::vector<std::string> readLines(const std::string& path) {
     std::vector<std::string> lines;
-    std::ifstream file(path);
+    std::ifstream file(oscad::pathFromUtf8(path));
     if (file) {
         std::string line;
         while (std::getline(file, line)) lines.push_back(line);

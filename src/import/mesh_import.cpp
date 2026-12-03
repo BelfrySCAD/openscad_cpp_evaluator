@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/mesh_import.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
@@ -18,7 +19,7 @@ namespace oscadeval {
 namespace {
 
 std::vector<uint8_t> readWholeFile(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
     if (!in) throw std::runtime_error("could not open '" + path + "'");
     in.seekg(0, std::ios::end);
     const auto size = in.tellg();

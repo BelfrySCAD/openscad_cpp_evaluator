@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/export.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
@@ -75,7 +76,7 @@ void writeStl(const std::string& path, const std::vector<ColoredBody>& bodies) {
 
     const size_t triCount = mesh->triVerts.size() / 3;
 
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(oscad::pathFromUtf8(path), std::ios::binary);
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
     char header[80] = {};
@@ -149,7 +150,7 @@ void writeObj(const std::string& path, const std::vector<ExportObject>& objects)
         }
     }
 
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     if (!materials.empty()) out << "mtllib " << mtlName << "\n\n";
 
@@ -201,7 +202,7 @@ void writeObj(const std::string& path, const std::vector<ExportObject>& objects)
     out.close();
 
     if (materials.empty()) return;
-    std::ofstream mtl(mtlPath);
+    std::ofstream mtl(oscad::pathFromUtf8(mtlPath));
     if (!mtl) throw std::runtime_error("Could not open '" + mtlPath + "' for writing");
     for (size_t i = 0; i < materials.size(); ++i) {
         const auto& c = materials[i];
@@ -218,7 +219,7 @@ void writeOff(const std::string& path, const std::vector<ColoredBody>& bodies) {
     std::optional<manifold::MeshGL> mesh = composeMesh(bodies);
     if (!mesh) throw std::runtime_error("No geometry to export");
 
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
     const size_t vertCount = mesh->vertProperties.size() / mesh->numProp;
@@ -708,7 +709,7 @@ void writeStlAscii(const std::string& path, const std::vector<ColoredBody>& bodi
     std::optional<manifold::MeshGL> mesh = composeMesh(bodies);
     if (!mesh) throw std::runtime_error("No geometry to export");
 
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
     const auto vertexAt = [&](uint32_t vertIndex) -> Vec3f {
@@ -779,7 +780,7 @@ void writePly(const std::string& path, const std::vector<ExportObject>& objects)
         }
     }
 
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(oscad::pathFromUtf8(path), std::ios::binary);
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     out << "ply\n"
         << "format binary_little_endian 1.0\n"
@@ -836,7 +837,7 @@ FaceColors faceColors(const ExportObject& o) {
 } // namespace
 
 void writeVrml(const std::string& path, const std::vector<ExportObject>& objects) {
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     out << "#VRML V2.0 utf8\n# Written by BelfrySCAD\n\n";
     for (const ExportObject& o : objects) {
@@ -875,7 +876,7 @@ void writeVrml(const std::string& path, const std::vector<ExportObject>& objects
 }
 
 void writeX3d(const std::string& path, const std::vector<ExportObject>& objects) {
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     out << "<!DOCTYPE X3D PUBLIC \"ISO//Web3D//DTD X3D 3.3//EN\" "
@@ -930,7 +931,7 @@ void writeX3d(const std::string& path, const std::vector<ExportObject>& objects)
 // The material table is global, so two objects sharing a colour share one
 // material entry rather than each declaring its own.
 void writeAmf(const std::string& path, const std::vector<ExportObject>& objects) {
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
     std::vector<std::array<float, 4>> materials;
@@ -1087,7 +1088,7 @@ void writeStlMesh(const std::string& path, const manifold::MeshGL& mesh, bool as
     const size_t triCount = mesh.triVerts.size() / 3;
 
     if (ascii) {
-        std::ofstream out(path);
+        std::ofstream out(oscad::pathFromUtf8(path));
         if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
         const auto fmt = [](const Vec3f& v) { return formatG6(v.x) + " " + formatG6(v.y) + " " + formatG6(v.z); };
         out << "solid OpenSCAD_Model\n";
@@ -1104,7 +1105,7 @@ void writeStlMesh(const std::string& path, const manifold::MeshGL& mesh, bool as
         return;
     }
 
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(oscad::pathFromUtf8(path), std::ios::binary);
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     char header[80] = {};
     out.write(header, sizeof(header));
@@ -1123,7 +1124,7 @@ void writeStlMesh(const std::string& path, const manifold::MeshGL& mesh, bool as
 }
 
 void writeOffMesh(const std::string& path, const manifold::MeshGL& mesh) {
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     const size_t numProp = mesh.numProp ? mesh.numProp : 3;
     const size_t vertCount = mesh.vertProperties.size() / numProp;
@@ -1240,7 +1241,7 @@ void writeSvg(const std::string& path, const std::vector<ColoredBody>& bodies, c
     const long width = right - left;
     const long height = bottom - top;
 
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
     const std::string stroke = opts.stroke ? opts.strokeColor : "none";
@@ -1328,7 +1329,7 @@ void writeDxfHeader(std::ostream& out, double xMin, double yMin, double xMax, do
 void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies) {
     const Flat2d flat = collect2d(bodies);
 
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     // The vertex counts go through the stream itself, which otherwise takes
     // the global C++ locale -- one with digit grouping writes 1500 as "1.500".
@@ -1478,7 +1479,7 @@ void writePovEnding(std::ostream& out) {
 }  // namespace
 
 void writePov(const std::string& path, const std::vector<ExportObject>& objects, const ExportPovOptions& opts) {
-    std::ofstream out(path);
+    std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     out.imbue(std::locale::classic());
 
@@ -1905,7 +1906,7 @@ std::vector<std::string> writePdf(const std::string& path, const std::vector<Col
     if (!info.empty()) body += " /Info " + std::to_string(objects.size()) + " 0 R";
     body += " >>\nstartxref\n" + std::to_string(xrefAt) + "\n%%EOF\n";
 
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(oscad::pathFromUtf8(path), std::ios::binary);
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
     out.write(body.data(), static_cast<std::streamsize>(body.size()));
     return warnings;

@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/zip_stored.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 // Declarations only (STB_IMAGE_IMPLEMENTATION is defined once, in
 // surface_load.cpp) -- reuses stb_image's own raw-DEFLATE inflate
@@ -149,7 +150,7 @@ void writeZipEntries(const std::string& path, const std::vector<PlacedEntry>& en
     putLE<uint32_t>(out, cdStart);
     putLE<uint16_t>(out, 0); // comment length
 
-    std::ofstream f(path, std::ios::binary);
+    std::ofstream f(oscad::pathFromUtf8(path), std::ios::binary);
     if (!f) throw std::runtime_error("Could not open '" + path + "' for writing");
     f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
 }
@@ -163,7 +164,7 @@ struct CentralDirEntry {
 };
 
 std::vector<uint8_t> readWholeFile(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
     if (!in) throw std::runtime_error("Could not open '" + path + "' for reading");
     in.seekg(0, std::ios::end);
     const auto size = in.tellg();

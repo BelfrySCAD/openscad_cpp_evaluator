@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/eval_use.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/reassign.hpp"
@@ -28,8 +29,9 @@ namespace fs = std::filesystem;
 
 std::string normalPath(const std::string& p) {
     std::error_code ec;
-    fs::path abs = fs::absolute(fs::path(p), ec);
-    return (ec ? fs::path(p) : abs).lexically_normal().generic_string();
+    const fs::path given = oscad::pathFromUtf8(p);
+    fs::path abs = fs::absolute(given, ec);
+    return oscad::utf8GenericFromPath((ec ? given : abs).lexically_normal());
 }
 
 // Each file's top-level list, merged before any scope is built (see
@@ -65,8 +67,8 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
         if (!warnIt || !logFn) continue;
         std::string msg = r.name + " was assigned on line " + std::to_string(r.first->line);
         if (!where.empty()) {
-            const fs::path rel = fs::path(where).lexically_relative(fs::path(main).parent_path());
-            msg += " of " + (rel.empty() ? where : rel.generic_string());
+            const fs::path rel = oscad::pathFromUtf8(where).lexically_relative(oscad::pathFromUtf8(main).parent_path());
+            msg += " of " + (rel.empty() ? where : oscad::utf8GenericFromPath(rel));
         }
         logFn(formatWarning(msg + " but was overwritten", r.here, {}));
     }

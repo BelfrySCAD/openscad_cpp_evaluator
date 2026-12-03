@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -254,7 +255,7 @@ std::vector<Contour2d> joinSegments(const Segments& segs) {
 } // namespace
 
 DxfImport loadDxf(const std::string& path, const DxfOptions& opts) {
-    std::ifstream in(path);
+    std::ifstream in(oscad::pathFromUtf8(path));
     if (!in) throw std::runtime_error("could not open '" + path + "'");
 
     static const std::set<std::string> kSupported = {"LINE",   "CIRCLE",    "ARC",      "ELLIPSE", "LWPOLYLINE",
@@ -357,9 +358,9 @@ DxfImport loadDxf(const std::string& path, const DxfOptions& opts) {
     if (!unsupported.empty()) {
         // Named relative to the working directory, as OpenSCAD names it here.
         std::error_code ec;
-        const std::string shown = std::filesystem::absolute(path, ec)
-                                      .lexically_proximate(std::filesystem::current_path(ec))
-                                      .generic_string();
+        const std::string shown = oscad::utf8GenericFromPath(
+            std::filesystem::absolute(oscad::pathFromUtf8(path), ec)
+                .lexically_proximate(std::filesystem::current_path(ec)));
         for (const auto& [type, count] : unsupported)
             result.warnings.push_back("Unsupported DXF Entity '" + type + "' (" + std::to_string(count) + ") in \"" +
                                       shown + "\".");
