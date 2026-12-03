@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/surface_load.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO_ASSERT // not needed; keeps stb's own asserts out of a release build
@@ -25,7 +26,7 @@ bool hasPngSignature(const std::string& bytes) {
 
 // Image formats besides PNG, recognised by extension only.
 bool hasImageExtension(const std::string& path) {
-    std::string ext = std::filesystem::path(path).extension().string();
+    std::string ext = oscad::utf8FromPath(oscad::pathFromUtf8(path).extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
     return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif";
 }
@@ -108,8 +109,8 @@ void readGrid(const std::string& path, const std::string& text, SurfaceData& out
 // grid of numbers.
 SurfaceData loadSurface(const std::string& path, bool invert) {
     SurfaceData out;
-    std::ifstream in(path, std::ios::binary);
-    if (path.empty() || !std::filesystem::is_regular_file(path) || !in) {
+    std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
+    if (path.empty() || !std::filesystem::is_regular_file(oscad::pathFromUtf8(path)) || !in) {
         out.warnings.push_back("The file '" + path + "' couldn't be opened.");
         return out;
     }

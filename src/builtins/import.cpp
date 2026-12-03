@@ -1,4 +1,5 @@
 #include "builtins.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
@@ -28,18 +29,18 @@ namespace oscadeval {
 std::string resolveFilePath(const Value& fileArg, const oscad::ASTNode& node) {
     const std::string path = std::holds_alternative<SharedString>(fileArg) ? std::get<SharedString>(fileArg).str() : fmtValue(fileArg);
     const std::string& origin = node.position().origin;
-    std::filesystem::path p(path);
+    std::filesystem::path p = oscad::pathFromUtf8(path);
     if (!origin.empty() && p.is_relative()) {
-        const std::filesystem::path base = std::filesystem::path(origin).parent_path();
+        const std::filesystem::path base = oscad::pathFromUtf8(origin).parent_path();
         if (!base.empty()) p = base / p;
     }
-    return p.string();
+    return oscad::utf8FromPath(p);
 }
 
 namespace {
 
 std::string lowerExt(const std::string& path) {
-    std::string ext = std::filesystem::path(path).extension().string();
+    std::string ext = oscad::utf8FromPath(oscad::pathFromUtf8(path).extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return ext;
 }
@@ -105,7 +106,7 @@ Value jsonToValue(const nlohmann::ordered_json& j) {
 }
 
 Value loadJsonAsValue(const std::string& path) {
-    std::ifstream in(path);
+    std::ifstream in(oscad::pathFromUtf8(path));
     if (!in) throw std::runtime_error("could not open '" + path + "'");
     nlohmann::ordered_json j;
     in >> j;
@@ -311,7 +312,7 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
         return unsupported(given ? given->str() : fmtValue(fileArg));
     }
 
-    if (!std::filesystem::exists(path)) {
+    if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         // A missing file warns and imports nothing, as in OpenSCAD; it
         // aborted the whole render. Warned at generate, where OpenSCAD does,
         // so it follows the script's echoes.
@@ -356,7 +357,7 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
         // OpenSCAD -- except a file that is not SVG at all, which OpenSCAD
         // reports as a parse error.
         if (contours.empty() && ext == ".svg") {
-            std::ifstream in(path, std::ios::binary);
+            std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
             const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             if (text.find("<svg") == std::string::npos)
                 return failed("Error parsing file '" + path + "', import() at line " + std::to_string(node.position().line));
@@ -548,7 +549,7 @@ Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     }
     const std::string path = resolveFilePath(fileArg, node);
     const std::string ext = lowerExt(path);
-    if (!std::filesystem::exists(path)) {
+    if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         ev.warn("Could not read file '" + path + "'", &node.position());
         return Value{};
     }

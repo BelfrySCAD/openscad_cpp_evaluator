@@ -26,6 +26,7 @@
 // None of them is a mesh, and inventing one would be a different model from
 // the file.
 #include "openscad_cpp_evaluator/mesh_import.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
@@ -49,7 +50,7 @@ namespace oscadeval {
 namespace {
 
 std::string readText(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
     if (!in) throw std::runtime_error("could not open '" + path + "'");
     std::ostringstream s;
     s << in.rdbuf();

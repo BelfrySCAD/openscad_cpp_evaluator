@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "../builtins/builtins.hpp"
 
@@ -999,7 +1000,7 @@ std::vector<Contour2d> fill(const std::vector<PathList>& shapes) {
 std::vector<Contour2d> loadSvgContours(const std::string& path, const SvgFilter& filter, bool* matched, double dpi,
                                        bool center, const Discretizer& disc, bool* bitmapOnly) {
     if (!(dpi > 0.0)) dpi = 72.0;
-    std::ifstream in(path);
+    std::ifstream in(oscad::pathFromUtf8(path));
     if (!in) throw std::runtime_error("could not open '" + path + "'");
     std::stringstream buf;
     buf << in.rdbuf();

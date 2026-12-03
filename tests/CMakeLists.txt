@@ -28,6 +28,7 @@ add_executable(oscad_eval_tests
   test_tail_calls.cpp
   test_function_builtins.cpp
   test_import_export.cpp
+  test_utf8_paths.cpp
   test_zip_stored.cpp
   test_include_cache.cpp
   test_use.cpp

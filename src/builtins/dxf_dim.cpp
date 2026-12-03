@@ -1,4 +1,5 @@
 #include "builtins.hpp"
+#include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
@@ -50,7 +51,7 @@ double toNumber(const std::string& s) {
 // Coordinates come back already placed; slots 1, 2 and 6 of a DIMENSION are
 // offsets rather than positions, so they are only scaled.
 std::optional<std::vector<DxfEntity>> readDxf(const std::string& path, const Placement& p) {
-    std::ifstream in(path);
+    std::ifstream in(oscad::pathFromUtf8(path));
     if (!in) return std::nullopt;
     std::vector<DxfEntity> entities;
     std::string codeLine, value;

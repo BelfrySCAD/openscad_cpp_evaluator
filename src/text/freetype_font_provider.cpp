@@ -13,6 +13,10 @@
 #include <hb.h>
 #include <hb-ot.h>
 
+#include "openscad_cpp_parser/utf8_path.hpp"
+
+#include <cstdio>
+
 #include <cctype>
 #include <cmath>
 #include <stdexcept>
@@ -55,6 +59,38 @@ hb_bool_t ftVOrigin(hb_font_t*, void* data, hb_codepoint_t glyph, hb_position_t*
 }
 
 // hb-ot for everything, with the vertical metrics overridden by FreeType.
+// FT_New_Face opens its path with fopen(), which reads a narrow string in
+// the ANSI code page on Windows, so a font under a non-ASCII folder name
+// was never found there (BelfrySCAD #1185). There the file is opened with
+// _wfopen and handed to FreeType as a stream, which closes it with the face
+// (or at once, if the face fails to open).
+FT_Error openFace(FT_Library lib, const std::string& path, FT_Long index, FT_Face* face) {
+#if defined(_WIN32)
+    FILE* fp = _wfopen(oscad::pathFromUtf8(path).c_str(), L"rb");
+    if (!fp) return FT_Err_Cannot_Open_Resource;
+    auto* stream = new FT_StreamRec{};
+    _fseeki64(fp, 0, SEEK_END);
+    stream->size = static_cast<unsigned long>(_ftelli64(fp));
+    stream->descriptor.pointer = fp;
+    // A count of 0 is a seek, which returns 0 on success.
+    stream->read = [](FT_Stream s, unsigned long offset, unsigned char* buf, unsigned long count) -> unsigned long {
+        FILE* f = static_cast<FILE*>(s->descriptor.pointer);
+        if (_fseeki64(f, static_cast<long long>(offset), SEEK_SET) != 0) return count ? 0 : 1;
+        return count ? static_cast<unsigned long>(std::fread(buf, 1, count, f)) : 0;
+    };
+    stream->close = [](FT_Stream s) {
+        std::fclose(static_cast<FILE*>(s->descriptor.pointer));
+        delete s;
+    };
+    FT_Open_Args args{};
+    args.flags = FT_OPEN_STREAM;
+    args.stream = stream;
+    return FT_Open_Face(lib, &args, index, face);
+#else
+    return FT_New_Face(lib, path.c_str(), index, face);
+#endif
+}
+
 hb_font_t* makeHbFont(hb_face_t* face, FT_Face ft, unsigned int unitsPerEm) {
     static hb_font_funcs_t* vfuncs = [] {
         hb_font_funcs_t* f = hb_font_funcs_create();
@@ -194,7 +230,7 @@ struct FreetypeFontProvider::Impl {
     // callers fall back to the bundled font rather than failing the render.
     std::optional<FontHandle> openFile(const std::string& path, int index) {
         Face f;
-        if (FT_New_Face(lib, path.c_str(), index, &f.ft) != 0) return std::nullopt;
+        if (openFace(lib, path, index, &f.ft) != 0) return std::nullopt;
         if (!FT_IS_SCALABLE(f.ft)) {
             FT_Done_Face(f.ft);
             return std::nullopt;
@@ -272,12 +308,12 @@ struct FreetypeFontProvider::Impl {
         }
         for (const std::string& path : findFontFiles()) {
             FT_Face probe = nullptr;
-            if (FT_New_Face(lib, path.c_str(), -1, &probe) != 0) continue;
+            if (openFace(lib, path, -1, &probe) != 0) continue;
             const long count = probe->num_faces;
             FT_Done_Face(probe);
             for (long i = 0; i < count; ++i) {
                 FT_Face f = nullptr;
-                if (FT_New_Face(lib, path.c_str(), i, &f) != 0) continue;
+                if (openFace(lib, path, i, &f) != 0) continue;
                 if (FT_IS_SCALABLE(f) && f->family_name) {
                     installed.push_back(describe(f, path, static_cast<int>(i)));
                 }
