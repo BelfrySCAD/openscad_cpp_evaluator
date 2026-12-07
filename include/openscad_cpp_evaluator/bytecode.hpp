@@ -802,6 +802,11 @@ struct CompiledChunk {
         const std::vector<std::string>* declaredParams = nullptr;
         bool isObjectBuiltin = false;
         bool isFragmentsBuiltin = false; // needs the frame context ($fn/$fa/$fs)
+        bool isRenderModuleBuiltin = false; // needs the frame context and call-order arguments
+        // render_module()'s module lookup scope. A compiled frame's runtime
+        // context does not carry the block scope the call sits in, so the
+        // compiler's own (the one Op::CallModule resolves against) is kept.
+        const oscad::Scope* moduleLookupScope = nullptr;
 
         // Where each argument of this call goes, worked out once at compile
         // time against `decl`'s parameter list -- see ArgBind. Only filled in

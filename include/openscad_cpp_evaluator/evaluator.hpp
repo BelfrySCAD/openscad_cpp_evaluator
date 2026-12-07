@@ -282,6 +282,18 @@ public:
     // the frame to measureCsgSubtree and discards it.
     Value evalRenderExpr(const oscad::RenderExpression& node, EvalContext& ctx);
 
+    // render_module("name", args...): runs the user module `name`, looked up
+    // from the call site's scope, with the remaining arguments, and returns
+    // what `render() { name(args...); }` would -- but as a plain function
+    // call, so a library that must also load in OpenSCAD can contain it
+    // (BelfrySCAD #1188). `args` keeps call order, name first, so binding
+    // follows the same positional-after-named rule as a real module call.
+    // Both engines call this: the interpreter from evalFunctionCall, the VM
+    // from Op::CallFn (isRenderModuleBuiltin).
+    // `lookupScope` overrides ctx.scope for finding the module (the VM's).
+    Value evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,
+                           const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
+
     // Provenance tables populated by tagGenerated() during generate --
     // originalID -> the AST node that produced it / that node's own
     // resolved color. Public, read by a caller (CLI, WYSIWYG picking) after
@@ -499,6 +511,11 @@ public:
     // future phase's own call sites may need it directly.
     BoundArgs bindArgs(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
                        const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx);
+    // bindArgs for arguments that are already values, in call order (a name
+    // for a named one). Same rules and warnings; `pos` is where they report.
+    BoundArgs bindValueArgs(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
+                            std::vector<std::pair<std::optional<std::string>, Value>> args,
+                            const oscad::Position* pos);
 
     // children()/children(N) -- deferred evaluation of the calling module's
     // own children, re-injecting the current $-variables. `args` is the
@@ -1249,6 +1266,9 @@ private:
     Value evalFunctionBodyTrampoline(const oscad::Expression& bodyExpr, EvalContext& ctx);
 
     void evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx);
+    // evalUserModule after binding: runs the body compiled when it can be,
+    // natively otherwise. Shared with render_module().
+    void runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos);
     // Bracketed public in place: Op::CallModule's own runtime handler and
     // driveVm's module-frame completion branch (bytecode_vm.cpp, a
     // separate translation unit) need buildModuleChildCtx/
@@ -1266,6 +1286,11 @@ public:
     // version if a byte-for-byte diff is ever needed.
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
                                      EvalContext& ctx, BoundArgs bound);
+    // The same, for a call whose children are `children` (render_module()
+    // passes an empty block: it has no way to take any).
+    EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
+                                     const std::vector<std::unique_ptr<oscad::ASTNode>>& children, EvalContext& ctx,
+                                     BoundArgs bound);
     // Runs `decl`'s own body natively against the already-prepared
     // `childCtx` -- depth guard, callStack_/profiling bracket (Kind::
     // Module), evalChildren, teardown. This is exactly what evalUserModule

@@ -678,6 +678,8 @@ public:
                         site.declaredParams = builtinParamNames(calleeName);
                         site.isObjectBuiltin = (calleeName == "object");
                         site.isFragmentsBuiltin = (calleeName == "fragments");
+                        site.isRenderModuleBuiltin = (calleeName == "render_module");
+                        if (site.isRenderModuleBuiltin) site.moduleLookupScope = scopeOf(node) ? scopeOf(node) : scope_;
                         isStatic = true;
                     }
                     // Anything else stays dynamic: a function-literal value,

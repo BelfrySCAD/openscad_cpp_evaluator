@@ -257,6 +257,63 @@ Value Evaluator::evalRenderExpr(const oscad::RenderExpression& node, EvalContext
     return result;
 }
 
+// render_module("name", args...). evalRenderExpr's three steps -- own
+// frame, resolve into it, measure and discard -- with a user module call in
+// place of a literal child block. The module is looked up from the CALLER's
+// scope, as `name(args...);` written there would be.
+Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,
+                                  const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
+    const oscad::Position* where = &node.position();
+    if (!inResolvePass_ || treeStack_.empty()) {
+        warn("render_module(): geometry is only available during evaluation", where);
+        return Value{};
+    }
+    const SharedString* name =
+        (args.empty() || args.front().first) ? nullptr : std::get_if<SharedString>(&args.front().second);
+    if (!name) {
+        warn("render_module(): the first argument must be a module name string", where);
+        return Value{};
+    }
+    const std::string moduleName = name->str();
+    if (!lookupScope) lookupScope = ctx.scope;
+    const oscad::ASTNode* declNode = lookupScope ? lookupScope->lookupModule(moduleName) : nullptr;
+    if (!declNode || declNode->kind() != oscad::NodeKind::ModuleDeclaration) {
+        // Built-in modules are not supported yet: a wrapper module covers them.
+        warn("render_module(): no user-defined module named '" + moduleName + "'", where);
+        return Value{};
+    }
+    const auto& decl = static_cast<const oscad::ModuleDeclaration&>(*declNode);
+    args.erase(args.begin());
+
+    static const std::vector<std::unique_ptr<oscad::ASTNode>> kNoChildren;
+    BoundArgs bound = bindValueArgs(decl.parameters, std::move(args), where);
+
+    const bool savedMeasuring = measuring_;
+    measuring_ = true;
+    treeStack_.emplace_back();
+    std::vector<std::unique_ptr<CSGNode>> sub;
+    try {
+        EvalContext childCtx = buildModuleChildCtx(decl, kNoChildren, ctx, std::move(bound));
+        runUserModuleBody(decl, childCtx, where);
+        sub = std::move(treeStack_.back());
+        treeStack_.pop_back();
+    } catch (...) {
+        treeStack_.pop_back();
+        measuring_ = savedMeasuring;
+        throw;
+    }
+
+    Value result;
+    try {
+        result = measureCsgSubtree(std::move(sub), node);
+    } catch (...) {
+        measuring_ = savedMeasuring;
+        throw;
+    }
+    measuring_ = savedMeasuring;
+    return result;
+}
+
 Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, const oscad::ASTNode& node) {
     // Callers must already have measuring_ set -- the generate below writes
     // provenance otherwise. Asserting rather than setting it here because

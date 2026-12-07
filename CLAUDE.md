@@ -2000,6 +2000,38 @@ can see, and the children are statement opcodes that resolve names through the
 context — without this, `function f(w) = render() { cube(w); }.volume;` finds no
 `w` and silently measures nothing.
 
+## `render_module()`
+
+`render_module("name", args...)` runs the user module `name` with the remaining
+arguments and returns what `render() { name(args...); }` would, without drawing
+anything. It exists because `render() { ... }` in an expression is new syntax that
+OpenSCAD cannot parse, so a library that must also load there could never contain
+it. This is an ordinary function call, which OpenSCAD parses, and a
+`supported_feature("render-module")` guard keeps OpenSCAD from ever running it
+(BelfrySCAD #1188; checked on 2026.11-RC1, silent).
+
+- **Same measurement:** `evalRenderModule` (`measure_geometry.cpp`) follows
+  `evalRenderExpr`'s three steps, with a module call where the literal child block
+  would be, and ends in the same `measureCsgSubtree`.
+- **Lookup:** the module is looked up from the call site's scope, as `name();`
+  written there would be. In the VM the compiled frame's runtime context does not
+  carry the call's block scope, so the call site records the compiler's own
+  (`CallSite::moduleLookupScope`, the scope `Op::CallModule` resolves against).
+  Without it, a module declared inside the calling module was not found by the VM.
+- **Binding:** `bindValueArgs` is `bindArgs` over values already evaluated, kept
+  in call order with their names, so a positional argument after a named one takes
+  the next unbound parameter as in a real call, and an undeclared one warns the
+  same way. `$` arguments reach the module's dynamic scope.
+- **Running the body:** `runUserModuleBody` is `evalUserModule` after binding
+  (compiled body when there is one, native otherwise), shared by both. The module
+  gets no children (`$children` is 0); a wrapper module covers that.
+- **Engines:** the interpreter dispatches it in `evalFunctionCall` next to
+  `object()`, the VM by `CallSite::isRenderModuleBuiltin` in `Op::CallFn`.
+- **Refused, with a warning, returning `undef`:** a first argument that is not a
+  string (or is named), no user module of that name (built-in modules are not
+  supported yet), or a call outside a resolve pass.
+- Tests in `tests/test_render_module.cpp`, including interpreter/VM agreement.
+
 ## `profile_time()`
 
 `profile_time([label]) { ... }` prints `PROFILE: label: T ms (script S ms, geometry G ms)`;

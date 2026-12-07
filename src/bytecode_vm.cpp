@@ -898,6 +898,15 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.stack.resize(argBase);
                         f.stack.push_back(mergeObjectArgs(ev, pairs, &site.callNode->position()));
                         ++f.pc;
+                    } else if (site.isRenderModuleBuiltin) {
+                        std::vector<std::pair<std::optional<std::string>, Value>> pairs;
+                        pairs.reserve(argCount);
+                        for (size_t i = 0; i < argCount; ++i) pairs.emplace_back(site.argNames[i], std::move(args[i]));
+                        f.stack.resize(argBase);
+                        Value v = ev.evalRenderModule(std::move(pairs), f.ctxChain.back(), *site.callNode,
+                                                      site.moduleLookupScope);
+                        f.stack.push_back(std::move(v));
+                        ++f.pc;
                     } else if (site.isFragmentsBuiltin) {
                         CallArgs& callArgs = buildCallArgs(site, args, argCount, f.argScratch);
                         f.stack.resize(argBase);

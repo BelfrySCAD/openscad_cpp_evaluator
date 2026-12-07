@@ -20,6 +20,7 @@ add_executable(oscad_eval_tests
   test_openscad_parity.cpp
   test_transforms.cpp
   test_render_expr.cpp
+  test_render_module.cpp
   test_profile_time.cpp
   test_booleans.cpp
   test_children_separate.cpp
