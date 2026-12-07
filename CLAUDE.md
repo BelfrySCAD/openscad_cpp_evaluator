@@ -2032,6 +2032,43 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
   supported yet), or a call outside a resolve pass.
 - Tests in `tests/test_render_module.cpp`, including interpreter/VM agreement.
 
+## `function NAME` and `function_ref()`
+
+`function cos` (syntax, BelfrySCAD-only) and `function_ref("cos")` (a plain
+call, portable) make the same value. The syntax form is the parser's
+`FunctionReference` node; like a literal it is only ever the whole of an
+expression, so `(function cos) == c` needs its parentheses. The interpreter
+looks it up from the node's own scope; the compiler resolves it once, at
+compile time, to a `PushConst`, and leaves an unknown name to the interpreter
+(which warns `Ignoring unknown function`). Both forms go through
+`functionReference()` (`function_builtins.hpp`).
+
+`function_ref("name")` returns the function `name` as a function value: a user
+function found from the call site's scope as a call there would find it (so a
+user function shadows a same-named builtin), else a builtin. BelfrySCAD #1190.
+It is a plain function call, so a library that must also load in OpenSCAD can
+guard it: `!is_undef($_SUPPORTED_FEATURE) && supported_feature("function-ref") ?
+function_ref("cos") : function(x) cos(x)` is silent in OpenSCAD 2026.11-RC1.
+
+- **Representation:** a `Closure` whose `node` is null and whose `decl` (user)
+  or `builtin` (name) is set. `is_function()` is true; `str()` prints
+  `function NAME`; two references are equal when they name the same function.
+- **Calling one:** every closure call path checks `node` first and sends a
+  reference to `Evaluator::callFunctionRef` with the arguments in call order,
+  names kept: the interpreter's `evalFunctionLiteral` (and its tail-call probe,
+  which takes no tail step for a reference), and the VM's `CallDynamic` and
+  `CallDynamicTail`. A user function binds through `bindValueArgs` and runs
+  through `evalUserFunctionFromBound`; a builtin through `evalBuiltinFunction`,
+  with `object`, `render_module`, `fragments` and `function_ref` dispatched as
+  their direct calls are.
+- **Not referable:** `import`, which is special-cased on the call's AST. And
+  `levelset()` rejects a reference as its field, since it reads the literal's
+  parameter list; wrap it in a literal.
+- **VM:** shares `render_module()`'s call-site flag and lookup scope
+  (`CallSite::isRenderModuleBuiltin`, `moduleLookupScope`), for the same reason.
+- `supported_feature("function-ref")` is 1. Tests: `tests/test_function_ref.cpp`,
+  each case run under both engines.
+
 ## `profile_time()`
 
 `profile_time([label]) { ... }` prints `PROFILE: label: T ms (script S ms, geometry G ms)`;

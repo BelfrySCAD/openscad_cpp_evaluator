@@ -294,6 +294,16 @@ public:
     Value evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,
                            const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
 
+    // function_ref("name"): the function `name`, user-defined (found from
+    // `lookupScope`, else ctx.scope, as a call there would find it) or
+    // builtin, as a function value (BelfrySCAD #1190). A plain function call,
+    // so it parses in OpenSCAD. Both engines call it, as for render_module().
+    Value evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args, EvalContext& ctx,
+                          const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
+    // Calls a function_ref() value. `args` in call order, names kept.
+    Value callFunctionRef(const Closure& ref, std::vector<std::pair<std::optional<std::string>, Value>> args,
+                          EvalContext& ctx, const oscad::ASTNode& callNode);
+
     // Provenance tables populated by tagGenerated() during generate --
     // originalID -> the AST node that produced it / that node's own
     // resolved color. Public, read by a caller (CLI, WYSIWYG picking) after

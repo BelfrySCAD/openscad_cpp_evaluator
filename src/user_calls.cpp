@@ -626,6 +626,8 @@ std::variant<Value, Evaluator::TailStep, Evaluator::NotTailStep> Evaluator::simp
             // directly. Never re-evaluate n.left below this point -- it
             // may itself be an arbitrary (side-effecting) expression.
             Value funcVal = leftId ? evalIdentifier(leftId->name, &leftId->position(), ctx, false) : evalExpr(*n.left, ctx);
+            if (const auto* ref = std::get_if<ClosurePtr>(&funcVal); ref && *ref && !(*ref)->node)
+                return Value{evalFunctionLiteral(**ref, n.arguments, ctx, &n)}; // a function_ref(): no tail step
             if (const auto* closurePtr = std::get_if<ClosurePtr>(&funcVal); closurePtr && *closurePtr) {
                 const Closure& closure = **closurePtr;
                 const oscad::FunctionLiteral& funcNode = *closure.node;
@@ -875,9 +877,71 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     });
 }
 
+// Arguments evaluated in call order, names kept: binding a call made with
+// them (render_module(), a function_ref()) depends on both.
+static std::vector<std::pair<std::optional<std::string>, Value>>
+evalArgPairs(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx) {
+    std::vector<std::pair<std::optional<std::string>, Value>> pairs;
+    pairs.reserve(arguments.size());
+    for (const auto& argPtr : arguments) {
+        std::optional<std::string> argName;
+        if (argPtr->kind() == oscad::NodeKind::NamedArgument)
+            argName = static_cast<const oscad::NamedArgument&>(*argPtr).name->name;
+        pairs.emplace_back(std::move(argName), ev.evalExpr(*argExpr(*argPtr), ctx));
+    }
+    return pairs;
+}
+
+ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope) {
+    Closure ref{nullptr, nullptr, scope};
+    const oscad::ASTNode* decl = scope ? scope->lookupFunction(name) : nullptr;
+    if (decl && decl->kind() == oscad::NodeKind::FunctionDeclaration)
+        ref.decl = static_cast<const oscad::FunctionDeclaration*>(decl);
+    else if (isBuiltinFunctionName(name))
+        ref.builtin = name;
+    else
+        return nullptr;
+    return std::make_shared<const Closure>(std::move(ref));
+}
+
+Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args,
+                                  EvalContext& ctx, const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
+    const SharedString* name =
+        args.size() == 1 && !args[0].first ? std::get_if<SharedString>(&args[0].second) : nullptr;
+    if (!name) {
+        warn("function_ref() takes one argument, a function's name as a string", &node.position());
+        return Value{};
+    }
+    if (!lookupScope) lookupScope = ctx.scope;
+    if (ClosurePtr ref = functionReference(name->str(), lookupScope)) return Value{std::move(ref)};
+    warn("function_ref(): no function named '" + name->str() + "'", &node.position());
+    return Value{};
+}
+
+Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::optional<std::string>, Value>> args,
+                                  EvalContext& ctx, const oscad::ASTNode& callNode) {
+    const oscad::Position* pos = &callNode.position();
+    if (ref.decl) {
+        BoundArgs bound = bindValueArgs(ref.decl->parameters, std::move(args), pos);
+        return evalUserFunctionFromBound(ref.decl->name->name, *ref.decl, std::move(bound), ctx, pos);
+    }
+    if (ref.builtin == "object") return mergeObjectArgs(*this, args, pos);
+    if (ref.builtin == "render_module") return evalRenderModule(std::move(args), ctx, callNode, ref.scope);
+    if (ref.builtin == "function_ref") return evalFunctionRef(args, ctx, callNode, ref.scope);
+    CallArgs callArgs;
+    int nextPos = 0;
+    for (auto& [argName, v] : args) {
+        if (argName) callArgs.setNamed(*argName, std::move(v));
+        else callArgs.setPositional(nextPos++, std::move(v));
+    }
+    if (ref.builtin == "fragments") return builtinFragments(*this, callArgs, ctx, callNode);
+    return evalBuiltinFunction(*this, ref.builtin, callArgs, callNode);
+}
+
 Value Evaluator::evalFunctionLiteral(const Closure& closure,
                                       const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
                                       const oscad::ASTNode* callNode) {
+    if (!closure.node) return callFunctionRef(closure, evalArgPairs(*this, arguments, ctx), ctx, *callNode);
     const oscad::FunctionLiteral& funcNode = *closure.node;
     const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
     const int callerFrameIdx = callStack_.empty() ? -1 : static_cast<int>(callStack_.size()) - 1;
@@ -984,18 +1048,8 @@ Value Evaluator::evalFunctionCall(const oscad::PrimaryCall& node, EvalContext& c
             // comment) -- called directly, before resolveArgs, so
             // arguments aren't evaluated twice.
             if (leftId->name == "object") return builtinObject(*this, node.arguments, ctx, node);
-            if (leftId->name == "render_module") {
-                // In call order, names kept: binding depends on both.
-                std::vector<std::pair<std::optional<std::string>, Value>> pairs;
-                pairs.reserve(node.arguments.size());
-                for (const auto& argPtr : node.arguments) {
-                    std::optional<std::string> argName;
-                    if (argPtr->kind() == oscad::NodeKind::NamedArgument)
-                        argName = static_cast<const oscad::NamedArgument&>(*argPtr).name->name;
-                    pairs.emplace_back(std::move(argName), evalExpr(*argExpr(*argPtr), ctx));
-                }
-                return evalRenderModule(std::move(pairs), ctx, node);
-            }
+            if (leftId->name == "render_module") return evalRenderModule(evalArgPairs(*this, node.arguments, ctx), ctx, node);
+            if (leftId->name == "function_ref") return evalFunctionRef(evalArgPairs(*this, node.arguments, ctx), ctx, node);
             CallArgs args = resolveArgs(*this, node.arguments, ctx);
             if (leftId->name == "fragments") return builtinFragments(*this, args, ctx, node);
             return evalBuiltinFunction(*this, leftId->name, args, node);
