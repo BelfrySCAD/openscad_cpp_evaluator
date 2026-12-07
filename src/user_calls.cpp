@@ -221,6 +221,35 @@ BoundArgs Evaluator::bindArgs(const std::vector<std::unique_ptr<oscad::Parameter
     return result;
 }
 
+BoundArgs Evaluator::bindValueArgs(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
+                                    std::vector<std::pair<std::optional<std::string>, Value>> args,
+                                    const oscad::Position* pos) {
+    // bindArgs, line for line, over values instead of argument expressions.
+    BoundArgs result;
+    result.reserve(args.size());
+    size_t positionalIdx = 0;
+    const size_t nparams = params.size();
+    bool warnedExtra = false;
+    ArgWarningTracker tracker;
+    for (auto& [name, value] : args) {
+        if (name) {
+            warnNamedArg(*this, tracker.named(*name, declaresParam(params, *name)), *name, pos);
+            result.set(*name, std::move(value));
+        } else {
+            while (positionalIdx < nparams && result.find(params[positionalIdx]->name->name)) ++positionalIdx;
+            if (positionalIdx < nparams) {
+                tracker.positional(params[positionalIdx]->name->name);
+                result.set(params[positionalIdx]->name->name, std::move(value));
+            } else if (!warnedExtra) {
+                warnTooManyPositionalArgs(*this, pos);
+                warnedExtra = true;
+            }
+            ++positionalIdx;
+        }
+    }
+    return result;
+}
+
 EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, const oscad::Scope* scope,
                                    std::shared_ptr<const ChildrenNodeList> childrenNodes,
                                    const EvalContext* childrenCallerCtx, bool* usedChildCtx,
@@ -352,12 +381,18 @@ void Evaluator::bindCallArgsInto(const std::vector<std::unique_ptr<oscad::Parame
 
 EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
                                             EvalContext& ctx, BoundArgs bound) {
+    return buildModuleChildCtx(decl, call.children, ctx, std::move(bound));
+}
+
+EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
+                                            const std::vector<std::unique_ptr<oscad::ASTNode>>& children,
+                                            EvalContext& ctx, BoundArgs bound) {
     const oscad::Scope* childScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
 
     // Expanded, so a children(..., separate=true) in this block becomes one
     // real statement per child it selects -- which is what makes $children
     // below count them and children(i) index them.
-    auto childrenNodes = std::make_shared<ChildrenNodeList>(expandChildStatements(call.children, ctx));
+    auto childrenNodes = std::make_shared<ChildrenNodeList>(expandChildStatements(children, ctx));
 
     EvalContext childCtx = callCtxFor(decl, ctx, childScope, childrenNodes, &ctx);
     // callCtx reset this to false; carry the CALLER's value across so
@@ -433,9 +468,14 @@ void Evaluator::runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalCo
 void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx) {
     auto bound = bindArgs(decl.parameters, call.arguments, ctx);
     EvalContext childCtx = buildModuleChildCtx(decl, call, ctx, std::move(bound));
+    runUserModuleBody(decl, childCtx, &call.position());
+}
+
+void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
+                                  const oscad::Position* callPos) {
     const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileModuleChunk(decl) : nullptr;
     if (!chunk) {
-        runModuleBodyNative(decl, childCtx, &call.position());
+        runModuleBodyNative(decl, childCtx, callPos);
         return;
     }
     // Unlike runModuleBodyNative, this bracket wraps runCompiledModuleBody
@@ -450,7 +490,7 @@ void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad
     // span-containment closure search (used by a module declared INSIDE
     // this one's body) can never find it, silently misclassifying every
     // such lookup.
-    UserCallHandle h = enterUserCall(decl.name->name, decl, /*bodyExpr=*/nullptr, childCtx, &call.position(),
+    UserCallHandle h = enterUserCall(decl.name->name, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
                                        /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
         runCompiledModuleBody(*this, *chunk, childCtx);
@@ -944,6 +984,18 @@ Value Evaluator::evalFunctionCall(const oscad::PrimaryCall& node, EvalContext& c
             // comment) -- called directly, before resolveArgs, so
             // arguments aren't evaluated twice.
             if (leftId->name == "object") return builtinObject(*this, node.arguments, ctx, node);
+            if (leftId->name == "render_module") {
+                // In call order, names kept: binding depends on both.
+                std::vector<std::pair<std::optional<std::string>, Value>> pairs;
+                pairs.reserve(node.arguments.size());
+                for (const auto& argPtr : node.arguments) {
+                    std::optional<std::string> argName;
+                    if (argPtr->kind() == oscad::NodeKind::NamedArgument)
+                        argName = static_cast<const oscad::NamedArgument&>(*argPtr).name->name;
+                    pairs.emplace_back(std::move(argName), evalExpr(*argExpr(*argPtr), ctx));
+                }
+                return evalRenderModule(std::move(pairs), ctx, node);
+            }
             CallArgs args = resolveArgs(*this, node.arguments, ctx);
             if (leftId->name == "fragments") return builtinFragments(*this, args, ctx, node);
             return evalBuiltinFunction(*this, leftId->name, args, node);

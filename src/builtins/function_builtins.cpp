@@ -841,7 +841,7 @@ bool isBuiltinFunctionName(const std::string& name) {
         "chr", "ord", "is_undef", "is_num", "is_bool", "is_string", "is_list", "is_function", "is_object",
         "search", "lookup", "has_key", "version", "version_num", "parent_module",
         "object", "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross", "supported_feature",
-        "linear_solve", "fragments",
+        "linear_solve", "fragments", "render_module",
     };
     return names.count(name) > 0;
 }
@@ -1033,6 +1033,7 @@ const std::unordered_map<std::string, double>& featureLevels() {
         {"alpha-wrap", 2.0},         // alpha_wrap(alpha, offset); 2: points= (#1037)
         {"export-as", 1.0},          // export_as(name) { ... }
         {"offset-3d", 1.0},          // offset(r=|delta=, chamfer=) on a solid, in and out
+        {"render-module", 1.0},      // render_module("name", args...) -> render()'s object
     };
     return levels;
 }
