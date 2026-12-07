@@ -39,7 +39,7 @@ std::string oscTypeName(const Value& v) {
     // calling either one "undefined" made `[1] + [0:2]` report a phantom
     // undef operand.
     if (std::holds_alternative<OscRange>(v)) return "range";
-    if (std::holds_alternative<ClosurePtr>(v)) return "function";
+    if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v)) return *c && (*c)->isModule() ? "module" : "function";
     return "undefined";
 }
 
@@ -647,6 +647,9 @@ std::string fmtValue(const Value& v) {
         if (*c && (*c)->node) return formatFunctionLiteral(*(*c)->node);
         if (*c && (*c)->decl) return "function " + (*c)->decl->name->name;
         if (*c && !(*c)->builtin.empty()) return "function " + (*c)->builtin;
+        if (*c && (*c)->moduleLiteral) return (*c)->moduleLiteral->toString();
+        if (*c && (*c)->moduleDecl) return "module " + (*c)->moduleDecl->name->name;
+        if (*c && !(*c)->builtinModule.empty()) return "module " + (*c)->builtinModule;
     }
     return "<function-literal>"; // OscRange handled above
 }

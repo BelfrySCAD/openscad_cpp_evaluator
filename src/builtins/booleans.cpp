@@ -109,7 +109,7 @@ bool emptyStatementIsAnOperand(const oscad::ASTNode& stmt, bool ifTaken) {
 }
 
 CSGParams resolveCsg(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
-    const std::string& op = node.name->name;
+    const std::string& op = ev.callName(node);
     // union/difference/intersection take no positional arguments in real
     // OpenSCAD, but this still routes through resolveCallArgs (not a bare
     // no-op) so a $-prefixed named arg (e.g. `difference($fn=8) {...}`,

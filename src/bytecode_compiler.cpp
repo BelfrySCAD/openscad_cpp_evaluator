@@ -488,6 +488,17 @@ public:
                 out.push_back({Op::PushConst, internConst(Value{std::move(fn)}), 0, nullptr});
                 return;
             }
+            case NodeKind::ModuleReference: {
+                // As FunctionReference. A ModuleLiteral has no case: it
+                // captures its environment, so it falls to the default and
+                // the interpreter.
+                // ponytail: a literal makes its whole enclosing body interpreted; give it a capture op if one shows up hot.
+                auto& n = static_cast<const oscad::ModuleReference&>(node);
+                ClosurePtr m = moduleReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
+                if (!m) throw NotCompilable{};
+                out.push_back({Op::PushConst, internConst(Value{std::move(m)}), 0, nullptr});
+                return;
+            }
             case NodeKind::FunctionLiteral: {
                 auto& n = static_cast<const oscad::FunctionLiteral&>(node);
                 std::vector<EnclosingLevel> childEnclosing = enclosing_;
@@ -688,7 +699,8 @@ public:
                         site.declaredParams = builtinParamNames(calleeName);
                         site.isObjectBuiltin = (calleeName == "object");
                         site.isFragmentsBuiltin = (calleeName == "fragments");
-                        site.isRenderModuleBuiltin = (calleeName == "render_module" || calleeName == "function_ref");
+                        site.isRenderModuleBuiltin = (calleeName == "render_module" || calleeName == "function_ref" ||
+                                                      calleeName == "module_ref");
                         if (site.isRenderModuleBuiltin) site.moduleLookupScope = scopeOf(node) ? scopeOf(node) : scope_;
                         isStatic = true;
                     }

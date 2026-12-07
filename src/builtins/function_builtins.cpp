@@ -838,10 +838,10 @@ bool isBuiltinFunctionName(const std::string& name) {
     static const std::unordered_set<std::string> names = {
         "abs", "sign", "ceil", "floor", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin",
         "acos", "atan", "atan2", "max", "min", "pow", "norm", "cross", "rands", "concat", "len", "str",
-        "chr", "ord", "is_undef", "is_num", "is_bool", "is_string", "is_list", "is_function", "is_object",
+        "chr", "ord", "is_undef", "is_num", "is_bool", "is_string", "is_list", "is_function", "is_object", "is_module",
         "search", "lookup", "has_key", "version", "version_num", "parent_module",
         "object", "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross", "supported_feature",
-        "linear_solve", "fragments", "render_module", "function_ref",
+        "linear_solve", "fragments", "render_module", "function_ref", "module_ref",
     };
     return names.count(name) > 0;
 }
@@ -1035,6 +1035,7 @@ const std::unordered_map<std::string, double>& featureLevels() {
         {"offset-3d", 1.0},          // offset(r=|delta=, chamfer=) on a solid, in and out
         {"render-module", 1.0},      // render_module("name", args...) -> render()'s object
         {"function-ref", 1.0},       // function_ref("name") -> the function as a value
+        {"module-ref", 1.0},         // module NAME, module_ref("name"), module(...) { ... }
     };
     return levels;
 }
@@ -1053,7 +1054,7 @@ const std::unordered_map<std::string, BuiltinFnId>& builtinFnIds() {
         {"str", BuiltinFnId::Str}, {"chr", BuiltinFnId::Chr}, {"ord", BuiltinFnId::Ord},
         {"is_undef", BuiltinFnId::IsUndef}, {"is_num", BuiltinFnId::IsNum},
         {"is_bool", BuiltinFnId::IsBool}, {"is_string", BuiltinFnId::IsString},
-        {"is_list", BuiltinFnId::IsList}, {"is_function", BuiltinFnId::IsFunction},
+        {"is_list", BuiltinFnId::IsList}, {"is_function", BuiltinFnId::IsFunction}, {"is_module", BuiltinFnId::IsModule},
         {"is_object", BuiltinFnId::IsObject}, {"search", BuiltinFnId::Search},
         {"lookup", BuiltinFnId::Lookup}, {"has_key", BuiltinFnId::HasKey},
         {"version", BuiltinFnId::Version}, {"version_num", BuiltinFnId::VersionNum},
@@ -1147,7 +1148,7 @@ const std::unordered_map<int, BuiltinCheck>& builtinChecks() {
         add(BuiltinFnId::LinearSolve, {1, 2, "1 or 2", {kVec}});
         for (BuiltinFnId id : {BuiltinFnId::IsUndef, BuiltinFnId::IsNum, BuiltinFnId::IsBool,
                                 BuiltinFnId::IsString, BuiltinFnId::IsList, BuiltinFnId::IsFunction,
-                                BuiltinFnId::IsObject}) {
+                                BuiltinFnId::IsObject, BuiltinFnId::IsModule}) {
             add(id, {1, 1, "1", {}});
         }
         return m;
@@ -1481,7 +1482,13 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
         }
         case BuiltinFnId::IsFunction: {
             const Value x = getArg(args, 0, "x", Value{});
-            return Value{std::holds_alternative<ClosurePtr>(x) && std::get<ClosurePtr>(x) != nullptr};
+            const ClosurePtr* c = std::get_if<ClosurePtr>(&x);
+            return Value{c && *c && !(*c)->isModule()};
+        }
+        case BuiltinFnId::IsModule: {
+            const Value x = getArg(args, 0, "x", Value{});
+            const ClosurePtr* c = std::get_if<ClosurePtr>(&x);
+            return Value{c && *c && (*c)->isModule()};
         }
         case BuiltinFnId::IsObject: {
             const Value x = getArg(args, 0, "x", Value{});

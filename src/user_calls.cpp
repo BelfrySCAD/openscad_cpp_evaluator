@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/bytecode_compiler.hpp"
 #include "openscad_cpp_evaluator/bytecode_vm.hpp"
+#include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/function_builtins.hpp"
 #include "openscad_cpp_evaluator/import_builtin.hpp"
 
@@ -380,13 +381,15 @@ void Evaluator::bindCallArgsInto(const std::vector<std::unique_ptr<oscad::Parame
 }
 
 EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
-                                            EvalContext& ctx, BoundArgs bound) {
-    return buildModuleChildCtx(decl, call.children, ctx, std::move(bound));
+                                            EvalContext& ctx, BoundArgs bound,
+                                            const std::shared_ptr<TrailView<Value>>& capturedLet) {
+    return buildModuleChildCtx(decl, call.children, ctx, std::move(bound), capturedLet);
 }
 
 EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
                                             const std::vector<std::unique_ptr<oscad::ASTNode>>& children,
-                                            EvalContext& ctx, BoundArgs bound) {
+                                            EvalContext& ctx, BoundArgs bound,
+                                            const std::shared_ptr<TrailView<Value>>& capturedLet) {
     const oscad::Scope* childScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
 
     // Expanded, so a children(..., separate=true) in this block becomes one
@@ -394,7 +397,7 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
     // below count them and children(i) index them.
     auto childrenNodes = std::make_shared<ChildrenNodeList>(expandChildStatements(children, ctx));
 
-    EvalContext childCtx = callCtxFor(decl, ctx, childScope, childrenNodes, &ctx);
+    EvalContext childCtx = callCtxFor(decl, ctx, childScope, childrenNodes, &ctx, nullptr, capturedLet);
     // callCtx reset this to false; carry the CALLER's value across so
     // enterUserCall can tell a forwarded child from a recursive call.
     childCtx.viaChildren = ctx.viaChildren;
@@ -432,7 +435,8 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
 }
 
 void Evaluator::runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
-                                     const oscad::Position* callPos) {
+                                     const oscad::Position* callPos, const std::string* name) {
+    const std::string& frameName = name ? *name : decl.name->name;
     // Guards against a genuinely (non-tail) recursive user module the same
     // way evalUserFunctionCore's own guard does for functions (evaluator.hpp)
     // -- each logical module call HERE is a real, unavoidable C++ recursive
@@ -454,7 +458,7 @@ void Evaluator::runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalCo
     // callStack_.push_back) so this bracket is identical in shape to the
     // compiled path's own (evalUserModule, below) -- one shared mechanism,
     // not two that could drift.
-    UserCallHandle h = enterUserCall(decl.name->name, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
+    UserCallHandle h = enterUserCall(frameName, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
                                        /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
         evalChildren(decl.children, childCtx);
@@ -462,20 +466,22 @@ void Evaluator::runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalCo
         exitUserCallException(h);
         throw;
     }
-    exitUserCallSuccess(decl.name->name, h, Value{}, /*fireReturnHook=*/false);
+    exitUserCallSuccess(frameName, h, Value{}, /*fireReturnHook=*/false);
 }
 
-void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx) {
+void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx,
+                               const std::shared_ptr<TrailView<Value>>& capturedLet) {
     auto bound = bindArgs(decl.parameters, call.arguments, ctx);
-    EvalContext childCtx = buildModuleChildCtx(decl, call, ctx, std::move(bound));
-    runUserModuleBody(decl, childCtx, &call.position());
+    EvalContext childCtx = buildModuleChildCtx(decl, call, ctx, std::move(bound), capturedLet);
+    runUserModuleBody(decl, childCtx, &call.position(), decl.name->name.empty() ? &call.name->name : nullptr);
 }
 
 void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
-                                  const oscad::Position* callPos) {
+                                  const oscad::Position* callPos, const std::string* name) {
+    const std::string& frameName = name ? *name : decl.name->name;
     const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileModuleChunk(decl) : nullptr;
     if (!chunk) {
-        runModuleBodyNative(decl, childCtx, callPos);
+        runModuleBodyNative(decl, childCtx, callPos, name);
         return;
     }
     // Unlike runModuleBodyNative, this bracket wraps runCompiledModuleBody
@@ -490,7 +496,7 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
     // span-containment closure search (used by a module declared INSIDE
     // this one's body) can never find it, silently misclassifying every
     // such lookup.
-    UserCallHandle h = enterUserCall(decl.name->name, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
+    UserCallHandle h = enterUserCall(frameName, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
                                        /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
         runCompiledModuleBody(*this, *chunk, childCtx);
@@ -498,7 +504,7 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
         exitUserCallException(h);
         throw;
     }
-    exitUserCallSuccess(decl.name->name, h, Value{}, /*fireReturnHook=*/false);
+    exitUserCallSuccess(frameName, h, Value{}, /*fireReturnHook=*/false);
 }
 
 // -- Tail-call optimization (interpreter path) -----------------------------
@@ -904,6 +910,32 @@ ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope)
     return std::make_shared<const Closure>(std::move(ref));
 }
 
+ClosurePtr moduleReference(const std::string& name, const oscad::Scope* scope) {
+    Closure ref{nullptr, nullptr, scope};
+    const oscad::ASTNode* decl = scope ? scope->lookupModule(name) : nullptr;
+    if (decl && decl->kind() == oscad::NodeKind::ModuleDeclaration)
+        ref.moduleDecl = static_cast<const oscad::ModuleDeclaration*>(decl);
+    else if (name != "children" && resolveDispatch().count(name))
+        ref.builtinModule = name;
+    else
+        return nullptr;
+    return std::make_shared<const Closure>(std::move(ref));
+}
+
+Value Evaluator::evalModuleRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args,
+                                EvalContext& ctx, const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
+    const SharedString* name =
+        args.size() == 1 && !args[0].first ? std::get_if<SharedString>(&args[0].second) : nullptr;
+    if (!name) {
+        warn("module_ref() takes one argument, a module's name as a string", &node.position());
+        return Value{};
+    }
+    if (!lookupScope) lookupScope = ctx.scope;
+    if (ClosurePtr ref = moduleReference(name->str(), lookupScope)) return Value{std::move(ref)};
+    warn("module_ref(): no module named '" + name->str() + "'", &node.position());
+    return Value{};
+}
+
 Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args,
                                   EvalContext& ctx, const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
     const SharedString* name =
@@ -921,6 +953,10 @@ Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::
 Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::optional<std::string>, Value>> args,
                                   EvalContext& ctx, const oscad::ASTNode& callNode) {
     const oscad::Position* pos = &callNode.position();
+    if (ref.isModule()) {
+        warn("A module cannot be called as a function; call it as a statement", pos);
+        return Value{};
+    }
     if (ref.decl) {
         BoundArgs bound = bindValueArgs(ref.decl->parameters, std::move(args), pos);
         return evalUserFunctionFromBound(ref.decl->name->name, *ref.decl, std::move(bound), ctx, pos);
@@ -928,6 +964,7 @@ Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::
     if (ref.builtin == "object") return mergeObjectArgs(*this, args, pos);
     if (ref.builtin == "render_module") return evalRenderModule(std::move(args), ctx, callNode, ref.scope);
     if (ref.builtin == "function_ref") return evalFunctionRef(args, ctx, callNode, ref.scope);
+    if (ref.builtin == "module_ref") return evalModuleRef(args, ctx, callNode, ref.scope);
     CallArgs callArgs;
     int nextPos = 0;
     for (auto& [argName, v] : args) {
@@ -1050,6 +1087,7 @@ Value Evaluator::evalFunctionCall(const oscad::PrimaryCall& node, EvalContext& c
             if (leftId->name == "object") return builtinObject(*this, node.arguments, ctx, node);
             if (leftId->name == "render_module") return evalRenderModule(evalArgPairs(*this, node.arguments, ctx), ctx, node);
             if (leftId->name == "function_ref") return evalFunctionRef(evalArgPairs(*this, node.arguments, ctx), ctx, node);
+            if (leftId->name == "module_ref") return evalModuleRef(evalArgPairs(*this, node.arguments, ctx), ctx, node);
             CallArgs args = resolveArgs(*this, node.arguments, ctx);
             if (leftId->name == "fragments") return builtinFragments(*this, args, ctx, node);
             return evalBuiltinFunction(*this, leftId->name, args, node);

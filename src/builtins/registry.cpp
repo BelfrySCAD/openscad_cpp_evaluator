@@ -1,6 +1,7 @@
 #include "builtins.hpp"
 
 #include "openscad_cpp_evaluator/dispatch.hpp"
+#include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 
 namespace oscadeval {
@@ -203,7 +204,7 @@ const std::vector<std::string>* builtinPositionalParams(const std::string& name)
 void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ASTNode& callNode) {
     if (callNode.kind() != oscad::NodeKind::ModularCall) return;
     const auto& call = static_cast<const oscad::ModularCall&>(callNode);
-    if (const std::vector<std::string>* declared = builtinParamNames(call.name->name)) {
+    if (const std::vector<std::string>* declared = builtinParamNames(ev.callName(call))) {
         warnUnexpectedArgs(ev, *declared, call.arguments, builtinPositionalParams(call.name->name));
     }
 }

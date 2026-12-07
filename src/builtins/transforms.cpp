@@ -322,7 +322,7 @@ manifold::vec2 resizeScale2d(const manifold::Rect& bbox, const double ns[3], con
 } // namespace
 
 BuiltinWrapParams computeTransformParams(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
-    const std::string& name = node.name->name;
+    const std::string& name = ev.callName(node);
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
 
     CSGParams params;

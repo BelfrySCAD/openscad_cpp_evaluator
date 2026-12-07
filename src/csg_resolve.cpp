@@ -77,17 +77,45 @@ void Evaluator::buildTreeNode(const std::string& kind, const oscad::ASTNode& nod
 }
 
 void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx) {
-    const std::string& name = node.name->name;
-
     // is_builtin: false when `name` resolves to a user-defined module (a
     // user module can shadow a builtin name, so name/kind alone isn't a
     // unique discriminator -- matches the reference's own comment on
     // _tree_node_kind).
-    const oscad::ASTNode* userModuleDecl = ctx.scope->lookupModule(name);
-    const bool isBuiltin = (userModuleDecl == nullptr);
+    const oscad::ASTNode* userModuleDecl = ctx.scope->lookupModule(node.name->name);
+    bool isBuiltin = (userModuleDecl == nullptr);
 
     const auto& dispatch = resolveDispatch();
-    auto it = isBuiltin ? dispatch.find(name) : dispatch.end();
+    auto it = isBuiltin ? dispatch.find(node.name->name) : dispatch.end();
+
+    // A module value (#1190): `m();` where no module is named m, but a
+    // variable m holds one. Modules always win, so this only reaches a call
+    // that would otherwise be an unknown module. A user module or literal
+    // runs as a named one would; a builtin runs under its own name (see
+    // callName), which the resolvers read in place of the call's.
+    std::shared_ptr<TrailView<Value>> capturedLet;
+    ClosurePtr moduleValue;
+    struct PopCallName {
+        std::vector<std::pair<const oscad::ModularCall*, std::string>>* v = nullptr;
+        ~PopCallName() {
+            if (v) v->pop_back();
+        }
+    } popCallName;
+    if (isBuiltin && it == dispatch.end()) {
+        const Value v = evalIdentifier(node.name->name, &node.position(), ctx, /*warnIfUndef=*/false);
+        if (const ClosurePtr* m = std::get_if<ClosurePtr>(&v); m && *m && (*m)->isModule()) moduleValue = *m;
+    }
+    if (moduleValue && moduleValue->moduleDecl) {
+        userModuleDecl = moduleValue->moduleDecl;
+        isBuiltin = false;
+        capturedLet = capturedLetTrail(*moduleValue);
+    } else if (moduleValue) {
+        callNameOverrides_.emplace_back(&node, moduleValue->builtinModule);
+        popCallName.v = &callNameOverrides_;
+        it = dispatch.find(moduleValue->builtinModule);
+    }
+    // moduleValue keeps the builtin's name alive for this whole call.
+    const std::string& name =
+        moduleValue && !moduleValue->builtinModule.empty() ? moduleValue->builtinModule : node.name->name;
     const bool hasResolveFn = (it != dispatch.end());
 
     treeStack_.emplace_back();
@@ -105,7 +133,7 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count();
             }
         } else if (!isBuiltin) {
-            evalUserModule(static_cast<const oscad::ModuleDeclaration&>(*userModuleDecl), node, ctx);
+            evalUserModule(static_cast<const oscad::ModuleDeclaration&>(*userModuleDecl), node, ctx, capturedLet);
         } else {
             // Genuinely unknown module name (a typo, or a builtin not in
             // this port's registry) -- real OpenSCAD issues a WARNING with

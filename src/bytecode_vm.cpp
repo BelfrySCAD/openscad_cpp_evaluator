@@ -905,6 +905,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.stack.resize(argBase);
                         Value v = site.calleeName == "function_ref"
                                       ? ev.evalFunctionRef(pairs, f.ctxChain.back(), *site.callNode, site.moduleLookupScope)
+                                  : site.calleeName == "module_ref"
+                                      ? ev.evalModuleRef(pairs, f.ctxChain.back(), *site.callNode, site.moduleLookupScope)
                                       : ev.evalRenderModule(std::move(pairs), f.ctxChain.back(), *site.callNode,
                                                             site.moduleLookupScope);
                         f.stack.push_back(std::move(v));
