@@ -488,11 +488,25 @@ public:
                 out.push_back({Op::PushConst, internConst(Value{std::move(fn)}), 0, nullptr});
                 return;
             }
+            case NodeKind::ModuleLiteral: {
+                // Captures every local visible here, outermost first so an
+                // inner binding wins (see Op::MakeModuleClosure). Over-
+                // capturing names the body never reads is harmless: they are
+                // in lexical scope at the literal either way.
+                auto& n = static_cast<const oscad::ModuleLiteral&>(node);
+                CompiledChunk::ModuleClosureSite site{&n, {}};
+                for (const auto& level : enclosing_)
+                    for (const auto& [name, slot] : level.scope->flatten())
+                        site.captures.push_back(CompiledChunk::UpvalueRef{level.decl, slot, name});
+                for (const auto& [name, slot] : scope.flatten())
+                    site.captures.push_back(CompiledChunk::UpvalueRef{selfDecl_, slot, name});
+                chunk_.moduleClosureSites.push_back(std::move(site));
+                out.push_back({Op::MakeModuleClosure, static_cast<int>(chunk_.moduleClosureSites.size()) - 1, 0,
+                               &n.position()});
+                return;
+            }
             case NodeKind::ModuleReference: {
-                // As FunctionReference. A ModuleLiteral has no case: it
-                // captures its environment, so it falls to the default and
-                // the interpreter.
-                // ponytail: a literal makes its whole enclosing body interpreted; give it a capture op if one shows up hot.
+                // As FunctionReference.
                 auto& n = static_cast<const oscad::ModuleReference&>(node);
                 ClosurePtr m = moduleReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
                 if (!m) throw NotCompilable{};

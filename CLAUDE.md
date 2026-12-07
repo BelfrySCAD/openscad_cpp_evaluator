@@ -2103,8 +2103,14 @@ each case under both engines.
   through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
 - **Compiled code:** the compiler finds no module of that name, so the call is
   a `NativeStatement` and reaches the same fallback. `module NAME` compiles
-  to a `PushConst`; a **literal is not compiled** (it captures), so its
-  enclosing body runs interpreted.
+  to a `PushConst`. A literal compiles to `Op::MakeModuleClosure`: its trail
+  is a child of the defining `ctx.let_` (where module bodies keep their
+  variables) plus **every local the compiler can see there**, the frame's
+  slots and each enclosing level's (`CompileScope::flatten`, as `render()`'s
+  Measure does), since a function keeps its parameters and lets in slots no
+  EvalContext can see. Over-capturing is harmless: all are in lexical scope.
+  The literal's own body compiles as any module body does when it is called.
+  `CapturesSlotLocalsOnTheVm` fails without the slot capture.
 - **Calling one as a function** (`m(1)` in an expression) warns `A module
   cannot be called as a function` and gives undef (`callFunctionRef`).
 - **Caching:** a user module or literal splices its geometry into the caller,

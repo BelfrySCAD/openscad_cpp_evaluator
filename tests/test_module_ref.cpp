@@ -3,6 +3,7 @@
 // module literals `module(...) { ... }`. A module call naming no module runs
 // the module a variable of that name holds.
 
+#include "openscad_cpp_evaluator/bytecode_compiler.hpp"
 #include "test_helpers.hpp"
 
 #include <gtest/gtest.h>
@@ -145,4 +146,30 @@ TEST(ModuleRef, IsAnnouncedAsAFeature) {
 TEST(ModuleLiteral, GoesByTheNameItIsCalledThrough) {
     EXPECT_EQ(both("m = module() { echo(parent_module(0), $parent_modules); };\nmodule outer() m();\nouter();"),
               std::vector<std::string>{"ECHO: \"m\", 2"});
+}
+
+// Module literals run on the VM: a body holding one still compiles (the
+// literal becomes Op::MakeModuleClosure), and so does the literal's own body.
+TEST(ModuleLiteral, CompilesToBytecode) {
+    auto ast = parseSrc("function scaled(k) = let(j = k + 1) module(s) { cube(s*k*j); children(); };\n"
+                        "module run(n) { m = module() { cube(n); }; m(); }");
+    auto scope = oscad::buildScopes(ast);
+    const auto& fn = static_cast<const oscad::FunctionDeclaration&>(*ast[0]);
+    const auto& mod = static_cast<const oscad::ModuleDeclaration&>(*ast[1]);
+    EXPECT_TRUE(tryCompileFunction(fn, scope->rootTable()).has_value());
+    EXPECT_TRUE(tryCompileModuleBody(mod, scope->rootTable()).has_value());
+    const auto& let = static_cast<const oscad::LetOp&>(*fn.expr);
+    const auto& lit = static_cast<const oscad::ModuleLiteral&>(*let.body);
+    EXPECT_TRUE(tryCompileModuleBody(*lit.decl, scope->rootTable()).has_value());
+}
+
+TEST(ModuleLiteral, CapturesSlotLocalsOnTheVm) {
+    // k is a function parameter and j a let: both live in VM slots, which
+    // the literal must carry with it once the function has returned.
+    EXPECT_EQ(both("function scaled(k) = let(j = k + 1) module(s) { cube(s*k*j); children(); };\n"
+                   "function pick(i) = [for (t = [1, 2]) scaled(t)][i];\n"
+                   "m = pick(1);\n"
+                   "v = render() { m(1) translate([10, 0, 0]) cube(1); };\n"
+                   "echo(v.volume);"),
+              std::vector<std::string>{"ECHO: 217"});
 }

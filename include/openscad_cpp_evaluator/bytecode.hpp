@@ -187,6 +187,15 @@ enum class Op {
     // takes the cheaper PushConst path, unchanged.
     MakeClosure,
 
+    // A module literal's value (`module(s) { ... }`): a Closure over the
+    // literal's declaration whose captured trail is a child of the defining
+    // ctx.let_ (module bodies keep their variables there) carrying every
+    // local the compiler could see at that point -- the frame's own slots and
+    // each enclosing level's, which no EvalContext can see. `a` indexes
+    // CompiledChunk::moduleClosureSites. Its body is compiled separately, as
+    // any module's is, when it is called.
+    MakeModuleClosure,
+
     // Letrec support for TWO OR MORE sibling `let`-bound closures that
     // reference each other by name (fnliterals.scad-style mutual
     // recursion, e.g. isEven/isOdd each calling the other) -- see the
@@ -1080,6 +1089,14 @@ struct CompiledChunk {
     std::vector<CallSite> callSites;
     std::vector<UpvalueRef> upvalues;
     std::vector<ClosureSite> closureSites;
+    // Op::MakeModuleClosure's sites. `captures` is applied in order, so a
+    // later (more inner) binding of a name wins; a capture whose targetDecl
+    // is the chunk's own selfDecl reads this frame's slot.
+    struct ModuleClosureSite {
+        const oscad::ModuleLiteral* node = nullptr;
+        std::vector<UpvalueRef> captures;
+    };
+    std::vector<ModuleClosureSite> moduleClosureSites;
     std::vector<EchoSite> echoSites;
     // Module-body-only tables (see Op::CallModule/NativeStatement/
     // NativeCondJumpIfFalse/NativeCheckDebugExprLevel/NativeIterMaterialize's

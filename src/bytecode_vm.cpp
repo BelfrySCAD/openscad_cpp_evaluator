@@ -727,6 +727,25 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ++f.pc;
                     break;
                 }
+                case Op::MakeModuleClosure: {
+                    const CompiledChunk::ModuleClosureSite& site =
+                        f.chunk->moduleClosureSites[static_cast<size_t>(ins.a)];
+                    auto capturedTrail = ctx.let_->openChild(/*isolate=*/false);
+                    for (const auto& cap : site.captures) {
+                        const Value* v = cap.targetDecl == f.chunk->selfDecl &&
+                                                 static_cast<size_t>(cap.slot) < f.slots.size()
+                                             ? &f.slots[static_cast<size_t>(cap.slot)]
+                                             : ev.findUpvalue(cap.targetDecl, cap.slot);
+                        if (!v) v = ctx.let_->find(cap.name);
+                        capturedTrail->set(cap.name, v ? *v : Value{});
+                    }
+                    Closure c{nullptr, capturedTrail, ctx.scopeOf(*site.node)};
+                    c.moduleDecl = site.node->decl.get();
+                    c.moduleLiteral = site.node;
+                    f.stack.push_back(Value{std::make_shared<const Closure>(std::move(c))});
+                    ++f.pc;
+                    break;
+                }
                 case Op::PatchClosureCapture: {
                     const Value& consumerVal = f.slots[static_cast<size_t>(ins.a)];
                     if (const auto* closurePtr = std::get_if<ClosurePtr>(&consumerVal); closurePtr && *closurePtr) {
