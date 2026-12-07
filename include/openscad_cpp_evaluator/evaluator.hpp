@@ -300,6 +300,19 @@ public:
     // so it parses in OpenSCAD. Both engines call it, as for render_module().
     Value evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args, EvalContext& ctx,
                           const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
+    // module_ref("name"): the module `name` as a value, found as
+    // evalFunctionRef finds a function. The portable spelling of `module NAME`.
+    Value evalModuleRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args, EvalContext& ctx,
+                        const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
+    // The name a builtin module call runs as: its own, except for a call
+    // through a module value that names a builtin (`m = module cube; m(2);`),
+    // which runs as that builtin. Builtin resolvers read the name here, never
+    // from node.name.
+    const std::string& callName(const oscad::ModularCall& node) const {
+        for (auto it = callNameOverrides_.rbegin(); it != callNameOverrides_.rend(); ++it)
+            if (it->first == &node) return it->second;
+        return node.name->name;
+    }
     // Calls a function_ref() value. `args` in call order, names kept.
     Value callFunctionRef(const Closure& ref, std::vector<std::pair<std::optional<std::string>, Value>> args,
                           EvalContext& ctx, const oscad::ASTNode& callNode);
@@ -1275,10 +1288,16 @@ private:
     // never dangles and needs no extra bookkeeping.
     Value evalFunctionBodyTrampoline(const oscad::Expression& bodyExpr, EvalContext& ctx);
 
-    void evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx);
+    // `capturedLet`: a module literal's captured environment, as a function
+    // literal's (null for a declared module).
+    void evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx,
+                        const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
     // evalUserModule after binding: runs the body compiled when it can be,
     // natively otherwise. Shared with render_module().
-    void runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos);
+    // `name`: what the call stack calls it, if not decl's own name (a
+    // nameless module literal goes by the name it was called through).
+    void runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos,
+                           const std::string* name = nullptr);
     // Bracketed public in place: Op::CallModule's own runtime handler and
     // driveVm's module-frame completion branch (bytecode_vm.cpp, a
     // separate translation unit) need buildModuleChildCtx/
@@ -1295,12 +1314,13 @@ public:
     // 2 split it out -- see this file's own git history for the pre-split
     // version if a byte-for-byte diff is ever needed.
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
-                                     EvalContext& ctx, BoundArgs bound);
+                                     EvalContext& ctx, BoundArgs bound,
+                                     const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
     // The same, for a call whose children are `children` (render_module()
     // passes an empty block: it has no way to take any).
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
                                      const std::vector<std::unique_ptr<oscad::ASTNode>>& children, EvalContext& ctx,
-                                     BoundArgs bound);
+                                     BoundArgs bound, const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
     // Runs `decl`'s own body natively against the already-prepared
     // `childCtx` -- depth guard, callStack_/profiling bracket (Kind::
     // Module), evalChildren, teardown. This is exactly what evalUserModule
@@ -1309,7 +1329,8 @@ public:
     // fallback whenever `decl` doesn't compile, called both from
     // evalUserModule itself and from Op::CallModule's own "callee doesn't
     // compile" branch.
-    void runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos);
+    void runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos,
+                             const std::string* name = nullptr);
     // Compile-attempt cache for module bodies, mirroring chunkCache_
     // exactly (nullopt = tried, doesn't compile). See tryCompileModuleBody
     // (bytecode_compiler.hpp).
@@ -2026,6 +2047,10 @@ public:
     // them, so they must outlive the pass; cleared with those maps at
     // resolveTreeImpl entry.
     std::vector<std::unique_ptr<oscad::ASTNode>> syntheticNodes_;
+
+    // callName()'s overrides, innermost last: one per call through a module
+    // value naming a builtin, for as long as that call resolves.
+    std::vector<std::pair<const oscad::ModularCall*, std::string>> callNameOverrides_;
 
     std::vector<std::vector<std::unique_ptr<CSGNode>>> treeStack_;
 

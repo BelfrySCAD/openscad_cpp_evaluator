@@ -18,6 +18,8 @@
 namespace oscad {
 class FunctionLiteral;
 class FunctionDeclaration;
+class ModuleDeclaration;
+class ModuleLiteral;
 class Scope;
 } // namespace oscad
 
@@ -99,9 +101,22 @@ struct Closure {
     // a builtin's name. Called through Evaluator::callFunctionRef.
     const oscad::FunctionDeclaration* decl = nullptr;
     std::string builtin{};
+    // A module as a value (`module NAME`, module_ref("name"), or a literal
+    // `module(...) { ... }`): `moduleDecl` (a user module's declaration, or
+    // the literal's nameless one) or `builtinModule` is set, and none of the
+    // function fields above. A literal also sets `moduleLiteral`, for
+    // printing, and captures capturedLet/scope as a function literal does.
+    // Called by a module call naming a variable that holds one: see
+    // Evaluator::evalModularCall.
+    const oscad::ModuleDeclaration* moduleDecl = nullptr;
+    const oscad::ModuleLiteral* moduleLiteral = nullptr;
+    std::string builtinModule{};
+
+    bool isModule() const { return moduleDecl || !builtinModule.empty(); }
 
     friend bool operator==(const Closure& a, const Closure& b) {
-        return a.node == b.node && a.decl == b.decl && a.builtin == b.builtin;
+        return a.node == b.node && a.decl == b.decl && a.builtin == b.builtin && a.moduleDecl == b.moduleDecl &&
+               a.builtinModule == b.builtinModule;
     }
 };
 

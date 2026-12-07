@@ -26,6 +26,11 @@ bool isBuiltinFunctionName(const std::string& name);
 // does), else a builtin. Null if there is neither, or for `import`, which is
 // special-cased on a call's AST and so cannot be referred to.
 ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope);
+// The module `name` as a value, as `module NAME` and module_ref("name") make
+// it: the user module a call from `scope` would run, else the builtin. Null
+// for an unknown name, and for children(), which only means anything in the
+// module whose children it forwards.
+ClosurePtr moduleReference(const std::string& name, const oscad::Scope* scope);
 
 // Dispatches one of the names above, except object() -- see builtinObject
 // below, called directly from evalFunctionCall instead. `args` is the plain
@@ -44,7 +49,7 @@ enum class BuiltinFnId {
     TextMetrics, FontMetrics, Abs, Sign, Ceil, Floor, Round, Sqrt, Ln, Log, Exp, Sin, Cos, Tan,
     Asin, Acos, Atan, Atan2, Max, Min, Pow, Norm, Cross, Rands, Concat, Len, Str, Chr, Ord,
     IsUndef, IsNum, IsBool, IsString, IsList, IsFunction, IsObject, Search, Lookup, HasKey,
-    Version, VersionNum, ParentModule, DxfDim, DxfCross, SupportedFeature, LinearSolve,
+    Version, VersionNum, ParentModule, DxfDim, DxfCross, SupportedFeature, LinearSolve, IsModule,
 };
 
 // `name` -> its id, or None. The one place that hashes the name; everything

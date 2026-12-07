@@ -2069,6 +2069,54 @@ function_ref("cos") : function(x) cos(x)` is silent in OpenSCAD 2026.11-RC1.
 - `supported_feature("function-ref")` is 1. Tests: `tests/test_function_ref.cpp`,
   each case run under both engines.
 
+## Modules as values: `module NAME`, `module_ref()`, `module(...) { ... }`
+
+`m = module box;` (syntax) and `m = module_ref("box");` (a plain call, so it
+parses in OpenSCAD) make a reference to a module, user or builtin, found from
+where it is written as a call there would find it. `m = module(s) { cube(s);
+children(); };` is a module literal. BelfrySCAD #1190.
+`supported_feature("module-ref")` is 1. Tests: `tests/test_module_ref.cpp`,
+each case under both engines.
+
+- **Parser:** `ModuleReference` (a name) and `ModuleLiteral`, which owns an
+  ordinary **nameless `ModuleDeclaration`** so calling one is calling a module.
+  Never hoisted (it sits in an expression). Both are only ever the whole of an
+  expression, like their function counterparts; the literal's body must be
+  braced, as `render()`'s must.
+- **Representation:** a `Closure` with `moduleDecl` (a user module, or the
+  literal's declaration) or `builtinModule` set, and `isModule()` true. A
+  literal also sets `moduleLiteral` (for `str()`, which prints its source) and
+  captures `capturedLet`/`scope` exactly as a function literal does.
+  `is_function()` is false for one, `is_module()` true; `str()` prints
+  `module NAME`. `children` is not referable (it means nothing outside the
+  module whose children it forwards).
+- **Calling one:** a module call whose name is **neither a user module nor a
+  builtin** looks the name up as a variable (`evalModularCall`, `csg_resolve.cpp`).
+  Modules always win, so this reaches only calls that used to be `Ignoring
+  unknown module`, and no script that ran before changes. A user module or
+  literal then runs through `evalUserModule` as a named one would, a literal's
+  `capturedLet` passed down to `callCtxFor`. A builtin runs under its own
+  name: `callName(node)` pushes an override for that call node, and the
+  resolvers that switch on the name (`computeTransformParams`, `resolve2d`,
+  `resolveCsg`, `warnUnexpectedBuiltinArgs`) read `ev.callName(node)`, never
+  `node.name`. A literal's call-stack frame takes the name it was called
+  through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
+- **Compiled code:** the compiler finds no module of that name, so the call is
+  a `NativeStatement` and reaches the same fallback. `module NAME` compiles
+  to a `PushConst`. A literal compiles to `Op::MakeModuleClosure`: its trail
+  is a child of the defining `ctx.let_` (where module bodies keep their
+  variables) plus **every local the compiler can see there**, the frame's
+  slots and each enclosing level's (`CompileScope::flatten`, as `render()`'s
+  Measure does), since a function keeps its parameters and lets in slots no
+  EvalContext can see. Over-capturing is harmless: all are in lexical scope.
+  The literal's own body compiles as any module body does when it is called.
+  `CapturesSlotLocalsOnTheVm` fails without the slot capture.
+- **Calling one as a function** (`m(1)` in an expression) warns `A module
+  cannot be called as a function` and gives undef (`callFunctionRef`).
+- **Caching:** a user module or literal splices its geometry into the caller,
+  so ManifoldCache keys the builtin nodes it builds, never the module value.
+  `EachLiteralDrawsItsOwnBody` guards it.
+
 ## `profile_time()`
 
 `profile_time([label]) { ... }` prints `PROFILE: label: T ms (script S ms, geometry G ms)`;

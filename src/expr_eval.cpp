@@ -568,6 +568,21 @@ Value Evaluator::evalExpr(const oscad::Expression& node, EvalContext& ctx) {
             warn("Ignoring unknown function '" + ref.name + "'", &node.position());
             return Value{};
         }
+        case NodeKind::ModuleReference: {
+            const auto& ref = static_cast<const oscad::ModuleReference&>(node);
+            const oscad::Scope* scope = ctx.scopeOf(node) ? ctx.scopeOf(node) : ctx.scope;
+            if (ClosurePtr m = moduleReference(ref.name, scope)) return Value{std::move(m)};
+            warn("Ignoring unknown module '" + ref.name + "'", &node.position());
+            return Value{};
+        }
+        case NodeKind::ModuleLiteral: {
+            // Captures ctx.let_ as a function literal does (see above).
+            const auto& lit = static_cast<const oscad::ModuleLiteral&>(node);
+            Closure c{nullptr, ctx.let_, ctx.scopeOf(node)};
+            c.moduleDecl = lit.decl.get();
+            c.moduleLiteral = &lit;
+            return Value{std::make_shared<const Closure>(std::move(c))};
+        }
         case NodeKind::PrimaryCall:
             return evalFunctionCall(static_cast<const oscad::PrimaryCall&>(node), ctx);
         case NodeKind::LetOp:

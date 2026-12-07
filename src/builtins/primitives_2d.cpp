@@ -141,7 +141,7 @@ void readPolygonInput(Evaluator& ev, const Value& points, const Value& paths, co
 // if/elif structure exactly.
 
 CSGParams resolve2d(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
-    const std::string& name = node.name->name;
+    const std::string& name = ev.callName(node);
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
     CSGParams params;
     params["name"] = Value{name};
