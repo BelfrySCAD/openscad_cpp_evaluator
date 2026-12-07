@@ -892,6 +892,18 @@ evalArgPairs(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Argument>>&
     return pairs;
 }
 
+ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope) {
+    Closure ref{nullptr, nullptr, scope};
+    const oscad::ASTNode* decl = scope ? scope->lookupFunction(name) : nullptr;
+    if (decl && decl->kind() == oscad::NodeKind::FunctionDeclaration)
+        ref.decl = static_cast<const oscad::FunctionDeclaration*>(decl);
+    else if (isBuiltinFunctionName(name))
+        ref.builtin = name;
+    else
+        return nullptr;
+    return std::make_shared<const Closure>(std::move(ref));
+}
+
 Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args,
                                   EvalContext& ctx, const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
     const SharedString* name =
@@ -901,20 +913,7 @@ Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::
         return Value{};
     }
     if (!lookupScope) lookupScope = ctx.scope;
-    // A user function shadows a same-named builtin, as in a call.
-    const oscad::ASTNode* decl = lookupScope ? lookupScope->lookupFunction(name->str()) : nullptr;
-    if (decl && decl->kind() == oscad::NodeKind::FunctionDeclaration) {
-        Closure ref{nullptr, nullptr, lookupScope};
-        ref.decl = static_cast<const oscad::FunctionDeclaration*>(decl);
-        return Value{std::make_shared<const Closure>(std::move(ref))};
-    }
-    // import() is not in the builtin table: evalFunctionCall special-cases
-    // it on the call's AST, which a reference has no access to.
-    if (isBuiltinFunctionName(name->str())) {
-        Closure ref{nullptr, nullptr, lookupScope};
-        ref.builtin = name->str();
-        return Value{std::make_shared<const Closure>(std::move(ref))};
-    }
+    if (ClosurePtr ref = functionReference(name->str(), lookupScope)) return Value{std::move(ref)};
     warn("function_ref(): no function named '" + name->str() + "'", &node.position());
     return Value{};
 }

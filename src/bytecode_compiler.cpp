@@ -478,6 +478,16 @@ public:
             // bubbleEscapingCaptures' own doc comment for why a literal
             // that DOES compile as bytecode no longer needs this bail just
             // for referencing enclosing state).
+            case NodeKind::FunctionReference: {
+                // Resolved here, once: the scope it is looked up from is
+                // static. An unknown name is left to the interpreter, which
+                // warns where the expression runs.
+                auto& n = static_cast<const oscad::FunctionReference&>(node);
+                ClosurePtr fn = functionReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
+                if (!fn) throw NotCompilable{};
+                out.push_back({Op::PushConst, internConst(Value{std::move(fn)}), 0, nullptr});
+                return;
+            }
             case NodeKind::FunctionLiteral: {
                 auto& n = static_cast<const oscad::FunctionLiteral&>(node);
                 std::vector<EnclosingLevel> childEnclosing = enclosing_;

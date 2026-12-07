@@ -2032,7 +2032,16 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
   supported yet), or a call outside a resolve pass.
 - Tests in `tests/test_render_module.cpp`, including interpreter/VM agreement.
 
-## `function_ref()`
+## `function NAME` and `function_ref()`
+
+`function cos` (syntax, BelfrySCAD-only) and `function_ref("cos")` (a plain
+call, portable) make the same value. The syntax form is the parser's
+`FunctionReference` node; like a literal it is only ever the whole of an
+expression, so `(function cos) == c` needs its parentheses. The interpreter
+looks it up from the node's own scope; the compiler resolves it once, at
+compile time, to a `PushConst`, and leaves an unknown name to the interpreter
+(which warns `Ignoring unknown function`). Both forms go through
+`functionReference()` (`function_builtins.hpp`).
 
 `function_ref("name")` returns the function `name` as a function value: a user
 function found from the call site's scope as a call there would find it (so a

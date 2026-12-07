@@ -4,6 +4,7 @@
 
 namespace oscad {
 class ASTNode;
+class Scope;
 } // namespace oscad
 
 namespace oscadeval {
@@ -19,6 +20,12 @@ class Evaluator;
 // exactly (name in _BUILTIN_FN_NAMES is checked *before* the user-function
 // lookup, not after). Mirrors Evaluator._BUILTIN_FN_NAMES.
 bool isBuiltinFunctionName(const std::string& name);
+
+// The function `name` as a value, as `function NAME` and function_ref("name")
+// make it: a user function found from `scope` (shadowing a builtin, as a call
+// does), else a builtin. Null if there is neither, or for `import`, which is
+// special-cased on a call's AST and so cannot be referred to.
+ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope);
 
 // Dispatches one of the names above, except object() -- see builtinObject
 // below, called directly from evalFunctionCall instead. `args` is the plain

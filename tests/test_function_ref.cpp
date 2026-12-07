@@ -108,3 +108,29 @@ TEST(FunctionRef, RejectsWhatItCannotReference) {
 TEST(FunctionRef, IsAnnouncedAsAFeature) {
     EXPECT_EQ(both("echo(supported_feature(\"function-ref\"));"), std::vector<std::string>{"ECHO: 1"});
 }
+
+// `function NAME`: the same reference as syntax (needs the parser's
+// FunctionReference node). Compiled code resolves it once, to a constant.
+TEST(FunctionRef, SyntaxFormIsTheSameReference) {
+    EXPECT_EQ(both("function sq(x, k=1) = k*x*x;\n"
+                   "c = function cos;\n"
+                   "function f() = let(s = function sq) [s(3, k=2), (function sin)(90)];\n"
+                   "echo(c(60), f(), c, function sq, c == function_ref(\"cos\"), [function abs, function sq][1](4));"),
+              std::vector<std::string>{"ECHO: 0.5, [18, 1], function cos, function sq, true, 16"});
+}
+
+TEST(FunctionRef, SyntaxFormLooksTheFunctionUpWhereItIsWritten) {
+    EXPECT_EQ(both("function sq(x) = x*x;\n"
+                   "function norm(v) = 999;\n"
+                   "module m() { function sq(x) = -x; echo((function sq)(2)); }\n"
+                   "function outer() = let(f = function sq) f(5);\n"
+                   "m();\necho(outer(), (function norm)([3, 4]));"),
+              (std::vector<std::string>{"ECHO: -2", "ECHO: 25, 999"}));
+}
+
+TEST(FunctionRef, SyntaxFormWarnsAboutAnUnknownName) {
+    const auto out = both("function f() = function nope;\necho(function nope, f());");
+    ASSERT_FALSE(out.empty());
+    EXPECT_EQ(out.back(), "ECHO: undef, undef");
+    EXPECT_TRUE(anyContains(out, "Ignoring unknown function 'nope'"));
+}

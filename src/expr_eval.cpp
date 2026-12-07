@@ -2,6 +2,7 @@
 #include "openscad_cpp_evaluator/utf8.hpp"
 
 #include "openscad_cpp_evaluator/call_args.hpp"
+#include "openscad_cpp_evaluator/function_builtins.hpp"
 #include "builtins/builtins.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/freetype_font_provider.hpp"
@@ -560,6 +561,13 @@ Value Evaluator::evalExpr(const oscad::Expression& node, EvalContext& ctx) {
             // static AST data already reachable via the node itself.
             return Value{std::make_shared<const Closure>(
                 Closure{static_cast<const oscad::FunctionLiteral*>(&node), ctx.let_, ctx.scopeOf(node)})};
+        case NodeKind::FunctionReference: {
+            const auto& ref = static_cast<const oscad::FunctionReference&>(node);
+            const oscad::Scope* scope = ctx.scopeOf(node) ? ctx.scopeOf(node) : ctx.scope;
+            if (ClosurePtr fn = functionReference(ref.name, scope)) return Value{std::move(fn)};
+            warn("Ignoring unknown function '" + ref.name + "'", &node.position());
+            return Value{};
+        }
         case NodeKind::PrimaryCall:
             return evalFunctionCall(static_cast<const oscad::PrimaryCall&>(node), ctx);
         case NodeKind::LetOp:
