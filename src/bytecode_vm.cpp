@@ -903,8 +903,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         pairs.reserve(argCount);
                         for (size_t i = 0; i < argCount; ++i) pairs.emplace_back(site.argNames[i], std::move(args[i]));
                         f.stack.resize(argBase);
-                        Value v = ev.evalRenderModule(std::move(pairs), f.ctxChain.back(), *site.callNode,
-                                                      site.moduleLookupScope);
+                        Value v = site.calleeName == "function_ref"
+                                      ? ev.evalFunctionRef(pairs, f.ctxChain.back(), *site.callNode, site.moduleLookupScope)
+                                      : ev.evalRenderModule(std::move(pairs), f.ctxChain.back(), *site.callNode,
+                                                            site.moduleLookupScope);
                         f.stack.push_back(std::move(v));
                         ++f.pc;
                     } else if (site.isFragmentsBuiltin) {
@@ -958,7 +960,14 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     const size_t argBase = f.stack.size() - argCount;
                     Value* args = f.stack.data() + argBase; // into f.stack; truncated below once consumed
                     Value callee = std::move(f.stack[argBase - 1]);
-                    if (const auto* closurePtr = std::get_if<ClosurePtr>(&callee); closurePtr && *closurePtr) {
+                    if (const auto* ref = std::get_if<ClosurePtr>(&callee); ref && *ref && !(*ref)->node) {
+                        std::vector<std::pair<std::optional<std::string>, Value>> pairs;
+                        pairs.reserve(argCount);
+                        for (size_t i = 0; i < argCount; ++i) pairs.emplace_back(site.argNames[i], std::move(args[i]));
+                        f.stack.resize(argBase - 1); // also drops the callee
+                        f.stack.push_back(ev.callFunctionRef(**ref, std::move(pairs), ctx, *site.callNode));
+                        ++f.pc;
+                    } else if (const auto* closurePtr = std::get_if<ClosurePtr>(&callee); closurePtr && *closurePtr) {
                         const Closure& closure = **closurePtr;
                         const oscad::FunctionLiteral& funcNode = *closure.node;
                         BoundArgs bound = buildBoundArgs(ev, site, args, argCount, funcNode.parameters);
@@ -1071,7 +1080,14 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     const size_t argBase = f.stack.size() - argCount;
                     Value* args = f.stack.data() + argBase; // into f.stack; truncated below once consumed
                     Value callee = std::move(f.stack[argBase - 1]);
-                    if (const auto* closurePtr = std::get_if<ClosurePtr>(&callee); closurePtr && *closurePtr) {
+                    if (const auto* ref = std::get_if<ClosurePtr>(&callee); ref && *ref && !(*ref)->node) {
+                        std::vector<std::pair<std::optional<std::string>, Value>> pairs;
+                        pairs.reserve(argCount);
+                        for (size_t i = 0; i < argCount; ++i) pairs.emplace_back(site.argNames[i], std::move(args[i]));
+                        f.stack.resize(argBase - 1); // also drops the callee
+                        f.stack.push_back(ev.callFunctionRef(**ref, std::move(pairs), ctx, *site.callNode));
+                        ++f.pc;
+                    } else if (const auto* closurePtr = std::get_if<ClosurePtr>(&callee); closurePtr && *closurePtr) {
                         const Closure& closure = **closurePtr;
                         const oscad::FunctionLiteral& funcNode = *closure.node;
                         BoundArgs bound = buildBoundArgs(ev, site, args, argCount, funcNode.parameters);

@@ -17,6 +17,7 @@
 
 namespace oscad {
 class FunctionLiteral;
+class FunctionDeclaration;
 class Scope;
 } // namespace oscad
 
@@ -93,8 +94,15 @@ struct Closure {
     // `node`, since the same literal always resolves to the same scope
     // within one run.
     const oscad::Scope* scope = nullptr;
+    // function_ref("name"): a declared function as a value. `node` is null
+    // and exactly one of these is set -- a user function's declaration, or
+    // a builtin's name. Called through Evaluator::callFunctionRef.
+    const oscad::FunctionDeclaration* decl = nullptr;
+    std::string builtin{};
 
-    friend bool operator==(const Closure& a, const Closure& b) { return a.node == b.node; }
+    friend bool operator==(const Closure& a, const Closure& b) {
+        return a.node == b.node && a.decl == b.decl && a.builtin == b.builtin;
+    }
 };
 
 template <typename T>

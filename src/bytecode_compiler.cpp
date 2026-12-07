@@ -678,7 +678,7 @@ public:
                         site.declaredParams = builtinParamNames(calleeName);
                         site.isObjectBuiltin = (calleeName == "object");
                         site.isFragmentsBuiltin = (calleeName == "fragments");
-                        site.isRenderModuleBuiltin = (calleeName == "render_module");
+                        site.isRenderModuleBuiltin = (calleeName == "render_module" || calleeName == "function_ref");
                         if (site.isRenderModuleBuiltin) site.moduleLookupScope = scopeOf(node) ? scopeOf(node) : scope_;
                         isStatic = true;
                     }

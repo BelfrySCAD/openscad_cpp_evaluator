@@ -2,6 +2,7 @@
 
 #include "openscad_cpp_evaluator/format_closure.hpp"
 #include "openscad_cpp_evaluator/utf8.hpp"
+#include "openscad_cpp_parser/ast/declarations.hpp"
 
 #include <bit>
 #include <algorithm>
@@ -644,6 +645,8 @@ std::string fmtValue(const Value& v) {
         // back only when the closure has no node, which nothing constructs
         // today but the field is a pointer.
         if (*c && (*c)->node) return formatFunctionLiteral(*(*c)->node);
+        if (*c && (*c)->decl) return "function " + (*c)->decl->name->name;
+        if (*c && !(*c)->builtin.empty()) return "function " + (*c)->builtin;
     }
     return "<function-literal>"; // OscRange handled above
 }
