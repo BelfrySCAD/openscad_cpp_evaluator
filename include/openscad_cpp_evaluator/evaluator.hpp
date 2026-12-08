@@ -1351,6 +1351,9 @@ public:
     // so this helper never needs that decision itself).
     void spliceModuleChildren(std::vector<std::unique_ptr<CSGNode>> children, std::uint64_t randsBefore,
                                const oscad::ASTNode& callNode);
+    // A call to the builtin module `name` whose resolve function is `fn`:
+    // evalModularCall's builtin half, and Op::CallBuiltinModule's handler.
+    void callBuiltinModule(ResolveFn fn, const std::string& name, const oscad::ModularCall& node, EvalContext& ctx);
 private:
     Value evalUserFunction(const std::string& name, const oscad::FunctionDeclaration& decl,
                             const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,

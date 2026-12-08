@@ -1810,11 +1810,17 @@ public:
                     emitCsgWrap(call, out);
                     return;
                 }
-                // Every other builtin, or a name that didn't resolve to a
-                // user module statically -- native passthrough, exactly
-                // like echo/assert/etc. below. Never the recursion-depth
-                // risk this compiler targets for THESE (see
-                // NativeStatement's own doc comment, bytecode.hpp).
+                // Every other builtin -- see Op::CallBuiltinModule.
+                if (dispatchIt != dispatch.end()) {
+                    chunk_.builtinModuleSites.push_back({dispatchIt->second, &call});
+                    out.push_back({Op::CallBuiltinModule, static_cast<int>(chunk_.builtinModuleSites.size()) - 1, 0,
+                                   &stmt.position()});
+                    return;
+                }
+                // A name that resolves to neither a user module nor a
+                // builtin statically: a module value held in a variable,
+                // or an unknown module -- native passthrough, as
+                // evalModularCall decides at runtime.
                 out.push_back({Op::NativeStatement, internNativeStatement(&stmt), 0, &stmt.position()});
                 return;
             }

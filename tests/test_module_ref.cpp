@@ -173,3 +173,19 @@ TEST(ModuleLiteral, CapturesSlotLocalsOnTheVm) {
                    "echo(v.volume);"),
               std::vector<std::string>{"ECHO: 217"});
 }
+
+// A leaf builtin module call gets its own op, its resolve function found at
+// compile time, instead of handing the statement to the interpreter.
+TEST(ModuleBodyCompiles, BuiltinModuleCallsGetTheirOwnOp) {
+    auto ast = parseSrc("module m(r) { cube(r); polygon([[0, 0], [1, 0], [0, 1]]); text(\"a\"); nope(); }");
+    auto scope = oscad::buildScopes(ast);
+    auto chunk = tryCompileModuleBody(static_cast<const oscad::ModuleDeclaration&>(*ast[0]), scope->rootTable());
+    ASSERT_TRUE(chunk.has_value());
+    int builtin = 0, native = 0;
+    for (const Instruction& ins : chunk->bodyCode) {
+        builtin += ins.op == Op::CallBuiltinModule;
+        native += ins.op == Op::NativeStatement;
+    }
+    EXPECT_EQ(builtin, 3);
+    EXPECT_EQ(native, 1); // nope(): unknown, decided (and warned about) at runtime
+}
