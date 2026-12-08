@@ -1178,7 +1178,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // own doc comment (bytecode.hpp): checkDebug against
                     // the SCOPE-WRAPPED ctx; randsBefore BEFORE argument resolution (rands-in-args
                     // taint); treeStack_ pushed LAST, immediately before
-                    // the frame push / native evalChildren, so an early-out
+                    // the frame push, so an early-out
                     // or a throw during arg resolution has nothing to clean
                     // up (this reorder IS the exception-safety mechanism; arg resolution never
                     // appends CSG nodes, so pushing after it is
@@ -1200,37 +1200,19 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ++f.pc;
                         break;
                     }
-                    // Pass gate is load-bearing, not defensive -- the
-                    // chunk cache is pass-scoped; see inResolvePass()'s
-                    // own doc comment (evaluator.hpp).
-                    const CompiledChunk* chunk = ev.inResolvePass()
-                                                     ? ev.lookupOrCompileChildrenListChunk(fwd->nodes)
-                                                     : nullptr;
-                    if (chunk) {
-                        ev.treeStack_.emplace_back();
-                        pushChildrenForwardFrame(ev, *chunk, std::move(fwd->evalCtx), randsBefore, *callNode);
-                        // f.pc deliberately NOT advanced -- resumes when
-                        // the pushed frame completes; driveVm's completion
-                        // branch runs the splice (isModule &&
-                        // ownsModuleSplice).
-                    } else {
-                        // Outside a resolve pass: reuses the ALREADY-resolved
-                        // args (re-resolving would double rands(), echo/
-                        // assert side effects and expr-level debug stops).
-                        // Push accumulator, run via evalChildren (which
-                        // makes its own ad-hoc pass), pop, splice.
-                        ev.treeStack_.emplace_back();
-                        try {
-                            ev.evalChildren(fwd->nodes, fwd->evalCtx);
-                        } catch (...) {
-                            ev.treeStack_.pop_back();
-                            throw;
-                        }
-                        std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
-                        ev.treeStack_.pop_back();
-                        ev.spliceModuleChildren(std::move(children), randsBefore, *callNode);
-                        ++f.pc;
-                    }
+                    // The chunk cache is pass-scoped (see inResolvePass()'s
+                    // own doc comment, evaluator.hpp). Every way into the VM
+                    // runs inside a pass except a function value called while
+                    // generating (levelset()'s field), whose root context has
+                    // no children to forward, so fwd is empty there.
+                    if (!ev.inResolvePass())
+                        ev.error("internal error: children() outside a resolve pass", *callNode);
+                    ev.treeStack_.emplace_back();
+                    pushChildrenForwardFrame(ev, *ev.lookupOrCompileChildrenListChunk(fwd->nodes),
+                                             std::move(fwd->evalCtx), randsBefore, *callNode);
+                    // f.pc deliberately NOT advanced -- resumes when the
+                    // pushed frame completes; driveVm's completion branch
+                    // runs the splice (isModule && ownsModuleSplice).
                     break;
                 }
                 case Op::PushBuiltinWrap: {

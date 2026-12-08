@@ -1353,13 +1353,11 @@ public:
     bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 
     // Read accessor for inResolvePass_ (private, below) -- Op::CallChildren's
-    // runtime handler (bytecode_vm.cpp, a free function) must gate its
-    // childrenListChunkCache_ access on it: the cache is pass-scoped
-    // (cleared per resolveTreeImpl, AST-address-reuse hazard -- see
-    // stmtExprChunkCache_'s own doc comment), and driveVm CAN run outside
-    // the resolve pass (a host calling evalChildren directly reaches
-    // module opcodes via lookupOrCompileModuleChunk, which is NOT
-    // pass-scoped).
+    // runtime handler (bytecode_vm.cpp, a free function) checks it before
+    // touching childrenListChunkCache_: the cache is pass-scoped (cleared
+    // per pass, AST-address-reuse hazard -- see stmtExprChunkCache_'s own
+    // doc comment). driveVm does run outside a pass, for a function value
+    // called while generating (levelset()'s field).
     bool inResolvePass() const { return inResolvePass_; }
 
 private:
