@@ -1688,13 +1688,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::NativeStatement: {
                     const oscad::ASTNode* stmt = f.chunk->nativeStatements[static_cast<size_t>(ins.a)];
                     EvalContext childCtx = ctx.withScope(ctx.scopeOf(*stmt) ? ctx.scopeOf(*stmt) : ctx.scope);
-                    // Mirrors evalChildren's own per-statement loop exactly
-                    // -- no ModularLet exclusion needed here (unlike that
-                    // loop's own): ModularLet has its own compiled form now
-                    // (Op::OpenLetScope/StoreLetVar) and never reaches
-                    // Op::NativeStatement at all.
+                    // Its debug stop only: see Op::NativeStatement.
                     ev.checkDebug(*stmt, childCtx);
-                    ev.evalStatement(*stmt, childCtx);
                     ++f.pc;
                     break;
                 }
