@@ -283,4 +283,86 @@ TEST(Coverage, AFileReachedByNestedUseIsListed) {
     fs::remove_all(dir);
 }
 
+TEST(Coverage, KindNames) {
+    EXPECT_STREQ(coverageKindName(CoverageKind::Statement), "statement");
+    EXPECT_STREQ(coverageKindName(CoverageKind::Branch), "branch");
+    EXPECT_STREQ(coverageKindName(CoverageKind::Body), "body");
+}
+
+// The universe walk has to reach a ternary however deeply it is nested:
+// one that sits inside an operator or construct the walk does not descend
+// into is simply missing from the report. Each line below hides exactly
+// one ternary `T` inside a different construct; every line must report
+// both of its arms, the true one run once and the false one never.
+TEST(Coverage, TernaryArmsFoundInsideEveryConstruct) {
+    const std::vector<std::string> lines = {
+        "x = [0 : T : 9];",
+        "x = -T;",
+        "x = ~T;",
+        "x = !T;",
+        "x = T + 1;", "x = T - 1;", "x = T * 1;", "x = T / 1;", "x = T % 2;", "x = T ^ 2;",
+        "x = T & 1;", "x = T | 1;", "x = T << 1;", "x = T >> 1;",
+        "x = T == 1;", "x = T != 1;", "x = T > 1;", "x = T >= 1;", "x = T < 1;", "x = T <= 1;",
+        "x = max(T, 0);",
+        "x = [5, 6, 7][T];",
+        "x = [T, 2, 3].x;",
+        "x = let (a = T) a;",
+        "x = echo(T) 1;",
+        "x = assert(T) 1;",
+        "x = profile_time(\"p\") T;",
+        "x = [let (a = T) a];",
+        "x = [each [T]];",
+        "x = [for (i = [T]) i];",
+        "x = [for (i = T; i < 2; i = i + 1) i];",
+        "x = [let (a = T) each [a]];",
+        "x = render() { cube(T); };",
+        "intersection_for (i = [T]) cube(1);",
+        "let (a = T) cube(a);",
+        "echo(T) cube(1);",
+        "assert(T) cube(1);",
+        "!cube(T);",
+        "cube(size = T);",
+        "if (T == 1) cube(1);",
+        "module m(a = T) cube(a); m();",
+    };
+    std::string code = "c = true;\n";
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::string l = lines[i];
+        l.replace(l.find('T'), 1, "(c ? 1 : 2)");
+        if (l.rfind("x = ", 0) == 0) l.insert(1, std::to_string(i)); // each its own name
+        code += l + "\n";
+    }
+    std::vector<std::string> log;
+    const CoverageResult r = cover(code, &log);
+    for (const std::string& m : log) {
+        EXPECT_EQ(m.find("WARNING"), std::string::npos) << m;
+        EXPECT_EQ(m.find("ERROR"), std::string::npos) << m;
+    }
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const int line = static_cast<int>(i) + 2;
+        std::vector<std::uint32_t> arms;
+        for (const CoverageSpan& s : r.spans) {
+            if (s.line == line && s.kind == CoverageKind::Branch) arms.push_back(s.hits);
+        }
+        EXPECT_EQ(arms, (std::vector<std::uint32_t>{1u, 0u})) << lines[i];
+    }
+}
+
+// An inline comment wraps the expression after it in a CommentedExpr when
+// comments are kept; the walk sees through it, and skips the comment
+// statements themselves.
+TEST(Coverage, WalkSeesThroughCommentedExpressions) {
+    auto ast = oscad::getASTFromString("// lead\nx = /* c */ (true ? 1 : 2);\n", /*includeComments=*/true);
+    std::vector<const oscad::ASTNode*> roots;
+    for (const auto& n : ast) roots.push_back(n.get());
+    size_t statements = 0, branches = 0;
+    for (const Coverable& c : collectCoverable(roots, {})) {
+        statements += c.kind == CoverageKind::Statement;
+        branches += c.kind == CoverageKind::Branch;
+    }
+    EXPECT_EQ(statements, 1u) << "the assignment; the comment line is not a statement";
+    EXPECT_EQ(branches, 2u);
+}
+
+
 } // namespace oscadeval
