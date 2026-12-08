@@ -796,6 +796,8 @@ TEST(DebugHooksVm, StopsOncePerVisitToALine) {
     EXPECT_EQ(lineAtDepth(recordVmStops("intersection_for(\ni=[0:1]\n)\ncube(1);\n")), "1@0 4@0 4@0 ");
     // And a user module call, where step-to-child reads its children from.
     EXPECT_EQ(lineAtDepth(recordVmStops("module foo() { cube(1); }\nfoo();\n")), "2@0 1@1 ");
+    // `*` stops at itself, and its child, never run, does not stop.
+    EXPECT_EQ(lineAtDepth(recordVmStops("*\necho(1);\necho(2);\n")), "1@0 3@0 ");
 }
 
 TEST(DebugHooksVm, ShowsCompiledLocalsWhileTheyAreInScope) {

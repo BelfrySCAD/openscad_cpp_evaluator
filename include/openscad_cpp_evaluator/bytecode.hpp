@@ -529,58 +529,12 @@ enum class Op {
     // no separate site table needed).
     CallChildren,
 
-    // A single "native passthrough" statement -- every builtin module call
-    // not covered by Op::PushBuiltinWrap/Op::PushCsgWrap (see those ops'
-    // own doc comments for exactly which builtins ARE covered -- cube/
-    // sphere/import/text/surface/etc., the true LEAVES that never take a
-    // `children` block at all, so wrapping a recursive call inside one
-    // isn't even syntactically possible), the `*` modifier's own no-op
-    // case, or a user-module call that didn't resolve at compile time
-    // (shadowed, forward-declared, or otherwise not statically known) --
-    // anything compileStatementList doesn't give its own real bytecode.
-    // (Assignment/ModularEcho/ModularAssert/ModularLet used to fall here
-    // too; they now have their own real bytecode -- Op::StoreModuleVar/
-    // Op::Echo/Op::AssertPass+AssertFail/Op::OpenLetScope+StoreLetVar -- purely
-    // a throughput change, since none of these were ever the recursion-
-    // depth risk this compiler targets. `#`/`%`/`!` modifiers and
-    // translate/rotate/scale/mirror/multmatrix/resize/color used to fall
-    // here too, for the SAME throughput reasoning -- WRONG in that one
-    // specific case: a recursive module call wrapped in one of these is
-    // exactly the pattern that made this op's own native reentry a
-    // genuine Windows crash risk in practice, not just a missed
-    // optimization. See Op::PushBuiltinWrap's own doc comment for the
-    // real story and the fix. children() fell here too, and was the LAST
-    // and largest such reentry source once PushBuiltinWrap's own set was
-    // covered -- it now has Op::CallChildren, above. union()/difference()/
-    // intersection() fell here too, and were the last remaining REAL
-    // native-reentry risk among ModularCall-shaped statements (bespoke
-    // group_sizes bookkeeping meant they couldn't just reuse
-    // PushBuiltinWrap's own bracket) -- they now have Op::PushCsgWrap,
-    // above. hull()/minkowski()/render()/linear_extrude()/rotate_extrude()/
-    // projection()/offset()/roof() fell here too, closing out every
-    // remaining non-leaf builtin whose OWN children can wrap a recursive
-    // call in an idiomatic script (a rounded-hull chain, a recursive
-    // extrude, etc.) -- they now share Op::PushBuiltinWrap's own bracket
-    // via 6 new Kind values (Passthrough/LinearExtrude/RotateExtrude/
-    // Projection/Offset/Roof), reusing the exact same mechanism rather
-    // than inventing another. intersection_for -- NOT a ModularCall at
-    // all, its own NodeKind -- fell here too and was the true LAST
-    // native-reentry gap; it now shares Op::PushCsgWrap's own bracket
-    // (CsgWrapSite::hasArgs/includeOpParam both false for it) wrapped
-    // around a compiled cartesian-product loop reusing Op::ForIterNext/
-    // ForIterEnd/NativeIterMaterialize verbatim (see
-    // compileIntersectionForLoop, bytecode_compiler.cpp) -- one Op::
-    // CsgGroupStart/CsgGroupEnd pair per full iteration instead of per
-    // source statement. Every non-leaf builtin construct is covered now.)
-    // a = index into CompiledChunk::nativeStatements. Runtime just does
-    // what Evaluator::evalChildren's own per-statement loop already does
-    // for one node: derive childCtx via ctx.withScope(...), checkDebug,
-    // evalStatement. These are still "leaf-shaped" for what's left here
-    // now that Op::PushBuiltinWrap/Op::PushCsgWrap have peeled off every
-    // proven-risky construct: real recursion safety for a recursive module
-    // chain is covered by CallModule/PushBuiltinWrap/PushCsgWrap/
-    // ForIterNext/the Jump-based if/for control flow, not by how many of
-    // THESE sit alongside them in the same body.
+    // A statement that runs nothing but its debug stop: `*` (whose child
+    // never evaluates, not even its echo()s or assignments) and anything
+    // else the compiler has no case for. a = index into
+    // CompiledChunk::nativeStatements; the stop is made with the
+    // statement's own scope, as evalChildren makes it. Every statement
+    // that does run something has its own compiled form.
     NativeStatement,
 
     // A call to a builtin module found in resolveDispatch() at compile time

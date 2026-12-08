@@ -2037,15 +2037,8 @@ public:
                 return;
             }
             default:
-                // ModularModifierDisable (`*`) -- deliberately native: its
-                // child never evaluates at all (see evalStatement's own
-                // ModularModifierDisable case, stmt_eval.cpp), so there's
-                // no recursion to eliminate here in the first place.
-                // `#`/`%`/`!` and translate/rotate/scale/mirror/multmatrix/
-                // resize/color have their own real bytecode cases now,
-                // above; echo/assert/assignment/let-block already did;
-                // intersection_for has its own case now too (above),
-                // reusing Op::PushCsgWrap via compileIntersectionForLoop.
+                // ModularModifierDisable (`*`): its child never evaluates
+                // at all, so only its debug stop is left to make.
                 out.push_back({Op::NativeStatement, internNativeStatement(&stmt), 0, &stmt.position()});
                 return;
         }
