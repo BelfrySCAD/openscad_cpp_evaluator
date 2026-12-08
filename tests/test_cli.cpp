@@ -6,6 +6,7 @@
 #include "cli_lib.hpp"
 
 #include "openscad_cpp_evaluator/debug_repl.hpp"
+#include "openscad_cpp_evaluator/export.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -215,6 +216,26 @@ TEST(CliExportFormats, ThreeMfExport) {
     EXPECT_GT(std::filesystem::file_size(out), 0u);
     std::filesystem::remove(src);
     std::filesystem::remove(out);
+}
+
+TEST(CliExportFormats, EveryLibraryFormatIsInferredFromItsExtension) {
+    // The extension list is the library's (exportExtensions()); 2D formats
+    // get a 2D model and 3D formats a 3D one, so each export succeeds.
+    auto cube = writeScript("cube.scad", kCubeScript);
+    auto square = writeScript("square.scad", "square(5);");
+    for (const std::string& ext : exportExtensions()) {
+        const bool is2d = ext == ".svg" || ext == ".pdf" || ext == ".dxf";
+        auto src = is2d ? square : cube;
+        auto out = src.parent_path() / ("infer_out" + ext);
+        std::filesystem::remove(out);
+        std::ostringstream stdout_, stderr_;
+        EXPECT_EQ(runCli({src.string(), "-o", out.string()}, std::cin, stdout_, stderr_), 0) << ext << ": " << stderr_.str();
+        EXPECT_TRUE(std::filesystem::exists(out)) << ext;
+        std::filesystem::remove(out);
+        std::filesystem::remove(std::filesystem::path(out).replace_extension(".mtl"));
+    }
+    std::filesystem::remove(cube);
+    std::filesystem::remove(square);
 }
 
 TEST(CliExportFormats, UnrecognizedExtensionErrors) {
