@@ -642,8 +642,9 @@ namespace {
 // with thousand-sided faces.
 void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vector<size_t>& loop,
                  std::vector<uint32_t>& out) {
+    // Only ever called with four or more points: triangulateFace has
+    // already returned for anything less.
     const size_t n = loop.size();
-    if (n < 3) return;
 
     // Winding is reversed on the way out throughout: OpenSCAD's faces are
     // clockwise seen from outside, Manifold wants counter-clockwise.
@@ -653,10 +654,6 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
         out.push_back(static_cast<uint32_t>(c));
         out.push_back(static_cast<uint32_t>(b));
     };
-    if (n == 3) {
-        emit(loop[0], loop[1], loop[2]);
-        return;
-    }
 
     std::array<double, 3> nrm = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
