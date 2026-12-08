@@ -53,6 +53,7 @@ add_executable(oscad_eval_tests
   test_offset3d.cpp
   test_export_as.cpp
   test_cli.cpp
+  test_bcov_a.cpp
 )
 # oscad_cli_lib PUBLIC-links openscad_cpp_evaluator, so naming it here too
 # put the archive on the link line twice ("ld: warning: ignoring duplicate

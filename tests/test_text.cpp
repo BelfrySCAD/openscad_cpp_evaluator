@@ -722,3 +722,41 @@ TEST(FontHandles, AreOnlyMeaningfulWithinOneProvider) {
 }
 
 } // namespace oscadeval
+
+// A face asked for with no family, or with a family nothing provides, is
+// the default family in that face, as fontconfig falls back.
+TEST(BundledFonts, NoOrUnknownFamilyMeansTheDefaultFamilyInTheFaceAskedFor) {
+    FreetypeFontProvider p;
+    const std::vector<std::pair<std::string, std::string>> want = {{
+        {":weight=bold", "Bold"},
+        {":slant=italic", "Italic"},
+        {":width=condensed", "Regular"},
+        {"No Such Family:style=Bold", "Bold"},
+        {"No Such Family:weight=bold", "Bold"},
+        {"No Such Family:slant=italic", "Italic"},
+        {"No Such Family:width=condensed", "Regular"},
+        {"No Such Family:fontfeatures=-kern", "Regular"},
+    }};
+    for (const auto& [spec, style] : want) {
+        const FontMetrics m = p.metrics(p.resolveFont(spec));
+        EXPECT_EQ(m.family, "Liberation Sans") << spec;
+        EXPECT_EQ(m.style, style) << spec;
+    }
+}
+
+// A handle the provider never gave out is the default font, never a crash;
+// a glyph with no ink has no ink bounds; fewer than one segment per curve
+// is one.
+TEST(BundledFonts, StrayHandlesInklessGlyphsAndSegmentCountsAreSafe) {
+    FreetypeFontProvider p;
+    const FontHandle stray = 9999;
+    EXPECT_EQ(p.metrics(stray).family, p.metrics(0).family);
+    const std::vector<ShapedGlyph> shaped = p.shapeText(stray, "O ", {});
+    ASSERT_EQ(shaped.size(), 2u);
+    EXPECT_EQ(shaped[0].glyph, p.shapeText(0, "O", {})[0].glyph);
+    EXPECT_EQ(p.glyphInkBounds(stray, shaped[0].glyph), p.glyphInkBounds(0, shaped[0].glyph));
+    EXPECT_FALSE(p.glyphInkBounds(0, shaped[1].glyph).has_value()) << "a space has no ink";
+    EXPECT_EQ(p.glyphOutline(stray, shaped[0].glyph, 4), p.glyphOutline(0, shaped[0].glyph, 4));
+    EXPECT_EQ(p.glyphOutline(0, shaped[0].glyph, 0), p.glyphOutline(0, shaped[0].glyph, 1));
+    EXPECT_LT(p.glyphOutline(0, shaped[0].glyph, 1)[0].size(), p.glyphOutline(0, shaped[0].glyph, 4)[0].size());
+}
