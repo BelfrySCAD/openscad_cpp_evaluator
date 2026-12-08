@@ -215,27 +215,6 @@ void writeObj(const std::string& path, const std::vector<ExportObject>& objects)
     }
 }
 
-void writeOff(const std::string& path, const std::vector<ColoredBody>& bodies) {
-    std::optional<manifold::MeshGL> mesh = composeMesh(bodies);
-    if (!mesh) throw std::runtime_error("No geometry to export");
-
-    std::ofstream out(oscad::pathFromUtf8(path));
-    if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
-
-    const size_t vertCount = mesh->vertProperties.size() / mesh->numProp;
-    const size_t triCount = mesh->triVerts.size() / 3;
-    out << "OFF\n" << vertCount << " " << triCount << " 0\n";
-    for (size_t v = 0; v < vertCount; ++v) {
-        const size_t base = v * mesh->numProp;
-        out << formatG6(mesh->vertProperties[base]) << " " << formatG6(mesh->vertProperties[base + 1]) << " "
-            << formatG6(mesh->vertProperties[base + 2]) << "\n";
-    }
-    for (size_t t = 0; t < triCount; ++t) {
-        out << "3 " << mesh->triVerts[t * 3 + 0] << " " << mesh->triVerts[t * 3 + 1] << " " << mesh->triVerts[t * 3 + 2]
-            << "\n";
-    }
-}
-
 namespace {
 
 std::string hexColor(const std::array<float, 4>& rgba) {
@@ -703,37 +682,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
 }
 
 
-// -- STL (ASCII), PLY, VRML, X3D ------------------------------------------
-
-void writeStlAscii(const std::string& path, const std::vector<ColoredBody>& bodies) {
-    std::optional<manifold::MeshGL> mesh = composeMesh(bodies);
-    if (!mesh) throw std::runtime_error("No geometry to export");
-
-    std::ofstream out(oscad::pathFromUtf8(path));
-    if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
-
-    const auto vertexAt = [&](uint32_t vertIndex) -> Vec3f {
-        const size_t base = static_cast<size_t>(vertIndex) * mesh->numProp;
-        return {mesh->vertProperties[base], mesh->vertProperties[base + 1], mesh->vertProperties[base + 2]};
-    };
-    const auto fmt = [](const Vec3f& v) {
-        return formatG6(v.x) + " " + formatG6(v.y) + " " + formatG6(v.z);
-    };
-
-    out << "solid OpenSCAD_Model\n";
-    for (size_t t = 0; t < mesh->triVerts.size() / 3; ++t) {
-        const Vec3f v0 = vertexAt(mesh->triVerts[t * 3 + 0]);
-        const Vec3f v1 = vertexAt(mesh->triVerts[t * 3 + 1]);
-        const Vec3f v2 = vertexAt(mesh->triVerts[t * 3 + 2]);
-        out << "  facet normal " << fmt(normalized(cross(sub(v1, v0), sub(v2, v0)))) << "\n";
-        out << "    outer loop\n";
-        out << "      vertex " << fmt(v0) << "\n";
-        out << "      vertex " << fmt(v1) << "\n";
-        out << "      vertex " << fmt(v2) << "\n";
-        out << "    endloop\n  endfacet\n";
-    }
-    out << "endsolid OpenSCAD_Model\n";
-}
+// -- PLY, VRML, X3D ------------------------------------------------------
 
 void writePly(const std::string& path, const std::vector<ExportObject>& objects) {
     // Flatten first so the header can state the counts up front.

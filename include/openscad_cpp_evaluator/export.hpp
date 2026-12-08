@@ -90,11 +90,6 @@ std::vector<std::string> checkExportBodies(const std::vector<ColoredBody>& bodie
 
 void writeStl(const std::string& path, const std::vector<ColoredBody>& bodies);
 
-// OpenSCAD-compatible ASCII STL -- "solid OpenSCAD_Model" / one "facet
-// normal .. outer loop .. vertex x3 .. endloop endfacet" per triangle /
-// "endsolid". Format confirmed against real OpenSCAD's own -o out.stl.
-void writeStlAscii(const std::string& path, const std::vector<ColoredBody>& bodies);
-
 // Wavefront OBJ: one `o` group per object, `usemtl` naming a material in a
 // companion .mtl written alongside (so an OBJ export produces TWO files).
 // A multi-coloured surface becomes runs of faces with a `usemtl` between
@@ -125,11 +120,6 @@ void writeX3d(const std::string& path, const std::vector<ExportObject>& objects)
 // volumes -- which is what a multimaterial slicer reads as separate
 // materials to assign to tools.
 void writeAmf(const std::string& path, const std::vector<ExportObject>& objects);
-
-// OFF (Object File Format): header "OFF", "$verts $tris 0", vertex lines,
-// then "3 i j k" per triangle (0-indexed, count-prefixed). Mirrors
-// export.py's write_off.
-void writeOff(const std::string& path, const std::vector<ColoredBody>& bodies);
 
 // 3MF: one mesh object + a base-color colorgroup per body (skipping empty
 // bodies), written as a DEFLATE-compressed ZIP (writeDeflateZip, see
