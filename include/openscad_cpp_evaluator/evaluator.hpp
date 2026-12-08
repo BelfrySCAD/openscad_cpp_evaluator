@@ -937,14 +937,7 @@ public:
     // once the trail redesign made that copy cost disappear entirely, see
     // git history for the removed shareDyn/hasDollarParam machinery.
     // `usedChildCtx`, if non-null, is set to true/false with which branch
-    // this call took -- needed by evalUserFunctionCore's callers (Phase 2)
-    // to compute the new frame's own upvalue-ancestry parent correctly:
-    // childCtx() alone does NOT mean a closure over `decl`'s enclosing
-    // frame is actually reachable -- it only means "continue whatever
-    // ancestry `ctx` itself already has," which can already be severed
-    // (see CallStackFrame::upvalueParent's own doc comment for the real
-    // scenario this was caught on -- a closure passed through an
-    // unrelated intermediary function).
+    // this call took (isolatedCallCtxFor uses it).
     // `capturedLet`: non-null only for a FunctionLiteral *value* callee
     // (see Closure's doc comment, value.hpp) -- when the closure-nesting
     // check below comes back false (the defining call has already
@@ -1011,13 +1004,7 @@ private:
     // ASTNode/Expression rather than FunctionDeclaration specifically so
     // FunctionLiteral (`.body`/`.position()`, the same shape under
     // different member names) can share this too -- also where
-    // CallStackFrame::declNode gets stamped, the identity
-    // Evaluator::findUpvalue's runtime search matches against.
-    // `upvalueParent`: the callStack_ index the new frame's own
-    // closure-visibility chain continues from, or -1 -- see
-    // CallStackFrame::upvalueParent's own doc comment; the caller computes
-    // this from callCtxFor's `usedChildCtx` out-param, since the decision
-    // needs to be known before the new frame is pushed here.
+    // CallStackFrame::declNode gets stamped.
     //
     // Templated on the callable rather than taking `const
     // std::function<Value()>&`: every call site passes a `[&]() -> Value
@@ -1039,8 +1026,8 @@ private:
     // the callee -- see enterUserCall's own doc comment.
     template <typename F>
     Value evalUserFunctionCore(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
-                                const oscad::Position* callPos, int upvalueParent, F&& computeResult) {
-        UserCallHandle h = enterUserCall(name, declNode, childCtx, callPos, upvalueParent);
+                                const oscad::Position* callPos, F&& computeResult) {
+        UserCallHandle h = enterUserCall(name, declNode, childCtx, callPos);
         Value result;
         try {
             result = computeResult();
@@ -1316,17 +1303,6 @@ public:
     std::unique_ptr<VmFrame> acquireVmFrame();
     void releaseVmFrame(std::unique_ptr<VmFrame> frame);
 
-    // Closures/upvalues (Phase 2). `setCurrentCallVmFrame` stamps a
-    // VmFrame onto the CURRENT (topmost) call-stack entry so a nested
-    // compiled call's own LOAD_UPVALUE can find it.
-    // `findUpvalue` walks the live call stack innermost-first for a frame
-    // whose own declaration identity matches `targetDecl` -- returns
-    // nullptr if that call already returned or has no vmFrame stamped.
-    void setCurrentCallVmFrame(void* frame) {
-        if (!callStack_.empty()) callStack_.back().vmFrame = frame;
-    }
-    const Value* findUpvalue(const oscad::ASTNode* targetDecl, int slot) const;
-
     // -- Tail-call optimization support ----------------------------------
     //
     // Tail-hop isolation check: a callee closure-nested inside the
@@ -1348,8 +1324,7 @@ public:
     // Per-hop bookkeeping for a VM tail-call hop (driveVm's
     // CallFnTail/CallDynamicTail handlers): mutates
     // callStack_'s current (already-pushed) frame in place to reflect the new callee's identity (name/declNode/
-    // declPosition/callPosition, upvalueParent reset to -1 -- always
-    // isolated, or this hop wouldn't be here), checks/bumps `recursionGuard`
+    // declPosition/callPosition), checks/bumps `recursionGuard`
     // against the same 1,000,000-iteration cap real upstream OpenSCAD uses
     // (throws via error() past it, message text mirroring upstream's own
     // RecursionException), and records a lightweight profiling hop
@@ -1485,7 +1460,7 @@ public:
     // site's own "function"/"module" label. A compiled body makes its own
     // body-entry stop (its first instruction's stopSite).
     UserCallHandle enterUserCall(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
-                                  const oscad::Position* callPos, int upvalueParent, bool skipDepthGuard = false,
+                                  const oscad::Position* callPos, bool skipDepthGuard = false,
                                   CallStackFrame::Kind kind = CallStackFrame::Kind::Function);
     // `fireReturnHook`: false for a module frame's own completion -- a
     // module call has no "return value" concept the debugger reports.
@@ -1532,8 +1507,7 @@ public:
     // choice already made for treeStack_ (csg_resolve.cpp). A
     // unique_ptr<VmFrame> has an address independent of the surrounding
     // vector -- reallocating `vmCallStack_` itself never moves a VmFrame
-    // in memory, so CallStackFrame::vmFrame (a raw pointer into whichever
-    // element is current) stays valid exactly as it always has.
+    // in memory.
     std::vector<std::unique_ptr<VmFrame>> vmCallStack_;
 
     // Parallel to vmCallStack_ (same size, same push/pop points, always) --

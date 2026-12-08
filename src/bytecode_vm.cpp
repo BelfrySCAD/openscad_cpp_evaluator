@@ -286,9 +286,8 @@ void pushBareFrame(Evaluator& ev, const CompiledChunk& chunk, const std::vector<
 }
 
 // Constructs and pushes a BRACKETED frame -- a genuine new logical call
-// (callCtxFor-derived childCtx, upvalueParent computed from
-// usedChildCtx, enterUserCall for the callStack_/profiling/checkDebug
-// bracket) -- just pushed onto the explicit stack instead of blocking a
+// (callCtxFor-derived childCtx, enterUserCall for the callStack_/
+// profiling/checkDebug bracket) -- just pushed onto the explicit stack instead of blocking a
 // native C++ frame. `declNode` is a FunctionDeclaration or a
 // FunctionLiteral.
 void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const oscad::ASTNode& declNode,
@@ -298,10 +297,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
         ev.error("Recursion too deep while calling function '" + name + "'", declNode);
     }
-    const int callerFrameIdx = ev.callStackTopIndex();
-    bool usedChildCtx = false;
-    EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLet);
-    const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
+    EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, fnScope, nullptr, nullptr, nullptr, capturedLet);
 
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
@@ -343,7 +339,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     // No body-entry stop here (bodyExpr nullptr): the body's first
     // instruction makes it, once the frame is pushed and its slots show.
     Evaluator::UserCallHandle handle = ev.enterUserCall(name, declNode, frame->ctxChain.back(), callPos,
-                                                          upvalueParent, /*skipDepthGuard=*/true);
+                                                          /*skipDepthGuard=*/true);
     pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.push_back(std::move(handle));
 }
@@ -396,7 +392,7 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
     // root cause, module side).
     Evaluator::UserCallHandle handle = ev.enterUserCall(frameName, decl,
                                                           frame->ctxChain.back(), callPos,
-                                                          /*upvalueParent=*/-1, /*skipDepthGuard=*/true,
+                                                          /*skipDepthGuard=*/true,
                                                           CallStackFrame::Kind::Module);
     frame->moduleRandsBefore = randsBefore;
     frame->moduleSpliceCallNode = &callNode;
@@ -662,8 +658,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 case Op::LoadUpvalue: {
                     const CompiledChunk::UpvalueRef& uv = f.chunk->upvalues[static_cast<size_t>(ins.a)];
-                    const Value* v = ev.findUpvalue(uv.targetDecl, uv.slot);
-                    if (!v) v = ctx.let_->find(uv.name);
+                    const Value* v = ctx.let_->find(uv.name);
                     f.stack.push_back(v ? *v : Value{});
                     ++f.pc;
                     break;
@@ -689,8 +684,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             capturedTrail->set(cap.name, f.slots[static_cast<size_t>(cap.slot)]);
                             continue;
                         }
-                        const Value* v = ev.findUpvalue(cap.targetDecl, cap.slot);
-                        if (!v) v = ctx.let_->find(cap.name);
+                        const Value* v = ctx.let_->find(cap.name);
                         capturedTrail->set(cap.name, v ? *v : Value{});
                     }
                     auto closure = std::make_shared<const Closure>(Closure{site.node, capturedTrail, ctx.scopeOf(*site.node)});
@@ -709,8 +703,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         const Value* v = cap.targetDecl == f.chunk->selfDecl &&
                                                  static_cast<size_t>(cap.slot) < f.slots.size()
                                              ? &f.slots[static_cast<size_t>(cap.slot)]
-                                             : ev.findUpvalue(cap.targetDecl, cap.slot);
-                        if (!v) v = ctx.let_->find(cap.name);
+                                             : ctx.let_->find(cap.name);
                         capturedTrail->set(cap.name, v ? *v : Value{});
                     }
                     Closure c{nullptr, capturedTrail, ctx.scopeOf(*site.node)};

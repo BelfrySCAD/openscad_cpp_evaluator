@@ -84,26 +84,6 @@ const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vect
     return &*it->second;
 }
 
-const Value* Evaluator::findUpvalue(const oscad::ASTNode* targetDecl, int slot) const {
-    // Walks upvalueParent links, NOT a blind scan of callStack_ -- see
-    // that field's own doc comment for the real bug this distinction
-    // fixes (a closure passed through an unrelated, isolating
-    // intermediary function must NOT see the enclosing call's locals,
-    // even though that call is still technically active on the stack).
-    if (callStack_.empty()) return nullptr;
-    int idx = static_cast<int>(callStack_.size()) - 1;
-    while (idx >= 0) {
-        const CallStackFrame& frame = callStack_[static_cast<size_t>(idx)];
-        if (frame.declNode == targetDecl && frame.vmFrame) {
-            const auto* vmFrame = static_cast<const VmFrame*>(frame.vmFrame);
-            if (static_cast<size_t>(slot) < vmFrame->slots.size()) return &vmFrame->slots[static_cast<size_t>(slot)];
-            return nullptr;
-        }
-        idx = frame.upvalueParent;
-    }
-    return nullptr;
-}
-
 std::unique_ptr<VmFrame> Evaluator::acquireVmFrame() {
     if (!vmFramePool_.empty()) {
         auto frame = std::move(vmFramePool_.back());
@@ -389,7 +369,7 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
     // this one's body) can never find it, silently misclassifying every
     // such lookup.
     UserCallHandle h = enterUserCall(frameName, decl, childCtx, callPos,
-                                       /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
+                                       /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
         runCompiledModuleBody(*this, *chunk, childCtx);
     } catch (...) {
@@ -425,7 +405,6 @@ void Evaluator::recordTailCallHop(const std::string& calleeName, const oscad::AS
     frame.declNode = &calleeDecl;
     frame.declPosition = &calleeDecl.position();
     frame.callPosition = callPos;
-    frame.upvalueParent = -1;
     profileRecordTailHop("function", calleeName, callPos, &calleeDecl.position());
 }
 
@@ -434,7 +413,7 @@ void Evaluator::recordTailCallHop(const std::string& calleeName, const oscad::AS
 // evalUserFunctionCore used to inline -- see this file's own git history
 // for the pre-split version if a byte-for-byte diff is ever needed.
 Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, const oscad::ASTNode& declNode,
-                                                    EvalContext& childCtx, const oscad::Position* callPos, int upvalueParent,
+                                                    EvalContext& childCtx, const oscad::Position* callPos,
                                                     bool skipDepthGuard, CallStackFrame::Kind kind) {
     const bool isModule = kind == CallStackFrame::Kind::Module;
     // Fixed count, not nativeStackMarginLow() -- see kMaxDriveVmNativeDepth's
@@ -471,7 +450,7 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     childCtx.viaChildren = false;
     h.prof = profileEnter(isModule ? (viaChildren ? "child" : "module") : "function", name, callPos,
                           &declNode.position());
-    callStack_.push_back(CallStackFrame{kind, name, callPos, &declNode.position(), &declNode, nullptr, upvalueParent});
+    callStack_.push_back(CallStackFrame{kind, name, callPos, &declNode.position(), &declNode});
     callStack_.back().bodyCtx = &childCtx; // per-frame locals for the debugger
     if (isModule) ++moduleCallDepth_;
     noteActiveDeclEnter(&declNode);
@@ -512,12 +491,9 @@ void Evaluator::exitUserCallException(const UserCallHandle& handle) {
 Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl,
                                             BoundArgs bound, EvalContext& ctx, const oscad::Position* callPos) {
     const oscad::Scope* fnScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
-    const int callerFrameIdx = callStack_.empty() ? -1 : static_cast<int>(callStack_.size()) - 1;
-    bool usedChildCtx = false;
-    EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, &usedChildCtx);
-    const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
+    EvalContext childCtx = callCtxFor(decl, ctx, fnScope);
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
-    return evalUserFunctionCore(name, decl, childCtx, callPos, upvalueParent, [&]() -> Value {
+    return evalUserFunctionCore(name, decl, childCtx, callPos, [&]() -> Value {
         return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx);
     });
 }
@@ -604,13 +580,9 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
                                                EvalContext& ctx, const oscad::Position* callPos) {
     const oscad::FunctionLiteral& funcNode = *closure.node;
     const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-    const int callerFrameIdx = callStack_.empty() ? -1 : static_cast<int>(callStack_.size()) - 1;
-    bool usedChildCtx = false;
-    EvalContext childCtx =
-        callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLetTrail(closure));
-    const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
+    EvalContext childCtx = callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, nullptr, capturedLetTrail(closure));
     const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
-    return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos, upvalueParent,
+    return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos,
                                  [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx); });
 }
 
