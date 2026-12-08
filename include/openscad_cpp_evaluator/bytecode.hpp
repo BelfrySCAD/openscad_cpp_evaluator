@@ -252,6 +252,14 @@ enum class Op {
     // shape; echo() always evaluates every argument unconditionally, so
     // there's no branch to emit here).
     Echo,
+    // `profile_time(args) body`: ProfileTimeStart pops its b evaluated
+    // arguments, keeps the label (argument a, the named one, unless it is
+    // undef, then argument c, the first positional; -1 for none) and
+    // pushes it with the clock's start time; ProfileTimeEnd, after the
+    // body, pops body/start/label, prints the PROFILE line and pushes the
+    // body's value back.
+    ProfileTimeStart,
+    ProfileTimeEnd,
 
     // -- Module-body compilation (Stage 2) --------------------------------
     // A call to a user module resolved to a specific ModuleDeclaration AT

@@ -1635,6 +1635,9 @@ public:
     // applyBinaryOp/applyUnaryOp being shared between the interpreter and
     // VM already.
     void emitEcho(const std::vector<std::pair<std::optional<std::string>, Value>>& pairs);
+    // `profile_time(label) expr`'s PROFILE line, for the interpreter and
+    // Op::ProfileTimeEnd alike.
+    void emitProfileTime(const Value& label, const oscad::Position& pos, double ms);
 
 private:
     std::vector<std::unique_ptr<VmFrame>> vmFramePool_;

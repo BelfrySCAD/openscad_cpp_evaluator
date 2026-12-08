@@ -2111,6 +2111,40 @@ TEST(BytecodeCompiler, LiteralReadingOnlyGlobalsRunsCompiled) {
               "ECHO: 3.5, 13");
 }
 
+// `profile_time(label) expr` compiles: it yields expr's value and prints
+// the same PROFILE line, label rules included, as the interpreter.
+TEST(BytecodeCompiler, ProfileTimeExpressionRunsCompiled) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"x = profile_time(\"sum\") 1 > 0 ? 3 : 0;\necho(x);", "PROFILE: sum: \nECHO: 3"},
+        {"x = profile_time(label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"},
+        {"x = profile_time(7, label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"},
+        {"x = profile_time(7, label = undef) 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: 7: \nECHO: 4"},
+        {"x = profile_time() 1 > 0 ? 5 : 0;\necho(x);", "PROFILE: line 1 of <string>: \nECHO: 5"},
+        {"function f(a) = profile_time(\"f\") a > 0 ? a * 2 : 0;\necho(f(3));", "PROFILE: f: \nECHO: 6"},
+    };
+    // The time varies: keep each PROFILE line up to its last ": ".
+    auto stripTimes = [](std::string s) {
+        std::string out;
+        size_t start = 0;
+        while (start <= s.size()) {
+            size_t end = s.find('\n', start);
+            std::string line = s.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (line.rfind("PROFILE: ", 0) == 0) line = line.substr(0, line.rfind(": ") + 2);
+            out += (out.empty() ? "" : "\n") + line;
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        return out;
+    };
+    for (const auto& [code, expected] : cases) {
+        for (bool vm : {false, true}) {
+            ScopedVm scoped(vm);
+            EXPECT_EQ(stripTimes(runCapturingEcho(code)), expected) << (vm ? "VM: " : "interpreter: ") << code;
+        }
+        expectRunsCompiled(code);
+    }
+}
+
 // A builtin module's argument that makes a closure runs compiled, the
 // closure included: its captures come from the running frame's own slots,
 // and once called it finds them by name in its captured trail. Such an

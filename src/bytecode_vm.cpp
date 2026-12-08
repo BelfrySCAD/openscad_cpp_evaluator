@@ -13,6 +13,7 @@
 #include "builtins/builtins.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 namespace oscadeval {
 
@@ -1203,6 +1204,34 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // form (`echo(...) 1+1`), which has none.
                     if (site.node && !site.node->children.empty())
                         ev.evalChildren(site.node->children, ctx);
+                    ++f.pc;
+                    break;
+                }
+                case Op::ProfileTimeStart: {
+                    const size_t first = f.stack.size() - static_cast<size_t>(ins.b);
+                    Value label;
+                    for (int i : {ins.a, ins.c}) {
+                        if (i >= 0 && std::holds_alternative<std::monostate>(label))
+                            label = std::move(f.stack[first + static_cast<size_t>(i)]);
+                    }
+                    f.stack.resize(first);
+                    f.stack.push_back(std::move(label));
+                    f.stack.push_back(Value{std::chrono::duration<double, std::milli>(
+                                                std::chrono::steady_clock::now().time_since_epoch())
+                                                .count()});
+                    ++f.pc;
+                    break;
+                }
+                case Op::ProfileTimeEnd: {
+                    const double now = std::chrono::duration<double, std::milli>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
+                    Value result = std::move(f.stack.back());
+                    f.stack.pop_back();
+                    const double start = std::get<double>(f.stack.back());
+                    f.stack.pop_back();
+                    ev.emitProfileTime(f.stack.back(), *ins.pos, now - start);
+                    f.stack.back() = std::move(result);
                     ++f.pc;
                     break;
                 }
