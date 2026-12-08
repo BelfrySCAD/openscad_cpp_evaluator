@@ -565,3 +565,11 @@ TEST(Parity2026_11, InsideOutPolyhedronIsFlippedWithAWarning) {
     EXPECT_TRUE(r.log.empty());
     EXPECT_NEAR(r.volume, 1.0, 1e-9);
 }
+
+// Coordinates near 1e300 overflow the volume to NaN, which is not a negative
+// volume: the solid is left as written, and nothing warns, as in RC1.
+TEST(Parity2026_11, OverflowingVolumeIsNotInsideOut) {
+    Outcome r = run("polyhedron(points=[[0,0,0],[1e300,0,0],[0,1e300,0],[0,0,1e300]],"
+                    " faces=[[0,1,2],[0,3,1],[0,2,3],[1,3,2]]);");
+    EXPECT_FALSE(logged(r, "inside out"));
+}

@@ -603,7 +603,7 @@ std::vector<ColoredBody> generateCylinder(Evaluator& ev, const CSGParams& params
 
 void flipIfInsideOut(Evaluator& ev, manifold::Manifold& body, manifold::MeshGL64& mesh, const char* what,
                      const oscad::Position* where) {
-    if (body.Volume() >= 0) return;
+    if (!(body.Volume() < 0)) return; // NaN (coordinates overflowing) is not "inside out"
     for (size_t i = 0; i + 2 < mesh.triVerts.size(); i += 3) std::swap(mesh.triVerts[i + 1], mesh.triVerts[i + 2]);
     body = manifold::Manifold(mesh); // reversing every triangle keeps it manifold
     if (!ev.insideHull) {

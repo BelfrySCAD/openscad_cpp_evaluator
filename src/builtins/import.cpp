@@ -339,6 +339,9 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
                 contours = importSvg(ev, args, layerArg, path, center, Discretizer::fromCtx(effCtx), node);
             }
         } catch (const std::exception& e) {
+            // An SVG that cannot be read or parsed gets OpenSCAD's own words.
+            if (ext == ".svg")
+                return failed("Error parsing file '" + path + "', import() at line " + std::to_string(node.position().line));
             return failed(std::string(e.what()) + locSuffix(&node.position()));
         }
         if (center && ext == ".dxf" && !contours.empty()) {
