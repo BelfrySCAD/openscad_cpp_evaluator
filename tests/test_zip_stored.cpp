@@ -9,6 +9,7 @@
 // central directory here so it cannot regress unnoticed.
 
 #include "openscad_cpp_evaluator/zip_stored.hpp"
+#include "test_helpers.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -16,12 +17,10 @@
 #include <gtest/gtest.h>
 
 using namespace oscadeval;
+using oscadeval::test::tempPath;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) {
-    return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name);
-}
 
 template <typename T>
 void putLE(std::vector<uint8_t>& out, T v) {

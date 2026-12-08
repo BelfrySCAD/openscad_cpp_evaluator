@@ -20,7 +20,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) { return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name); }
 
 void writeDat(const std::filesystem::path& path, const std::vector<std::vector<double>>& rows) {
     std::ofstream out(path);

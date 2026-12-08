@@ -16,9 +16,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) {
-    return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name);
-}
 
 // A unit cube (size 2, centered -> volume 8) exported to `path` in every
 // format under test, via the real evaluator pipeline (not a hand-built

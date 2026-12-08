@@ -21,9 +21,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) {
-    return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name);
-}
 
 std::vector<ColoredBody> evalToBodies(const std::string& code) {
     auto ast = parseSrc(code);
