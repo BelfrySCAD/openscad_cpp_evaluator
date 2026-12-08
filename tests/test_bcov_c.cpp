@@ -608,3 +608,190 @@ TEST(BcovProfiling, PathTreeStopsGrowingAtItsNodeCapButKeepsCounting) {
     for (const ProfilePathNode& n : r.paths) calls += n.callCount;
     EXPECT_EQ(calls, (1L << 19) - 1);
 }
+TEST(BcovVm, ClosureFunctionAndModuleArgumentBinding) {
+    EXPECT_EQ(run("$q = 0;"
+                  "f = function(a, b=2) [a, b, $q];"
+                  "echo(f(1, a=5));"
+                  "echo(f(b=3, 1));"
+                  "echo(f(1, 2, 3));"
+                  "echo(f(1, c=4));"
+                  "echo(f(1, $q=7));"
+                  "echo(f(1, b=1, b=2));"
+                  "function h(a, b=2) = [a, b, $q];"
+                  "echo(h(b=3, 1), h(1, 2, 3, 4), h(1, $q=8), h(1, c=4));"
+                  "module m(a, b=2) echo(a, b, $q);"
+                  "m(b=3, 1); m(1, 2, 3); m(1, $q=9); m(1, c=5);"
+                  "g = function(n) n == 0 ? 0 : 1 + g(n - 1);"
+                  "echo(g(10));"),
+              (std::vector<std::string>{
+                  "WARNING: argument \"a\" overrides positional argument",
+                  "ECHO: [5, 2, 0]",
+                  "ECHO: [1, 3, 0]",
+                  "WARNING: Too many unnamed arguments supplied",
+                  "ECHO: [1, 2, 0]",
+                  "WARNING: variable \"c\" not specified as parameter",
+                  "ECHO: [1, 2, 0]",
+                  "ECHO: [1, 2, 7]",
+                  "WARNING: argument \"b\" supplied more than once",
+                  "ECHO: [1, 2, 0]",
+                  "WARNING: Too many unnamed arguments supplied",
+                  "WARNING: variable \"c\" not specified as parameter",
+                  "ECHO: [1, 3, 0], [1, 2, 0], [1, 2, 8], [1, 2, 0]",
+                  "ECHO: 1, 3, 0",
+                  "WARNING: Too many unnamed arguments supplied",
+                  "ECHO: 1, 2, 0",
+                  "ECHO: 1, 2, 9",
+                  "WARNING: variable \"c\" not specified as parameter",
+                  "ECHO: 1, 2, 0",
+                  "ECHO: 10",
+              }));
+}
+
+
+TEST(BcovVm, RunawayRecursionStopsWithAnError) {
+    // RC1 stops each of these too; the module headlines are its own words,
+    // the function ones say "Recursion detected calling function" there.
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"g = function(n) n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
+         "ERROR: Recursion too deep while calling function '<function literal>'"},
+        {"function g(n) = n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
+         "ERROR: Recursion too deep while calling function 'g'"},
+        {"module m(n) { if (n > 0) m(n - 1); }\nm(1000000);\n", "ERROR: Recursion detected calling module 'm'"},
+        {"module r(n) { if (n > 0) r(n - 1) children(); else children(); }\nr(1000000) cube(1);\n",
+         "ERROR: Recursion detected calling module 'r'"},
+    };
+    for (const auto& [src, headline] : cases) {
+        std::vector<std::string> log;
+        try {
+            evalSrc(src + "echo(\"after\");", [&](const std::string& m) { log.push_back(m); });
+        } catch (const std::exception& e) {
+            log.insert(log.begin(), e.what());
+        }
+        ASSERT_FALSE(log.empty()) << src;
+        EXPECT_EQ(log[0].rfind(headline, 0), 0u) << src << log[0];
+        EXPECT_FALSE(anyContains(log, "ECHO: \"after\"")) << src;
+    }
+}
+
+TEST(BcovFunctionBuiltins, LinearSolveNonSquareShapesAndRightHandSides) {
+    // linear_solve() is ours (RC1 has none); every answer here is worked by
+    // hand: least squares for the tall systems, minimum norm for the wide.
+    EXPECT_EQ(run("echo(linear_solve([[1,0],[0,1],[1,1]], [[1,2],[3,4],[4,6]]));"
+                  "echo(linear_solve([[-1,0],[0,1],[1,1]], [1,1,0]));"
+                  "echo(linear_solve([[1,0],[0,1],[1,1]]));"
+                  "echo(linear_solve([[1,0,1],[0,1,1]]));"
+                  "echo(linear_solve([[1,2,3],[2,4,6]], [1,2]));"
+                  "s = linear_solve([[1,0,1],[0,1,1]], [[1,2],[3,4]]).x;"
+                  "echo(norm(s[0] - [-1/3, 0]) < 1e-12, norm(s[1] - [5/3, 2]) < 1e-12, norm(s[2] - [4/3, 2]) < 1e-12);"
+                  "echo(linear_solve([[1,2],[2,4],[3,6]], [1,2,3]));"
+                  "echo(linear_solve([[2,0],[0,4]], [[2,4],[4,8]]));"
+                  "echo(linear_solve([[1,2],[3,4]], [1/0, 1]));"),
+              (std::vector<std::string>{
+                  "ECHO: { x : [[1, 2], [3, 4]], det : undef, singular : false }",
+                  "ECHO: { x : [-1, 1], det : undef, singular : false }",
+                  "ECHO: { x : undef, det : undef, singular : false }",
+                  "ECHO: { x : undef, det : undef, singular : false }",
+                  "ECHO: { x : undef, det : undef, singular : true }",
+                  "ECHO: true, true, true",
+                  "ECHO: { x : undef, det : undef, singular : true }",
+                  "ECHO: { x : [[1, 2], [1, 2]], det : 8, singular : false }",
+                  "WARNING: linear_solve() right-hand side contains a non-finite value",
+                  "ECHO: undef",
+              }));
+}
+
+TEST(BcovFunctionBuiltins, ParentModuleDefaultsToOneAndInverseTrigOffTheTable) {
+    EXPECT_EQ(run("echo(parent_module(), asin(0.3), acos(-0.3), atan2(-1,-1), sign(5), ln(5));"
+                  "module pm() echo(parent_module(), parent_module(0));"
+                  "pm();"),
+              (std::vector<std::string>{
+                  "WARNING: Parent module index (1) greater than the number of modules on the stack",
+                  "ECHO: undef, 17.4576, 107.458, -135, 1, 1.60944",
+                  "WARNING: Parent module index (1) greater than the number of modules on the stack",
+                  "ECHO: undef, \"pm\"",
+              }));
+}
+// Matches RC1, except that RC1 places the children(5) warning on the
+// children() line in ch(), where we name the ch() call (cut off here).
+TEST(BcovUserCalls, DollarParametersLetsEmptyLoopsAndChildren) {
+    EXPECT_EQ(run("module q($x = 1, y = 2) echo($x, y);"
+                  "q(); q(5); q($x = 7);"
+                  "function fd($a, b = 2) = [$a, b, $c];"
+                  "$c = 0;"
+                  "echo(fd(1), fd($a = 3), fd(4, $c = 9));"
+                  "echo(let(a = 1, a = 2) a, let($d = 4) $d, [for (i = [0:1]) let($e = i) $e], [let(b = 1, b = b + 1) b]);"
+                  "for (i = [0:1]) {}"
+                  "for (i = [0:1]) { x = i; }"
+                  "module w() { children(); }"
+                  "module n() echo($children, $parent_modules);"
+                  "module p() n() children();"
+                  "p() { cube(1); cube(2); }"
+                  "module ch() { children(0); children([0:1]); children(5); }"
+                  "ch() { echo(\"c0\"); echo(\"c1\"); }"
+                  "module cd() { $z = 3; children(); }"
+                  "cd() echo($z);"),
+              (std::vector<std::string>{
+                  "ECHO: 1, 2",
+                  "ECHO: 5, 2",
+                  "ECHO: 7, 2",
+                  "ECHO: [1, 2, 0], [3, 2, 0], [4, 2, 9]",
+                  "WARNING: Ignoring duplicate variable assignment \"a\" = 2",
+                  "WARNING: Ignoring duplicate variable assignment \"b\" = 2",
+                  "ECHO: 1, 4, [0, 1], [1]",
+                  "ECHO: 1, 2",
+                  "ECHO: \"c0\"",
+                  "ECHO: \"c0\"",
+                  "ECHO: \"c1\"",
+                  "WARNING: Children index (5) out of bounds (2 children)",
+                  "ECHO: 3",
+              }));
+}
+
+
+// -- our extensions: function_ref/module_ref, children(separate), profile_time
+
+TEST(BcovExtensions, FunctionAndModuleRefsRejectBadNames) {
+    EXPECT_EQ(run("echo(function_ref(5), function_ref(\"nope\"), function_ref(\"a\", \"b\"), module_ref(name = \"cube\"),"
+                  " module_ref(\"nope\"));"
+                  "echo(module_ref(\"cube\")(1), function_ref(\"sin\")(30), is_module(module_ref(\"cube\")));"),
+              (std::vector<std::string>{
+                  "WARNING: function_ref() takes one argument, a function's name as a string",
+                  "WARNING: function_ref(): no function named 'nope'",
+                  "WARNING: function_ref() takes one argument, a function's name as a string",
+                  "WARNING: module_ref() takes one argument, a module's name as a string",
+                  "WARNING: module_ref(): no module named 'nope'",
+                  "ECHO: undef, undef, undef, undef, undef",
+                  "WARNING: A module cannot be called as a function; call it as a statement",
+                  "ECHO: undef, 0.5, true",
+              }));
+}
+
+TEST(BcovExtensions, SeparateChildrenFalseyPositionalAndOutOfRange) {
+    const std::string kids = "{ cube(4); translate([1,1,1]) cube(4); }";
+    const auto volumeOf = [&](const std::string& body, std::vector<std::string>* log = nullptr) {
+        Evaluated e = evalSrc("module s() " + body + "\ns() " + kids, [&](const std::string& m) {
+            if (log) log->push_back(m.substr(0, m.find(" in file ")));
+        });
+        double v = 0;
+        for (const ColoredBody& b : e.bodies)
+            if (b.body) v += b.body->Volume();
+        return v;
+    };
+    // A falsey separate= is an ordinary children(): one operand, the union.
+    EXPECT_NEAR(volumeOf("difference() children(separate = false);"), 101, 1e-9);
+    // separate given positionally, after a range index.
+    EXPECT_NEAR(volumeOf("difference() children([0:1], true);"), 37, 1e-9);
+    EXPECT_NEAR(volumeOf("difference() children(0, true);"), 64, 1e-9);
+    std::vector<std::string> log;
+    EXPECT_EQ(volumeOf("difference() children(5, separate = true);", &log), 0);
+    EXPECT_EQ(log, (std::vector<std::string>{"WARNING: Children index (5) out of bounds (2 children)"}));
+}
+
+TEST(BcovExtensions, ProfileTimeLabelFromNamedOrFirstPositional) {
+    std::vector<std::string> log = run("x = profile_time(z = 1, label = \"L\") 5;\ny = profile_time(\"P\", \"Q\") 6;\n"
+                                       "echo(x, y);");
+    ASSERT_EQ(log.size(), 3u) << ::testing::PrintToString(log);
+    EXPECT_EQ(log[0].rfind("PROFILE: L: ", 0), 0u) << log[0];
+    EXPECT_EQ(log[1].rfind("PROFILE: P: ", 0), 0u) << log[1];
+    EXPECT_EQ(log[2], "ECHO: 5, 6");
+}
