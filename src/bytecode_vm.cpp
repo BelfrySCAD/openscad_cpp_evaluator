@@ -1272,15 +1272,15 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*call) ? ctx.scopeOf(*call) : ctx.scope);
                     ev.checkDebug(*call, scopedCtx);
                     const std::string& name = call->name->name;
-                    ClosurePtr m;
-                    // Modules win, as in evalModularCall: one may be found
-                    // at run time that was not visible when compiling.
-                    if (!scopedCtx.scope->lookupModule(name) && !resolveDispatch().count(name)) {
-                        const Value v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
-                        if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v); c && *c && (*c)->moduleDecl) m = *c;
-                    }
-                    if (!m) {
-                        ev.evalStatement(*call, scopedCtx);
+                    // The compiler found neither a user module nor a
+                    // builtin by this name, so it is a variable holding a
+                    // module, or nothing.
+                    const Value v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                    const ClosurePtr* mp = std::get_if<ClosurePtr>(&v);
+                    const ClosurePtr m = mp && *mp && (*mp)->isModule() ? *mp : nullptr;
+                    if (!m || !m->moduleDecl) {
+                        if (m) ev.callBuiltinModuleValue(m->builtinModule, *call, scopedCtx);
+                        else ev.warnUnknownModule(name, *call);
                         ++f.pc;
                         break;
                     }

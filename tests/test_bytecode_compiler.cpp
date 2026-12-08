@@ -2171,3 +2171,21 @@ TEST(BytecodeCompiler, ClosuresInBuiltinArgumentsRunCompiled) {
         expectRunsCompiled(module + stmt);
     }
 }
+
+// A call through a variable holding a BUILTIN module, and a call naming no
+// module at all: Op::CallModuleValue handles both itself, where it once
+// handed them to evalStatement.
+TEST(BytecodeCompiler, BuiltinModuleValuesAndUnknownModules) {
+    const std::string prelude = "m = module cube;\n";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"m(1 > 0 ? 2 : 0);", "ECHO: 8"},
+        {"nope(1 > 0 ? 2 : 0);", "WARNING: Ignoring unknown module 'nope' in file <string>, line 2\nECHO: 0"},
+    };
+    for (const auto& [stmt, expected] : cases) {
+        for (bool vm : {false, true}) {
+            ScopedVm scoped(vm);
+            EXPECT_EQ(runCapturingEcho(prelude + "v = render() { " + stmt + " };\necho(v.volume);"), expected)
+                << (vm ? "VM: " : "interpreter: ") << stmt;
+        }
+    }
+}
