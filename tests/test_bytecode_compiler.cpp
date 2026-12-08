@@ -2110,3 +2110,30 @@ TEST(BytecodeCompiler, LiteralReadingOnlyGlobalsRunsCompiled) {
                                "m(10);"),
               "ECHO: 3.5, 13");
 }
+
+// A builtin module's argument that makes a closure runs compiled, the
+// closure included: its captures come from the running frame's own slots,
+// and once called it finds them by name in its captured trail. Such an
+// argument (evaluated alone, through evalExprMaybeCompiled) used to be
+// refused for any closure site, so `levelset(function(x,y,z) ...)` and the
+// like ran interpreted.
+TEST(BytecodeCompiler, ClosuresInBuiltinArgumentsRunCompiled) {
+    // {statement, the volume it draws}: the value is read through render(),
+    // the engine through the statement's own debug stops (render() makes
+    // none inside itself).
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"cube((let(k = 3) function(x) x > 0 ? x * k : 0)(2));", "216"},
+        {"cube((function(x) x > 0 ? x + 1 : 0)(1));", "8"},
+        {"m(2);", "8"},
+        {"cube((let(k = 2) function(x) function(y) y > 0 ? x * y * k : 0)(1)(1));", "8"},
+    };
+    const std::string module = "module m(a) { cube((function(x) x > 0 ? x * a : 0)(1)); }\n";
+    for (const auto& [stmt, volume] : cases) {
+        for (bool vm : {false, true}) {
+            ScopedVm scoped(vm);
+            EXPECT_EQ(runCapturingEcho(module + "v = render() { " + stmt + " };\necho(v.volume);"), "ECHO: " + volume)
+                << (vm ? "VM: " : "interpreter: ") << stmt;
+        }
+        expectRunsCompiled(module + stmt);
+    }
+}
