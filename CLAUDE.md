@@ -386,14 +386,24 @@ Python surface) — no consumer reads it.
 An earlier revision of this file argued the sub-statement sites were unnecessary because no REPL
 steps at that granularity. That was wrong: BelfrySCAD's debugger UI consumes them, and one case was
 an outright bug — a C-style `for` *inside a list comprehension* got zero debug checks anywhere,
-so a breakpoint set on it never fired. Two consequences of full parity worth knowing:
-`useBytecodeVm()` returns false whenever a debug hook is installed (compiled chunks flatten away the
-AST nodes these checkpoints hang off, so debugging always takes the interpreter path), and
-`evalChildren` deliberately skips its own check for `ModularLet` — the reference's
+so a breakpoint set on it never fired. `evalChildren` deliberately skips its own check for `ModularLet` — the reference's
 `_eval_statement_impl` skips it too, pausing on the let's assignments instead. Parity is verified
 test-by-test in `tests/test_debug_hooks.cpp`'s `DebugHooksParity` suite, whose expected
 `(line, expr_level, forced)` sequences were captured by running the Python reference over the same
-sources, not written down from this port's own output.
+sources, not written down from this port's own output. That suite pins the INTERPRETER
+(`recordStops` turns the VM off).
+
+**A debugger runs compiled code too.** The compiler marks the instruction where each statement-level
+stop begins (`Instruction::stopSite`, chained through `CompiledChunk::stopSites` when several
+nested statements begin at one instruction), and `driveVm` calls `checkDebug` there, per frame, only
+when the line differs from that frame's last stop or the pc did not move forward (a loop came
+round). So the VM's statement stops are the interpreter's, with repeats on one line collapsed, and
+it makes no expr-level stops (both front ends ignore those except for Pause and forced stops).
+Locals come from the slots: `slotNames` and per-slot live `slotRanges` let `buildDebugFrames`
+overlay them (`overlayVmSlots`) and a debugger edit write back into them (`setVmSlot`);
+`VmFrame::callStackIndex` ties a VM frame to its `callStack_` entry. `DebugHooksVm` in
+`tests/test_debug_hooks.cpp` checks both. Step over/out pass the depth they wait at to
+`setFastContinueBreakpoints`, so a deeper stop with no breakpoint never calls the hook.
 
 The port was also verified end to end by running an *identical*
 `--debug` session (same script, same `break`/`run`/`print`/`continue`/`step`/`backtrace`/`set`

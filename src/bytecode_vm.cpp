@@ -244,6 +244,35 @@ void bindAstArgsIntoFrame(Evaluator& ev, const CompiledChunk& chunk,
 
 Value driveVm(Evaluator& ev, size_t floor);
 
+// Every push onto vmCallStack_ goes through here, so a frame's debugger
+// state (see VmFrame::callStackIndex) is always fresh, pooled or not.
+static void pushVmFrame(Evaluator& ev, std::unique_ptr<VmFrame> frame) {
+    frame->callStackIndex = ev.callStackTopIndex();
+    frame->stopLine = -1;
+    frame->stopPc = 0;
+    ev.vmCallStack_.push_back(std::move(frame));
+}
+
+// The statement-level debug stops starting at this instruction
+// (Instruction::stopSite). Each fires when its line differs from this
+// frame's last stop, or when the pc did not move forward since the last
+// marked instruction (a loop came back round): stopping at every mark
+// would pause several times on one line. A call passes callSite, so
+// checkDebug drops it on its statement's own line, as the interpreter does.
+static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
+    bool cameRound = f.pc <= f.stopPc;
+    f.stopPc = f.pc;
+    for (int i = ins.stopSite; i >= 0; i = f.chunk->stopSites[static_cast<size_t>(i)].next) {
+        const oscad::ASTNode& node = *f.chunk->stopSites[static_cast<size_t>(i)].node;
+        const int line = node.position().line;
+        if (line == f.stopLine && !cameRound) continue;
+        f.stopLine = line;
+        cameRound = false;
+        ev.checkDebug(node, f.ctxChain.back(), /*forced=*/false, /*exprLevel=*/false,
+                      /*callSite=*/node.kind() == oscad::NodeKind::PrimaryCall);
+    }
+}
+
 // Fills in any parameter left unbound after bindBoundArgsIntoFrame/
 // bindAstArgsIntoFrame from its own default-value expression
 // (chunk.defaultCode[i]) -- mirrors applyDefaults' "declaring a parameter
@@ -280,7 +309,7 @@ void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmF
             defaultFrame->tailHopGuard = 0;
             defaultFrame->hopEligible = false; // call-boundary-free, see VmFrame::hopEligible
             const size_t floor = ev.vmCallStack_.size();
-            ev.vmCallStack_.push_back(std::move(defaultFrame));
+            pushVmFrame(ev, std::move(defaultFrame));
             ev.vmCallBrackets_.emplace_back(std::nullopt);
             v = driveVm(ev, floor);
         }
@@ -313,7 +342,7 @@ void pushBareFrame(Evaluator& ev, const CompiledChunk& chunk, const std::vector<
     frame->hopEligible = false; // both callers (runCompiledExprChunk/
                                  // runCompiledAssignmentBlock) are genuinely
                                  // call-boundary-free -- see VmFrame::hopEligible.
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
 }
 
@@ -323,11 +352,10 @@ void pushBareFrame(Evaluator& ev, const CompiledChunk& chunk, const std::vector<
 // (callCtxFor-derived childCtx, upvalueParent computed from
 // usedChildCtx, enterUserCall for the callStack_/profiling/checkDebug
 // bracket) -- just pushed onto the explicit stack instead of blocking a
-// native C++ frame. `declNode`/`bodyExpr` mirror evalUserFunctionCore's
-// own parameters exactly (a FunctionDeclaration's decl/*decl.expr, or a
-// FunctionLiteral's funcNode/*funcNode.body).
+// native C++ frame. `declNode` is a FunctionDeclaration or a
+// FunctionLiteral.
 void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const oscad::ASTNode& declNode,
-                             const oscad::Expression& bodyExpr, const std::string& name, const FrameArgs& fargs,
+                             const std::string& name, const FrameArgs& fargs,
                              EvalContext& callerCtx, const oscad::Scope* fnScope,
                              const std::shared_ptr<TrailView<Value>>& capturedLet, const oscad::Position* callPos) {
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
@@ -376,9 +404,11 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     // inside a native (interpreter-forced, due to the breakpoint) callee
     // walks the WHOLE call stack, including this compiled caller's own
     // now-stale frame.
-    Evaluator::UserCallHandle handle = ev.enterUserCall(name, declNode, &bodyExpr, frame->ctxChain.back(), callPos,
+    // No body-entry stop here (bodyExpr nullptr): the body's first
+    // instruction makes it, once the frame is pushed and its slots show.
+    Evaluator::UserCallHandle handle = ev.enterUserCall(name, declNode, nullptr, frame->ctxChain.back(), callPos,
                                                           upvalueParent, /*skipDepthGuard=*/true);
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.push_back(std::move(handle));
 }
 
@@ -431,7 +461,7 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
                                                           CallStackFrame::Kind::Module);
     frame->moduleRandsBefore = randsBefore;
     frame->moduleSpliceCallNode = &callNode;
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.push_back(std::move(handle));
 }
 
@@ -474,7 +504,7 @@ void pushChildrenForwardFrame(Evaluator& ev, const CompiledChunk& chunk, EvalCon
     frame->ownsModuleSplice = true;
     frame->moduleRandsBefore = randsBefore;
     frame->moduleSpliceCallNode = &callNode;
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
 }
 
@@ -620,6 +650,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
 
             ev.pollCancel();
             const Instruction& ins = f.code[f.pc];
+            if (ins.stopSite >= 0 && ev.debugging()) vmStatementStop(ev, f, ins);
             EvalContext& ctx = f.ctxChain.back();
             switch (ins.op) {
                 case Op::PushConst:
@@ -950,7 +981,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             // truncate. Truncating FIRST would destroy the very
                             // values being bound.
                             const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                            pushBracketedCallFrame(ev, *calleeChunk, *site.decl, *site.decl->expr, site.calleeName,
+                            pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
                                                     FrameArgs{&site, args, argCount, nullptr}, ctx, fnScope, nullptr,
                                                     &site.callNode->position());
                             f.stack.resize(argBase);
@@ -962,7 +993,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             f.stack.resize(argBase);
                             if (calleeChunk) {
                                 const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                                pushBracketedCallFrame(ev, *calleeChunk, *site.decl, *site.decl->expr, site.calleeName,
+                                pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
                                                         FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
                                                         &site.callNode->position());
                             } else {
@@ -996,7 +1027,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupCompiledLiteralChunk(funcNode) : nullptr;
                         if (calleeChunk) {
                             const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-                            pushBracketedCallFrame(ev, *calleeChunk, funcNode, *funcNode.body, "<function literal>",
+                            pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
                                                     FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
                         } else {
                             Value result = ev.evalFunctionLiteralFromBound(closure, std::move(bound), ctx, ins.pos);
@@ -1083,7 +1114,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             ev.useBytecodeVm() ? ev.lookupOrCompileChunk(*site.decl) : nullptr;
                         if (fallbackChunk) {
                             const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                            pushBracketedCallFrame(ev, *fallbackChunk, *site.decl, *site.decl->expr, site.calleeName,
+                            pushBracketedCallFrame(ev, *fallbackChunk, *site.decl, site.calleeName,
                                                     FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
                                                     &site.callNode->position());
                         } else {
@@ -1138,7 +1169,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                                 ev.useBytecodeVm() ? ev.lookupCompiledLiteralChunk(funcNode) : nullptr;
                             if (fallbackChunk) {
                                 const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-                                pushBracketedCallFrame(ev, *fallbackChunk, funcNode, *funcNode.body, "<function literal>",
+                                pushBracketedCallFrame(ev, *fallbackChunk, funcNode, "<function literal>",
                                                         FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
                             } else {
                                 Value result = ev.evalFunctionLiteralFromBound(closure, std::move(bound), ctx, ins.pos);
@@ -1174,6 +1205,15 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 }
                 case Op::CallModule: {
                     const CompiledChunk::ModuleCallSite& site = f.chunk->moduleCallSites[static_cast<size_t>(ins.a)];
+                    if (ev.debugging()) {
+                        // The statement's own stop, as evalChildren makes
+                        // for every statement (and Op::CallChildren for its
+                        // node): it is also where step-to-child reads the
+                        // call's children from.
+                        EvalContext scopedCtx =
+                            ctx.withScope(ctx.scopeOf(*site.callNode) ? ctx.scopeOf(*site.callNode) : ctx.scope);
+                        ev.checkDebug(*site.callNode, scopedCtx);
+                    }
                     BoundArgs bound = ev.bindArgs(site.decl->parameters, site.callNode->arguments, ctx);
                     EvalContext childCtx = ev.buildModuleChildCtx(*site.decl, *site.callNode, ctx, std::move(bound));
                     ev.treeStack_.emplace_back();
@@ -1692,7 +1732,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         iterCtx.let_->set(f.chunk->names[static_cast<size_t>(ins.a)], il.values[il.index]);
                         ++il.index;
                         f.ctxChain.push_back(std::move(iterCtx));
-                        ev.checkDebug(*ins.node, f.ctxChain.back());
+                        if (ins.node) ev.checkDebug(*ins.node, f.ctxChain.back());
                         ++f.pc;
                     } else {
                         f.pc = static_cast<size_t>(ins.c);
@@ -1737,7 +1777,7 @@ Value runCompiledFunction(Evaluator& ev, const CompiledChunk& chunk,
     bindAstArgsIntoFrame(ev, chunk, arguments, callerCtx, *frame);
     applyCompiledDefaultsToFrame(ev, chunk, *frame);
     const size_t floor = ev.vmCallStack_.size();
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
     return driveVm(ev, floor);
 }
@@ -1763,7 +1803,7 @@ Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, co
     bindBoundArgsIntoFrame(chunk, bound, *frame);
     applyCompiledDefaultsToFrame(ev, chunk, *frame);
     const size_t floor = ev.vmCallStack_.size();
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
     return driveVm(ev, floor);
 }
@@ -1828,7 +1868,7 @@ void runCompiledModuleBody(Evaluator& ev, const CompiledChunk& chunk, EvalContex
     frame->moduleRandsBefore = 0;
     frame->moduleSpliceCallNode = nullptr;
     const size_t floor = ev.vmCallStack_.size();
-    ev.vmCallStack_.push_back(std::move(frame));
+    pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
     driveVm(ev, floor);
 }

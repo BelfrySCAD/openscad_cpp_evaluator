@@ -206,6 +206,14 @@ struct VmFrame {
     // flight at once. Frames themselves are pooled (acquireVmFrame), so the
     // capacity survives the call that grew it.
     CallArgs argScratch;
+    // Debugger state, set by pushVmFrame (bytecode_vm.cpp) on every push:
+    // the callStack_ index of the call this frame's code belongs to (-1 at
+    // top level), so a pause can show its slots in the right frame; and
+    // the line and pc of the frame's last statement stop, so driveVm stops
+    // again only on a new line or when a loop comes back round.
+    int callStackIndex = -1;
+    int stopLine = -1;
+    size_t stopPc = 0;
     // The ORIGINAL callee name at push time, used by
     // Evaluator::exitUserCallSuccess's own returnHook call when this frame
     // carries a bracket -- deliberately NOT updated by a later tail hop

@@ -51,31 +51,30 @@ std::string runCapturingEcho(const std::string& code) {
     return captured;
 }
 
-// Counts total debugHook invocations (statement- and expr-level combined)
-// running `code` with a debugger attached. A VM-compiled function call
-// gets exactly ONE stop -- evalUserFunctionCore's own unconditional
-// body-entry checkDebug(), the only checkpoint compiled bytecode has left
-// (see useBytecodeVm()/chunkEligibleNow's own doc comments, evaluator.hpp)
-// -- while an interpreted call additionally hits every sub-expression
-// checkpoint inside it (ternary condition + chosen branch, at minimum, for
-// the functions these tests use). That gap is the only observable,
-// black-box signal these tests have for "did this call actually run
-// compiled or interpreted" -- there's no other public introspection point.
-int countDebugHookStops(const std::string& code, std::optional<std::unordered_map<std::string, std::set<int>>> fastContinueBreakpoints) {
-    int stops = 0;
-    DebugHooks hooks;
-    hooks.debugHook = [&](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
-                          const DebugFramesFn&) {
-        ++stops;
-        return DebugAction{};
+// Black-box proof that `code` runs compiled: with a debugger attached, the
+// interpreter makes expression-level stops (a ternary's chosen branch, a
+// list element...) and compiled code never does -- it stops at statements
+// only. So the interpreter must make some (or the check proves nothing),
+// and the VM none.
+void expectRunsCompiled(const std::string& code) {
+    auto exprLevelStops = [&](bool vm) {
+        ScopedVm scoped(vm);
+        int stops = 0;
+        DebugHooks hooks;
+        hooks.debugHook = [&](int, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
+                              const DebugFramesFn&) {
+            if (exprLevel) ++stops;
+            return DebugAction{};
+        };
+        Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+        auto ast = parseSrc(code);
+        auto scope = oscad::buildScopes(ast);
+        EvalContext ctx = EvalContext::makeRoot(scope.get());
+        ev.resolveTree(ast, ctx);
+        return stops;
     };
-    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
-    if (fastContinueBreakpoints) ev.setFastContinueBreakpoints(std::move(fastContinueBreakpoints));
-    auto ast = parseSrc(code);
-    auto scope = oscad::buildScopes(ast);
-    EvalContext ctx = EvalContext::makeRoot(scope.get());
-    ev.resolveTree(ast, ctx);
-    return stops;
+    EXPECT_GT(exprLevelStops(false), 0) << "no expression-level stop to tell the engines apart";
+    EXPECT_EQ(exprLevelStops(true), 0) << "something ran interpreted";
 }
 
 std::filesystem::path tempPath(const std::string& name) {
@@ -229,15 +228,7 @@ TEST(BytecodeCompiler, DollarPrefixedParameterCompiles) {
     // Evaluator::applyDefaults' explicit "declaring a parameter always
     // creates a fresh binding" write.
     EXPECT_EQ(runCapturingEcho("function withFn($fn) = $fn;\necho(let($fn = 99) withFn());"), "ECHO: undef");
-    // The proof this is actually running compiled, not silently falling
-    // back: same ternary-bodied shape and technique as
-    // FastContinueWithNoBreakpointInFunctionUsesVm above (2 stops =
-    // compiled, 4 = interpreted), with $fn substituted in for the plain
-    // parameter both as the declared name and every body reference.
-    const int stops = countDebugHookStops("function f($fn) = $fn > 0 ? $fn + 1 : $fn - 1;\n"
-                                           "echo(f(5));",
-                                           std::unordered_map<std::string, std::set<int>>{{"<string>", {2}}});
-    EXPECT_EQ(stops, 2);
+    expectRunsCompiled("function f($fn) = $fn > 0 ? $fn + 1 : $fn - 1;\necho(f(5));");
 }
 
 TEST(BytecodeCompiler, UndeclaredDollarNamedArgumentReachesDynInsideCompiledFunction) {
@@ -567,30 +558,10 @@ TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteNonEscapingClosure)
     ScopedVm vm(true);
     // `make` creates AND immediately calls `g` -- before Op::MakeClosure
     // this bailed `make` entirely (any non-empty upvalues did, escaping or
-    // not). A debug hook alone forces the interpreter regardless of
-    // compilability (see DebugAttachedWithoutFastContinueAlwaysInterprets
-    // above), so fast-continue must be enabled (an empty breakpoint map --
-    // fast-continue "on", nothing set) to actually observe whether `make`
-    // runs compiled here.
-    //
-    // 2 stops: `make`'s own body-entry (1), `g`'s own body-entry (1) --
-    // `g` itself now also runs compiled (its captures-having chunk is
-    // registered too, not discarded -- see the FunctionLiteral case's own
-    // doc comment, bytecode_compiler.cpp), so it costs exactly one stop
-    // instead of the extra sub-expression checkpoint an interpreted call
-    // used to add on top. NOT a 3rd stop for the top-level echo()
-    // statement's own call-site anymore either (Phase 1, module/top-level
-    // compilation): `echo(make(10))`'s own argument now compiles too (see
-    // evalExprMaybeCompiled, evaluator.hpp), so make(10)'s call-site
-    // checkpoint (previously fired by evalFunctionCall's own checkDebug,
-    // evaluated as a plain interpreted expression) no longer fires --
-    // exactly the same "compiled code has no sub-expression checkpoints"
-    // trade-off a compiled FUNCTION body's own internal calls already had,
-    // now also applying to a statement's own top-level expression.
-    const int stops = countDebugHookStops("function make(x) = let(g = function(y) y + x) g(5);\n"
-                                           "echo(make(10));",
-                                           std::unordered_map<std::string, std::set<int>>{});
-    EXPECT_EQ(stops, 2);
+    // not). Ternaries in both, so the interpreter has expression-level
+    // stops to tell it apart by.
+    expectRunsCompiled("function make(x) = x > 0 ? let(g = function(y) y > 0 ? y + x : 0) g(5) : 0;\n"
+                       "echo(make(10));");
 }
 
 TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteEscapingClosure) {
@@ -599,40 +570,10 @@ TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteEscapingClosure) {
     // (called later, from a separate top-level statement, see
     // ClosureOverNonActiveEnclosingCallResolvesCorrectly above for the
     // correctness side of this same shape) -- `outer` itself now compiles
-    // too (fast-continue enabled for the same reason as the non-escaping
-    // case above). The ternary is needed here purely to make compiled-vs-
-    // interpreted OBSERVABLE via stop count: a body that's nothing but
-    // "return a closure" has no sub-expression checkpoints in the
-    // interpreter either way (a FunctionLiteral's own creation isn't itself
-    // a checkpoint), so it produces the SAME stop count whether `outer`
-    // compiled or not -- confirmed empirically, not assumed, by diffing
-    // this test's own result against the pre-Op::MakeClosure compiler.
-    //
-    // 4, not 6: BOTH top-level statements' own expressions now compile too
-    // (Phase 1, module/top-level compilation). Confirmed directly via a
-    // standalone debug-hook trace, not derived by hand: (1) `stored =
-    // outer(5);`'s own STATEMENT-level checkpoint (line 2, depth 0) --
-    // now the evalChildren top-level list compiles as ONE chunk
-    // (Evaluator::tryRunCompiledChildren, the "NativeStatement gap" fix),
-    // this assignment runs as an ordinary Op::NativeStatement entry,
-    // which DOES fire its own statement-level checkDebug -- unlike the
-    // narrower, single-purpose tryRunCompiledAssignmentBlock path this
-    // used to take instead (a real, single-assignment "block"), which
-    // skips that checkpoint entirely. `outer(5)`'s own call-site
-    // checkpoint is still lost either way (compiled either path). (2)
-    // `outer`'s own body-entry (line 1, depth 1). (3) `echo(stored(3));`'s
-    // own statement-level checkpoint (line 3, depth 0) -- unchanged from
-    // before, echo was never part of the assignment-block compile. (4)
-    // `stored(3)`'s own body-entry (line 1, depth 1) -- `stored` is an
-    // ESCAPING closure (captures `n`), never compiles regardless (see
-    // this test's own title), so this is the interpreter's usual
-    // body-entry stop for a genuine call.
-    const int stops = countDebugHookStops(
-        "function outer(n) = n > 0 ? function(y) y + n : function(y) y - n;\n"
-        "stored = outer(5);\n"
-        "echo(stored(3));",
-        std::unordered_map<std::string, std::set<int>>{});
-    EXPECT_EQ(stops, 4);
+    // too.
+    expectRunsCompiled("function outer(n) = n > 0 ? function(y) y + n : function(y) y - n;\n"
+                       "stored = outer(5);\n"
+                       "echo(stored(3));");
 }
 
 TEST(BytecodeCompiler, MakeClosureCapturesFreshValuePerInvocation) {
@@ -716,31 +657,9 @@ TEST(BytecodeCompiler, SelfReferentialRecursiveClosureNowResolvesAsUpvalueAndRun
     // one level deeper than the last -- confirmed via the CLI against a
     // 32,000-element list (7+ seconds -> 0.05s once `a` genuinely
     // resolves itself as an upvalue instead).
-    //
-    // 6 stops (was 11 before Phase 1 module/top-level compilation --
-    // confirmed via a line/depth debug-hook dump, not re-derived by hand):
-    // the top-level echo() statement's own stop (1, line 2, depth 0) +
-    // `reduce`'s own body-entry (1, line 1, depth 1) + `func`'s own body-
-    // entry, once per call from within `a`'s 5-iteration chain (4, line 2,
-    // depth 2 -- `function(p,q) p+q` is textually written on line 2, as
-    // part of echo's own argument expression). `a`'s own 5 self-recursive
-    // hops contribute NOTHING of their own: reduce's own tail-position call
-    // INTO `a` (`a(init, 0)`, reduce's whole body) and every one of `a`'s
-    // own tail-recursive hops are all part of the SAME trampolined chain,
-    // so only the very first evalUserFunctionCore invocation (reduce's own)
-    // ever fires a body-entry checkDebug -- exactly the same collapse
-    // MutualRecursionBetweenSiblingLetBoundClosuresResolvesCorrectly, below,
-    // documents for isEven<->isOdd. What actually changed here: echo's own
-    // argument -- the WHOLE reduce(...) call -- now compiles as a bare
-    // statement-context chunk too (Phase 1, see evalExprMaybeCompiled,
-    // evaluator.hpp), so it no longer gets a separate call-site checkpoint
-    // of its own either, on top of everything already collapsed above.
-    const int stops = countDebugHookStops(
-        "function reduce(func, list, init=0) = let(l = len(list), a = function (x,i) i<l? "
-        "a(func(x,list[i]), i+1) : x) a(init,0);\n"
-        "echo(reduce(function(p,q) p+q, [1,2,3,4], 0));",
-        std::unordered_map<std::string, std::set<int>>{});
-    EXPECT_EQ(stops, 6);
+    expectRunsCompiled("function reduce(func, list, init=0) = let(l = len(list), a = function (x,i) i<l? "
+                       "a(func(x,list[i]), i+1) : x) a(init,0);\n"
+                       "echo(reduce(function(p,q) p+q, [1,2,3,4], 0));");
     EXPECT_EQ(runCapturingEcho("function reduce(func, list, init=0) = let(l = len(list), a = function (x,i) "
                                 "i<l? a(func(x,list[i]), i+1) : x) a(init,0);\n"
                                 "echo(reduce(function(p,q) p+q, [1,2,3,4], 0));"),
@@ -768,25 +687,9 @@ TEST(BytecodeCompiler, MutualRecursionBetweenSiblingLetBoundClosuresResolvesCorr
     // patch into (see Op::PatchClosureCapture's own doc comment,
     // bytecode.hpp): resolved instead by a real patch instruction emitted
     // right after `isOdd`'s own StoreLocal, once it actually exists.
-    // 2 stops, not one per logical call (isEvenTest's own entry, plus one
-    // per level of isEven(6)->isOdd(5)->isEven(4)->...->isEven(0)):
-    // isEven<->isOdd calling each other in tail position is exactly what
-    // the tail-call trampoline collapses into ONE evalUserFunctionCore
-    // invocation for the WHOLE chain (see runCompiledFunctionTrampoline,
-    // bytecode_vm.cpp) -- its own unconditional body-entry checkDebug()
-    // fires once for that entire loop, not once per hop. isEvenTest's own
-    // entry (1) + that one trampoline loop (1) = 2. NOT a 3rd stop for the
-    // top-level echo() statement's own call-site anymore either (Phase 1,
-    // module/top-level compilation): `echo(isEvenTest(6))`'s own argument
-    // now compiles too (see evalExprMaybeCompiled, evaluator.hpp), so
-    // isEvenTest(6)'s call-site checkpoint -- previously fired by plain
-    // interpreted evalFunctionCall -- no longer does.
-    const int stops = countDebugHookStops(
-        "function isEvenTest(n) = let(isEven = function(k) k==0 ? true : isOdd(k-1), isOdd = function(k) "
-        "k==0 ? false : isEven(k-1)) isEven(n);\n"
-        "echo(isEvenTest(6));",
-        std::unordered_map<std::string, std::set<int>>{});
-    EXPECT_EQ(stops, 2);
+    expectRunsCompiled("function isEvenTest(n) = let(isEven = function(k) k==0 ? true : isOdd(k-1), "
+                       "isOdd = function(k) k==0 ? false : isEven(k-1)) isEven(n);\n"
+                       "echo(isEvenTest(6));");
     EXPECT_EQ(runCapturingEcho("function isEvenTest(n) = let(isEven = function(k) k==0 ? true : isOdd(k-1), "
                                 "isOdd = function(k) k==0 ? false : isEven(k-1)) isEven(n);\n"
                                 "echo(isEvenTest(6));\necho(isEvenTest(7));"),
@@ -849,22 +752,8 @@ TEST(BytecodeCompiler, ClosureWithDollarParameterNowCompilesToo) {
     const std::string script = "function outer(x) = let(g = function(y, $fn) y + x + $fn) g(5, $fn=2);\n"
                                 "echo(outer(10));";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 17");
-    // Proof via the same fast-continue stop-count technique used
-    // throughout this file (nullopt is NOT a reliable signal here -- it
-    // forces every function to interpret regardless of eligibility, see
-    // DebugAttachedWithoutFastContinueAlwaysInterprets above). The
-    // breakpoint sits on line 2 -- echo's own statement line -- so it
-    // deliberately forces THAT one call (echo's `outer(10)` argument) to
-    // interpret, while outer's and g's own bodies (line 1) stay eligible
-    // and run compiled. 3 stops: the echo statement's own per-statement
-    // checkpoint (line 2), the interpreted call-site checkpoint for
-    // calling outer (line 2), and outer's own body-entry (line 1) -- g's
-    // own tail call, reached from INSIDE outer's now-compiled body, hops
-    // in place silently (no separate stop), proving the tail hop stays
-    // silent even for a closure capturing an enclosing binding with its
-    // own $-parameter.
-    const int stops = countDebugHookStops(script, std::unordered_map<std::string, std::set<int>>{{"<string>", {2}}});
-    EXPECT_EQ(stops, 2);
+    expectRunsCompiled("function outer(x) = x > 0 ? let(g = function(y, $fn) y > 0 ? y + x + $fn : 0) g(5, $fn=2) : 0;\n"
+                       "echo(outer(10));");
 }
 
 // -- Tail-call optimization, VM path (Phase B) -----------------------------
@@ -1156,95 +1045,13 @@ TEST(BytecodeCompiler, RangeBasedForListCompDoesNotReMaterializeRangeSizePerIter
     EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 5000);
 }
 
-// -- Debug "fast continue" per-function VM gating --------------------------
-//
-// A debugger attached AND actively single-stepping needs every checkDebug()
-// checkpoint the interpreter provides (a compiled function has none for a
-// step to land on) -- that's the pre-existing, always-safe, never-changed
-// behavior when Evaluator::setFastContinueBreakpoints is never called at
-// all (fastContinueBreakpoints_ stays nullopt). But a plain "Continue,
-// pause only at a known breakpoint line" doesn't need that: a function
-// whose own compiled span contains none of the currently-set breakpoint
-// lines can safely run on the VM, since nothing inside it could possibly
-// need a checkpoint right now.
+// -- Debugging runs compiled code -------------------------------------------
 
-// Expected stop counts below are empirically verified (via a temporary
-// direct instrumentation pass through lookupOrCompileChunk/evalUserFunction,
-// not guessed): calling `f(5)` for `function f(x) = x > 0 ? x + 1 : x - 1;`
-// as the lone argument of a top-level `echo(...)` produces 3 checkDebug
-// stops when f runs compiled (the top-level echo statement's own stop,
-// f's call-site stop from evalFunctionCall, and evalUserFunctionCore's
-// unconditional body-entry stop -- no others, since compiled bytecode has
-// no sub-expression checkpoints) versus 5 when f runs interpreted (those
-// same 3, plus the ternary's own condition-check and chosen-branch-entry
-// sub-expression stops). A FunctionDeclaration statement itself never adds
-// its own top-level stop (evalChildren's per-statement checkpoint skips
-// declarations, mirroring $children's own count -- see
-// Evaluator::evalUserModule's childrenCount loop), so adding a second,
-// uncalled function declaration to a script doesn't change either count.
-
-TEST(BytecodeCompiler, DebugAttachedWithoutFastContinueAlwaysInterprets) {
-    ScopedVm vm(true);
-    // No setFastContinueBreakpoints call at all (nullopt, the default):
-    // must behave exactly as before this feature existed -- always
-    // interpreted -- regardless of the function's own line having no
-    // breakpoint anywhere near it.
-    const int stops = countDebugHookStops("function f(x) = x > 0 ? x + 1 : x - 1;\n"
-                                           "echo(f(5));",
-                                           std::nullopt);
-    EXPECT_EQ(stops, 4);
-}
-
-TEST(BytecodeCompiler, FastContinueWithNoBreakpointInFunctionUsesVm) {
-    ScopedVm vm(true);
-    // Breakpoint set, but only on line 2 (the echo statement) -- f's own
-    // body is entirely on line 1, outside that set, so it's eligible to
-    // run compiled.
-    const int stops = countDebugHookStops("function f(x) = x > 0 ? x + 1 : x - 1;\n"
-                                           "echo(f(5));",
-                                           std::unordered_map<std::string, std::set<int>>{{"<string>", {2}}});
-    EXPECT_EQ(stops, 2);
-}
-
-TEST(BytecodeCompiler, FastContinueWithBreakpointInsideFunctionStillInterprets) {
-    ScopedVm vm(true);
-    // Breakpoint on line 1 itself -- inside f's own compiled span -- must
-    // still force the interpreter for f specifically, even in fast-continue
-    // mode: something on that exact line could need a real checkpoint. 4,
-    // not 5 (Phase 1, module/top-level compilation): the breakpoint is on
-    // line 1 (f's own body), not line 2, so it doesn't affect echo(f(5))'s
-    // OWN argument expression -- a SEPARATE chunk with its own SEPARATE
-    // [minLine,maxLine] span (line 2 only) -- which is still eligible to
-    // compile and so loses its own call-site checkpoint, exactly like
-    // every other statement-context expression now does when eligible.
-    // f's OWN body still correctly interprets either way (the actual
-    // guarantee this test exists to prove), just via one fewer surrounding
-    // stop than before.
-    const int stops = countDebugHookStops("function f(x) = x > 0 ? x + 1 : x - 1;\n"
-                                           "echo(f(5));",
-                                           std::unordered_map<std::string, std::set<int>>{{"<string>", {1}}});
-    EXPECT_EQ(stops, 4);
-}
-
-TEST(BytecodeCompiler, FastContinueWithBreakpointInDifferentFunctionUsesVmForThisOne) {
-    ScopedVm vm(true);
-    // Two ternary-bodied functions (so both would show the same VM-vs-
-    // interpreter stop-count gap if called), breakpoint only inside g's
-    // body (line 2) -- f (line 1) must still run compiled since its own
-    // span doesn't contain line 2, even though SOME breakpoint exists in
-    // this same file. Confirms the gating is genuinely per-function, not
-    // "any breakpoint anywhere disables the whole file." Only f is ever
-    // called, so g's own eligibility is never directly observed here.
-    // 2, not 3 (Phase 1, module/top-level compilation): echo(f(5))'s own
-    // argument (line 3, outside the breakpoint's line-2 span) is a
-    // separate chunk from f's own body, independently eligible to compile
-    // -- losing its own call-site checkpoint like every other eligible
-    // statement-context expression now does.
-    const int stops = countDebugHookStops("function f(x) = x > 0 ? x + 1 : x - 1;\n"
-                                           "function g(x) = x > 0 ? x + 1 : x - 1;\n"
-                                           "echo(f(5));",
-                                           std::unordered_map<std::string, std::set<int>>{{"<string>", {2}}});
-    EXPECT_EQ(stops, 2);
+TEST(BytecodeCompiler, DebuggerRunsCompiledCodeWithOrWithoutBreakpoints) {
+    // A debugger used to force the interpreter, except during a "fast
+    // continue" for functions with no breakpoint inside. Compiled code now
+    // makes the same statement-level stops, so neither matters.
+    expectRunsCompiled("function f(x) = x > 0 ? x + 1 : x - 1;\necho(f(5));");
 }
 
 TEST(BytecodeCompiler, CStyleForIncrNameCanReadItsOwnPriorValueInTheSameAssignment) {
@@ -1779,21 +1586,15 @@ TEST(ModuleBodyCompiles, ChildrenForwardingCarriesNamedDollarArgCompiled) {
 // recur() recurses 100 levels deep via bare `recur(n-1);` (pure
 // Op::CallModule, skipDepthGuard=true, zero native cost, well past the
 // old kMaxUserCallDepth=30) before calling leaf() at the base case --
-// forced to run INTERPRETED (skipDepthGuard=false) via a fast-continue
-// breakpoint on its own declaration line (mirrors countDebugHookStops'
-// own "force one specific chunk native" trick, above this file's first
-// TEST). Before the fix, this leaf() call -- genuinely nested only 1
+// forced to run INTERPRETED (skipDepthGuard=false) by a body the compiler
+// refuses (a profile_time() expression). Before the fix, this leaf() call -- genuinely nested only 1
 // real native frame deep -- would have falsely tripped the guard purely
 // from callStack_'s own ambient depth.
 TEST(ModuleBodyCompiles, DeepCompiledModuleRecursionDoesNotFalselyTripTheInterpretedFunctionGuard) {
     ScopedVm vm(true);
-    DebugHooks hooks;
-    hooks.debugHook = [](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
-                          const DebugFramesFn&) { return DebugAction{}; };
-    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
-    ev.setFastContinueBreakpoints(std::unordered_map<std::string, std::set<int>>{{"<string>", {2}}});
+    Evaluator ev(EchoFn{}, nullptr, nullptr);
     auto ast = parseSrc("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(leaf()); } }\n"
-                        "function leaf() = 1;\n"
+                        "function leaf() = profile_time(\"leaf\") 1;\n"
                         "recur(100);");
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());

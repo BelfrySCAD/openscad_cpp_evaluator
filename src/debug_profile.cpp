@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
+#include "openscad_cpp_evaluator/bytecode_vm.hpp"
 
 namespace oscadeval {
 
@@ -75,16 +76,62 @@ DebugFrame Evaluator::buildDebugFrame(const EvalContext* ctx, bool includeOuter)
     return frame;
 }
 
+namespace {
+// The slot indexes of `f` whose variable is in scope at its current pc.
+template <typename Fn>
+void forEachLiveSlot(const VmFrame& f, Fn&& fn) {
+    const CompiledChunk& c = *f.chunk;
+    if (f.code != c.bodyCode.data()) return; // a default's code: no ranges
+    const int pc = static_cast<int>(f.pc);
+    for (size_t i = 0; i < c.slotRanges.size() && i < f.slots.size(); ++i) {
+        const CompiledChunk::SlotRange& r = c.slotRanges[i];
+        if (r.start >= 0 && pc >= r.start && pc < r.end) fn(i);
+    }
+}
+} // namespace
+
+void Evaluator::overlayVmSlots(DebugFrame& frame, int callIndex) const {
+    for (const auto& f : vmCallStack_) {
+        if (f->callStackIndex != callIndex) continue;
+        forEachLiveSlot(*f, [&](size_t i) { // ascending: a later (inner) same-named slot wins
+            const std::string& name = f->chunk->slotNames[i];
+            if (!frame.localScope.count(name)) frame.dynNames.push_back(name);
+            frame.localScope[name] = f->slots[i];
+            frame.locals[name] = f->slots[i];
+            frame.outerScope.erase(name);
+        });
+    }
+}
+
+bool Evaluator::setVmSlot(const std::string& name, const Value& v) {
+    const int callIndex = callStackTopIndex();
+    for (auto it = vmCallStack_.rbegin(); it != vmCallStack_.rend(); ++it) {
+        VmFrame& f = **it;
+        if (f.callStackIndex != callIndex) continue;
+        int found = -1;
+        forEachLiveSlot(f, [&](size_t i) {
+            if (f.chunk->slotNames[i] == name) found = static_cast<int>(i);
+        });
+        if (found >= 0) {
+            f.slots[static_cast<size_t>(found)] = v;
+            return true;
+        }
+    }
+    return false;
+}
+
 std::vector<DebugFrame> Evaluator::buildDebugFrames(const EvalContext* ctx) const {
     std::vector<DebugFrame> frames;
     // Frame 0: the paused statement's own scope (with outerScope merged in).
     DebugFrame current = buildDebugFrame(ctx, /*includeOuter=*/true);
+    overlayVmSlots(current, callStackTopIndex());
     // Enclosing calls, inner-to-outer -- every active call except the
     // innermost (frame 0 already represents that call's body). Mirrors the
     // reference's reversed(_frame_ctxs[:-1]).
     frames.push_back(current);
     for (int i = static_cast<int>(callStack_.size()) - 2; i >= 0; --i) {
         frames.push_back(buildDebugFrame(callStack_[i].bodyCtx, /*includeOuter=*/false));
+        overlayVmSlots(frames.back(), i);
     }
     // A final top-level frame (the script's own globals) when inside a call.
     if (!callStack_.empty()) {
@@ -131,7 +178,11 @@ void Evaluator::checkDebug(const oscad::ASTNode& node, EvalContext& ctx, bool fo
     // even though they also set a real breakpoints set, see the setter's
     // own doc comment) or step_into/step_to_child (fastContinueBreakpoints_
     // itself is nullopt then) -- both need every statement inspected.
-    if (!forced && fastContinueHookSkippable_ && fastContinueBreakpoints_) {
+    // A step over/out passes the depth it waits at (fastContinueStepDepth_):
+    // a deeper stop cannot end it, so it skips the same way.
+    const bool skippable = fastContinueHookSkippable_ ||
+                           (fastContinueStepDepth_ && static_cast<int>(callStack_.size()) > *fastContinueStepDepth_);
+    if (!forced && skippable && fastContinueBreakpoints_) {
         // Test-and-clear: if the main thread requested an interrupt (Pause,
         // or a breakpoint edit -- see setFastContinueInterruptFlag's own doc
         // comment) since the last checkDebug() call, this call falls
@@ -153,7 +204,9 @@ void Evaluator::checkDebug(const oscad::ASTNode& node, EvalContext& ctx, bool fo
     lastChildrenPositions_ = childStatementPositions(node, ctx);
 
     DebugAction action = debugHooks_.debugHook(pos.line, depth, forced, exprLevel, pos.origin, callStack_, getFrame);
-    for (auto& [k, v] : action.mods) ctx.let_->set(k, v);
+    for (auto& [k, v] : action.mods) {
+        if (!setVmSlot(k, v)) ctx.let_->set(k, v);
+    }
     if (action.stop) throw EvalError(kDebuggingStoppedMessage);
 }
 
