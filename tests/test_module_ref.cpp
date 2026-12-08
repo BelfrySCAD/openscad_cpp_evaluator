@@ -42,6 +42,15 @@ TEST(ModuleRef, CallsBuiltinModules) {
               std::vector<std::string>{"ECHO: 9, 7, module cube, true, false"});
 }
 
+// render() written as a call is compiled to a passthrough; reached through a
+// module value it runs its resolve function instead, with the same result.
+TEST(ModuleRef, CallsRenderThroughAValue) {
+    EXPECT_EQ(outputOf("r = module_ref(\"render\");  // `render` is a keyword, so no `module render`\n"
+                       "v = render() { r() { cube(2); translate([5, 0, 0]) cube(1); } };\n"
+                       "echo(v.volume);"),
+              std::vector<std::string>{"ECHO: 9"});
+}
+
 TEST(ModuleRef, IsPassedToAModule) {
     EXPECT_EQ(outputOf("module box(s) cube(s);\n"
                        "module row(m, n) for (i = [0:n-1]) translate([3*i, 0, 0]) m(1);\n"

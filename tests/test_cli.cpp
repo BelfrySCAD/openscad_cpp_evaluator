@@ -388,6 +388,174 @@ TEST(CliProfile, InvalidProfileFormatReturns1) {
     std::filesystem::remove(src);
 }
 
+namespace {
+
+// The data rows of a --profile-format csv report, each split on commas
+// (the "#" summary lines and the header dropped). Only for reports whose
+// fields need no quoting.
+std::vector<std::vector<std::string>> csvRows(const std::string& text) {
+    std::vector<std::vector<std::string>> rows;
+    std::istringstream in(text);
+    std::string line;
+    bool header = true;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (header) {
+            header = false;
+            continue;
+        }
+        std::vector<std::string> fields;
+        std::istringstream ls(line);
+        std::string f;
+        while (std::getline(ls, f, ',')) fields.push_back(f);
+        rows.push_back(std::move(fields));
+    }
+    return rows;
+}
+
+// Runs `script` under --profile as csv with `extra` options; returns the
+// report, or "" when the run failed.
+std::string profileCsv(const std::string& name, const std::string& script, const std::vector<std::string>& extra) {
+    auto src = writeScript(name + ".scad", script);
+    auto out = src.parent_path() / (name + "_out.stl");
+    auto report = src.parent_path() / (name + "_out.csv");
+    std::vector<std::string> args = {src.string(), "-o", out.string(), "--profile", report.string(), "--profile-format", "csv"};
+    args.insert(args.end(), extra.begin(), extra.end());
+    std::ostringstream stdout_, stderr_;
+    const int rc = runCli(args, std::cin, stdout_, stderr_);
+    const std::string text = rc == 0 ? readFile(report) : "";
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+    std::filesystem::remove(report);
+    return text;
+}
+
+const char* kTwoFunctionScript = "function zeta(x) = x + 1;\n"
+                                 "function alpha(x) = zeta(x) * 2;\n"
+                                 "function fib(n) = n < 2 ? n : fib(n-1) + fib(n-2);\n"
+                                 "cube([alpha(1) + fib(5), 1, 1]);\n";
+
+} // namespace
+
+TEST(CliProfile, SortCumulativeOrdersRowsByCumulativeTimeDescending) {
+    const auto rows = csvRows(profileCsv("profile8", kTwoFunctionScript, {"--profile-sort", "cumulative"}));
+    ASSERT_GE(rows.size(), 3u);
+    for (size_t i = 1; i < rows.size(); ++i) {
+        ASSERT_EQ(rows[i].size(), 9u);
+        EXPECT_GE(std::stod(rows[i - 1][8]), std::stod(rows[i][8])) << "row " << i;
+    }
+}
+
+TEST(CliProfile, SortNameOrdersRowsAlphabetically) {
+    const auto rows = csvRows(profileCsv("profile9", kTwoFunctionScript, {"--profile-sort", "name"}));
+    ASSERT_GE(rows.size(), 3u);
+    std::vector<std::string> names;
+    for (const auto& r : rows) names.push_back(r[1]);
+    EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
+    EXPECT_NE(std::find(names.begin(), names.end(), "alpha"), names.end());
+    EXPECT_NE(std::find(names.begin(), names.end(), "zeta"), names.end());
+    // fib's two recursive call sites share a name and a line, so the
+    // column breaks the tie: fib(n-1) before fib(n-2).
+    std::vector<int> fibLine3Columns;
+    for (const auto& r : rows)
+        if (r[1] == "fib" && r[4] == "3") fibLine3Columns.push_back(std::stoi(r[5]));
+    ASSERT_EQ(fibLine3Columns.size(), 2u);
+    EXPECT_LT(fibLine3Columns[0], fibLine3Columns[1]);
+}
+
+TEST(CliProfile, MinSelfFiltersByThreshold) {
+    // Zero keeps everything; a threshold no call reaches keeps nothing but
+    // the summary and the header.
+    EXPECT_GE(csvRows(profileCsv("profile10", kTwoFunctionScript, {"--profile-min-self", "0"})).size(), 3u);
+    const std::string none = profileCsv("profile11", kTwoFunctionScript, {"--profile-min-self", "1e9"});
+    EXPECT_NE(none.find("kind,name,caller"), std::string::npos);
+    EXPECT_TRUE(csvRows(none).empty()) << none;
+}
+
+TEST(CliProfile, NonNumericThresholdsReturn1) {
+    auto src = writeScript("profile12.scad", kCubeScript);
+    auto out = src.parent_path() / "profile12_out.stl";
+    auto report = src.parent_path() / "profile12_out.txt";
+    const std::vector<std::pair<std::string, std::string>> bad = {
+        {"--profile-min-self", "abc"}, {"--profile-min-self", "1.5x"}, {"--profile-min-calls", "ten"},
+        {"--profile-min-calls", "3.5"}};
+    for (const auto& [opt, value] : bad) {
+        std::ostringstream stdout_, stderr_;
+        EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--profile", report.string(), opt, value}, std::cin, stdout_,
+                         stderr_),
+                  1)
+            << opt << " " << value;
+        const std::string kind = opt == "--profile-min-self" ? "a number" : "an integer";
+        EXPECT_EQ(stderr_.str(), "error: " + opt + " must be " + kind + " (got '" + value + "')\n");
+        EXPECT_FALSE(std::filesystem::exists(report));
+        EXPECT_FALSE(std::filesystem::exists(out));
+    }
+    std::filesystem::remove(src);
+}
+
+TEST(CliProfile, CsvQuotesAFieldHoldingACommaOrQuote) {
+    // The source path is the call_origin column; a comma (and, where the
+    // file system allows one, a double quote) in it must be RFC 4180 quoted.
+#ifdef _WIN32
+    const std::string name = "prof,ile";
+#else
+    const std::string name = "prof,i\"le";
+#endif
+    auto src = writeScript(name + ".scad", "function f(x) = x;\ncube([f(1), 1, 1]);\n");
+    auto out = src.parent_path() / "profile13_out.stl";
+    auto report = src.parent_path() / "profile13_out.csv";
+    std::ostringstream stdout_, stderr_;
+    ASSERT_EQ(runCli({src.string(), "-o", out.string(), "--profile", report.string(), "--profile-format", "csv"},
+                     std::cin, stdout_, stderr_),
+              0)
+        << stderr_.str();
+    const std::string text = readFile(report);
+    std::string quoted = "\"";
+    for (char c : src.string()) quoted += c == '"' ? std::string("\"\"") : std::string(1, c);
+    quoted += "\"";
+    EXPECT_NE(text.find("function,f,<toplevel>," + quoted + ",2,"), std::string::npos) << text;
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+    std::filesystem::remove(report);
+}
+
+// -- arguments ----------------------------------------------------------
+
+TEST(CliArguments, MissingInputOrOutputPrintsUsage) {
+    for (const std::vector<std::string>& args : {std::vector<std::string>{}, std::vector<std::string>{"in.scad"},
+                                                 std::vector<std::string>{"-o", "out.stl"}}) {
+        std::ostringstream stdout_, stderr_;
+        EXPECT_EQ(runCli(args, std::cin, stdout_, stderr_), 1);
+        const std::string err = stderr_.str();
+        EXPECT_EQ(err.rfind("usage: openscad-cpp-evaluator <input.scad> -o <output> [--format ", 0), 0u) << err;
+        // Every library format, '|'-separated, in the library's own order.
+        std::string formats;
+        for (const std::string& ext : exportExtensions()) formats += (formats.empty() ? "" : "|") + ext.substr(1);
+        EXPECT_NE(err.find("[--format " + formats + "]"), std::string::npos) << err;
+        EXPECT_NE(err.find("[--strict-commas]"), std::string::npos);
+        EXPECT_TRUE(stdout_.str().empty());
+    }
+}
+
+TEST(CliArguments, StrictCommasRejectsATrailingComma) {
+    auto src = writeScript("trailing_comma.scad", "cube([1, 1, 1],);\n");
+    auto out = src.parent_path() / "trailing_comma_out.stl";
+    std::filesystem::remove(out);
+    {
+        std::ostringstream stdout_, stderr_;
+        EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--strict-commas"}, std::cin, stdout_, stderr_), 1);
+        EXPECT_FALSE(std::filesystem::exists(out));
+        EXPECT_FALSE(stderr_.str().empty());
+    }
+    {
+        std::ostringstream stdout_, stderr_;
+        EXPECT_EQ(runCli({src.string(), "-o", out.string()}, std::cin, stdout_, stderr_), 0) << stderr_.str();
+        EXPECT_TRUE(std::filesystem::exists(out));
+    }
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}
+
 // -- use <file> ---------------------------------------------------------
 
 TEST(CliUseStatement, InjectsModuleAndExports) {
@@ -424,6 +592,34 @@ TEST(CliErrorHandling, EvalErrorReturns1AndPrintsToStderr) {
     EXPECT_EQ(runCli({src.string(), "-o", out.string()}, std::cin, stdout_, stderr_), 1);
     EXPECT_NE(stderr_.str().find("boom"), std::string::npos);
     std::filesystem::remove(src);
+}
+
+TEST(CliErrorHandling, TwoDimensionalModelToStlReturns1) {
+    // exportModel refuses a 2D model for a mesh format by throwing a plain
+    // std::exception, which the CLI prints with an "ERROR: " prefix.
+    auto src = writeScript("flat.scad", "square(5);\n");
+    auto out = src.parent_path() / "flat_out.stl";
+    std::filesystem::remove(out);
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string()}, std::cin, stdout_, stderr_), 1);
+    EXPECT_EQ(stderr_.str(), "ERROR: Current top level object is not a 3D object.\n");
+    EXPECT_EQ(stdout_.str().find("Exported to"), std::string::npos);
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}
+
+TEST(CliErrorHandling, ExportWarningsGoToStderrAndStillExport) {
+    // An open surface is written as-is, with a warning, not refused.
+    auto src = writeScript("open_surface.scad", "polyhedron([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]]);\n");
+    auto out = src.parent_path() / "open_surface_out.stl";
+    std::filesystem::remove(out);
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string()}, std::cin, stdout_, stderr_), 0);
+    EXPECT_NE(stderr_.str().find("WARNING: export: part 1 is not a closed solid"), std::string::npos) << stderr_.str();
+    EXPECT_NE(stdout_.str().find("Exported to " + out.string()), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(out));
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
 }
 
 TEST(CliErrorHandling, EchoGoesToStdout) {
@@ -1048,4 +1244,50 @@ TEST(CliDebugRepl, ListByNameWorksFromPausedPromptToo) {
     EXPECT_NE(stdout_.str().find("module thing(x) {"), std::string::npos);
     std::filesystem::remove(src);
     std::filesystem::remove(out);
+}
+
+TEST(CliDebugRepl, UpDownAndFrameMoveTheInspectedFrame) {
+    // Paused inside f(): frame #0 is f's (x visible), #1 the toplevel call
+    // site (x not). up/down stop at either end; frame N selects, and says
+    // why it will not.
+    auto src = writeScript("frames.scad", "function f(x) = x + 1;\ny = f(2);\necho(y);\ncube(1);\n");
+    auto out = src.parent_path() / "frames_out.stl";
+    std::filesystem::remove(out);
+    std::istringstream stdin_ = feedInput({"break 1", "run", "continue", "up", "up", "print x", "down", "down", "print x",
+                                           "frame", "frame 1", "frame 7", "frame x", "info breakpoints", "break 3",
+                                           "continue", "continue"});
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_), 0);
+    const std::string expected = "(scad-dbg) #1  <toplevel> at frames.scad:2\n"
+                                 "(scad-dbg) Already at the outermost frame.\n"
+                                 "(scad-dbg) No symbol \"x\" in current context.\n"
+                                 "(scad-dbg) #0  f() at frames.scad:1\n"
+                                 "(scad-dbg) Already at the innermost frame.\n"
+                                 "(scad-dbg) $1 = 2\n"
+                                 "(scad-dbg) #0  f() at frames.scad:1\n"
+                                 "(scad-dbg) #1  <toplevel> at frames.scad:2\n"
+                                 "(scad-dbg) No frame #7 (have 0..1).\n"
+                                 "(scad-dbg) Usage: frame <n>\n"
+                                 "(scad-dbg) breakpoint at frames.scad:1\n"
+                                 "(scad-dbg) Breakpoint set at frames.scad:3\n"
+                                 "(scad-dbg) \nBreakpoint hit at frames.scad:3\n";
+    EXPECT_NE(stdout_.str().find(expected), std::string::npos) << stdout_.str();
+    EXPECT_NE(stdout_.str().find("ECHO: 3"), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(out));
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}
+
+TEST(CliDebugRepl, BlankLineAtThePreRunPromptRepeatsList) {
+    auto src = writeScript("prerun_repeat.scad", "a = 1;\ncube(a);\n");
+    auto out = src.parent_path() / "prerun_repeat_out.stl";
+    std::filesystem::remove(out);
+    std::istringstream stdin_ = feedInput({"list", "", "quit"});
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_), 0);
+    const std::string listing = "     1\ta = 1;\n     2\tcube(a);\n";
+    EXPECT_NE(stdout_.str().find("(scad-dbg) " + listing + "(scad-dbg) " + listing + "(scad-dbg) "), std::string::npos)
+        << stdout_.str();
+    EXPECT_FALSE(std::filesystem::exists(out));
+    std::filesystem::remove(src);
 }

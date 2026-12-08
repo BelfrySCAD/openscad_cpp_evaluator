@@ -7,6 +7,7 @@
 
 #include "openscad_cpp_evaluator/export.hpp"
 #include "openscad_cpp_evaluator/eval_use.hpp"
+#include "openscad_cpp_evaluator/utf8.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include <gtest/gtest.h>
@@ -57,4 +58,24 @@ TEST(Utf8Paths, AScriptInANonAsciiFolderUsesImportsAndExports) {
     EXPECT_GT(fs::file_size(out, ec), 0u) << ec.message();
 
     fs::remove_all(dir, ec);
+}
+
+// The string helpers count and index CHARACTERS, not bytes, for every
+// encoded length, and step over a malformed sequence instead of stalling.
+TEST(Utf8, EncodesEachLengthAndIndexesByCharacter) {
+    EXPECT_EQ(utf8Encode(0x41), "A");
+    EXPECT_EQ(utf8Encode(0xE9), "\xC3\xA9");             // é
+    EXPECT_EQ(utf8Encode(0x20AC), "\xE2\x82\xAC");       // €
+    EXPECT_EQ(utf8Encode(0x1F600), "\xF0\x9F\x98\x80");  // 😀
+    const std::string s = "A" + utf8Encode(0xE9) + utf8Encode(0x20AC) + utf8Encode(0x1F600);
+    EXPECT_FALSE(utf8IsAscii(s));
+    EXPECT_EQ(utf8Length(s), 4u);
+    EXPECT_EQ(utf8CharAt(s, 2), "\xE2\x82\xAC");
+    EXPECT_EQ(utf8CharAt(s, 4), "") << "past the end";
+    EXPECT_EQ(utf8Chars(s), (std::vector<std::string>{"A", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"}));
+    EXPECT_EQ(utf8CharAt("abc", 1), "b");
+    EXPECT_EQ(utf8CharAt("abc", 3), "");
+    EXPECT_EQ(utf8Chars("ab"), (std::vector<std::string>{"a", "b"}));
+    const std::string stray = "\x80\x80" "a"; // continuation bytes with no lead
+    EXPECT_EQ(utf8Length(stray), 2u) << "the first stray byte swallows the next, then 'a'";
 }

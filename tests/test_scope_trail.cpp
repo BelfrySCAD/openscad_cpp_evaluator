@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 namespace oscadeval {
 namespace {
 
@@ -262,6 +264,109 @@ TEST(IndexedScopeTrailStorage, PoppingInCallOrderShrinksTheLevelTable) {
         storage.popLevel(a);
         ASSERT_EQ(storage.debugLevelSlotsForTesting(), base);
     }
+}
+// The map-like surface every view exposes: a name is visible from the level
+// that bound it and every non-isolated descendant, never from an isolated
+// one, and leaves with the level that bound it.
+TEST(TrailView, MapSurfaceFollowsAncestry) {
+    auto root = TrailView<int>::makeRoot();
+    EXPECT_TRUE(root->empty());
+    EXPECT_THROW(root->at("x"), std::out_of_range);
+    root->set("x", 1);
+    {
+        auto child = root->openChild(/*isolate=*/false);
+        child->set("y", 2);
+        EXPECT_TRUE(child->count("x"));
+        EXPECT_EQ(child->at("y"), 2);
+        auto items = child->items();
+        std::sort(items.begin(), items.end());
+        EXPECT_EQ(items, (std::vector<std::pair<std::string, int>>{{"x", 1}, {"y", 2}}));
+        auto isolated = root->openChild(/*isolate=*/true);
+        EXPECT_FALSE(isolated->count("x"));
+        EXPECT_TRUE(isolated->empty());
+    }
+    EXPECT_FALSE(root->count("y")) << "the child's binding left with it";
+    EXPECT_EQ(root->items(), (std::vector<std::pair<std::string, int>>{{"x", 1}}));
+}
+
+TEST(IndexedTrailView, MapSurfaceFollowsAncestry) {
+    auto root = IndexedTrailView<int>::makeRoot(std::make_shared<DynNameIntern>());
+    EXPECT_TRUE(root->empty());
+    EXPECT_THROW(root->at("$a"), std::out_of_range);
+    EXPECT_EQ(root->find("$never_interned"), nullptr);
+    root->set("$a", 1);
+    {
+        auto child = root->openChild(/*isolate=*/false);
+        child->set("$b", 2);
+        EXPECT_TRUE(child->count("$a"));
+        EXPECT_EQ(child->at("$b"), 2);
+        auto items = child->items();
+        std::sort(items.begin(), items.end());
+        EXPECT_EQ(items, (std::vector<std::pair<std::string, int>>{{"$a", 1}, {"$b", 2}}));
+        auto isolated = root->openChild(/*isolate=*/true);
+        EXPECT_FALSE(isolated->count("$a"));
+        EXPECT_TRUE(isolated->empty());
+    }
+    EXPECT_FALSE(root->count("$b"));
+    EXPECT_FALSE(root->empty());
+}
+
+// dyn and dynExplicit share one trail; a write through either keeps the
+// other's visible field for that name.
+TEST(DynViews, ValueAndExplicitFlagShareOneTrail) {
+    auto trail = IndexedTrailView<DynEntry>::makeRoot(std::make_shared<DynNameIntern>());
+    DynValueView dyn(trail);
+    DynExplicitView expl(trail);
+    EXPECT_TRUE(dyn->empty());
+    EXPECT_TRUE(expl->empty());
+    EXPECT_THROW(dyn->at("$fn"), std::out_of_range);
+    dyn->set("$fn", Value(8.0));
+    EXPECT_TRUE(dyn->count("$fn"));
+    EXPECT_FALSE(expl->count("$fn")) << "a value alone is not an explicit assignment";
+    EXPECT_TRUE(expl->empty()) << "value-only entries do not make dynExplicit non-empty";
+    expl->set("$fn", true);
+    EXPECT_EQ(std::get<double>(dyn->at("$fn")), 8.0) << "marking explicit keeps the value";
+    dyn->set("$fn", Value(16.0));
+    EXPECT_TRUE(expl->find("$fn")) << "rewriting the value keeps the flag";
+    expl->set("$fs", true);
+    EXPECT_FALSE(dyn->empty());
+    EXPECT_FALSE(expl->empty());
+    auto values = dyn->items();
+    std::sort(values.begin(), values.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    ASSERT_EQ(values.size(), 2u);
+    EXPECT_EQ(values[0].first, "$fn");
+    EXPECT_EQ(std::get<double>(values[0].second), 16.0);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(values[1].second)) << "$fs was only flagged, never given a value";
+    EXPECT_EQ(explicitSnapshot(expl), (NameSet{"$fn", "$fs"}));
+    expl->set("$fs", false);
+    EXPECT_EQ(explicitSnapshot(expl), (NameSet{"$fn"}));
+    EXPECT_EQ(dyn.trail(), trail);
+}
+
+// One size class: a block of the pool's size is recycled, anything else
+// goes straight back to the global allocator, as does any block past the cap.
+TEST(ViewBlockPool, RecyclesOnlyItsOwnSizeUpToTheCap) {
+    ViewBlockPool pool;
+    void* a = pool.take(64);
+    pool.give(a, 64);
+    EXPECT_EQ(pool.take(64), a) << "the freed block comes straight back";
+    void* other = pool.take(32);
+    EXPECT_NE(other, a);
+    pool.give(other, 32); // wrong size: deleted, not kept
+    void* b = pool.take(64);
+    EXPECT_NE(b, a) << "the free list was empty, so this is a fresh block";
+    pool.give(b, 64);
+    pool.give(a, 64);
+    std::vector<void*> blocks;
+    for (int i = 0; i < 600; ++i) blocks.push_back(pool.take(64));
+    for (void* p : blocks) pool.give(p, 64); // the 88 past the cap of 512 are deleted
+    EXPECT_TRUE((ViewBlockAllocator<int>() == ViewBlockAllocator<double>()));
+    EXPECT_FALSE((ViewBlockAllocator<int>() != ViewBlockAllocator<double>()));
+    ViewBlockAllocator<double> rebound{ViewBlockAllocator<int>()};
+    double* d = rebound.allocate(1);
+    *d = 1.5;
+    EXPECT_EQ(*d, 1.5);
+    rebound.deallocate(d, 1);
 }
 } // namespace
 } // namespace oscadeval

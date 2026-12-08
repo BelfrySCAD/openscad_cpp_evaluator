@@ -920,6 +920,18 @@ TEST(SvgPlacement, MatchesTheReference) {
          {0.0, 0.0, 70.556, 35.278}},
         {R"(viewBox="0 0 200 100")", R"(<rect x="0" y="0" width="200" height="100"/>)", true,
          {-35.278, -17.639, 35.278, 17.639}},
+        // A percentage is of the viewBox at the import dpi; em and ex are
+        // the viewBox size whatever the number; an unknown unit is no
+        // length at all, so the viewBox size (at 72 dpi) stands in.
+        {R"(width="50%" height="50%" viewBox="0 0 100 100")", R"(<rect x="0" y="0" width="100" height="100"/>)", false,
+         {0.0, 0.0, 17.639, 17.639}},
+        {R"(width="3em" height="3ex" viewBox="0 0 100 100")", R"(<rect x="0" y="0" width="100" height="100"/>)", false,
+         {0.0, 0.0, 100.0, 100.0}},
+        {R"(width="10furlongs" height="100mm" viewBox="0 0 100 100")", R"(<rect x="0" y="0" width="100" height="100"/>)",
+         false, {0.0, 32.361, 35.278, 67.639}},
+        // A malformed preserveAspectRatio is the default, xMidYMid meet.
+        {R"(width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMinYMin bogus")",
+         R"(<rect x="0" y="0" width="100" height="100"/>)", false, {50.0, 0.0, 150.0, 100.0}},
     };
     int n = 0;
     for (const SvgPlacementCase& c : cases) {
@@ -1034,6 +1046,31 @@ TEST(SvgParity, MatchesTheReference) {
          R"svg(<rect x="0" y="0" width="10" height="10"/><svg:rect x="20" y="0" width="10" height="10"/>)svg"
          R"svg(<symbol><rect x="40" y="0" width="10" height="10"/></symbol><a transform="translate(50,50)"><rect x="60" y="0" width="10" height="10"/></a>)svg",
          "", 300, 12, {0, 90, 70, 100}},
+        // Character references, decimal and hex, decode before the path
+        // data is read: both of these are spaces.
+        {"charref", R"svg(<path d="M10&#32;10 h20&#x20;v20 h-20 z"/>)svg", "", 400, 4, {10, 70, 30, 90}},
+        // ... and to UTF-8 of every length, which an id= filter then matches.
+        {"charref_utf8",
+         R"svg(<rect id="caf&#233;&#x4E2D;&#x1F600;" x="0" y="0" width="10" height="10"/><rect x="50" y="50" width="5" height="5"/>)svg",
+         ", id=\"caf\xC3\xA9" "\xE4\xB8\xAD" "\xF0\x9F\x98\x80\"", 100, 4, {0, 90, 10, 100}},
+        {"skew",
+         R"svg(<rect transform="skewX(45)" x="0" y="0" width="10" height="10"/><rect transform="skewY(45)" x="50" y="0" width="10" height="10"/>)svg",
+         "", 200, 8, {0, 30, 60, 100}},
+        // "0.5.5" is two numbers; "200e" waits for its exponent, a '-' and all.
+        {"dots", R"svg(<path d="M0.5.5 h10 v10 h-10 z"/>)svg", "", 100, 4, {0.5, 89.5, 10.5, 99.5}},
+        {"exponent", R"svg(<path d="M10 10 h200e-1 v20 h-200e-1 z"/>)svg", "", 400, 4, {10, 70, 30, 90}},
+        // Relative curves: c is the absolute "cubic" case above.
+        {"rel_c", R"svg(<path d="M10 10 c 10 -10 30 -10 40 0 z"/>)svg", "", 209.375, 21, {10, 90, 50, 97.5}},
+        {"rel_s", R"svg(<path d="M10 10 s 30 -10 40 0 z"/>)svg", "", 119.501, 21, {10, 90, 50, 94.4363}},
+        {"rel_q", R"svg(<path d="M10 10 q 20 -10 40 0 z"/>)svg", "", 133, 21, {10, 90, 50, 95}},
+        // An open subpath ended by a moveto is stroked there.
+        {"open_then_move", R"svg(<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60 Z"/>)svg", "", 70, 7, {10, 40, 60, 90.5}},
+        {"open_then_move_last", R"svg(<path d="M10 10 L 30 10 M 50 50 L 60 50 L 60 60"/>)svg", "", 40, 10,
+         {10, 40, 60.5, 90.5}},
+        // A shape inside a shape is drawn, without the outer one's transform.
+        {"shape_in_shape",
+         R"svg(<g transform="translate(20,0)"><rect transform="translate(5,0)" x="0" y="0" width="10" height="10"><rect x="50" y="50" width="5" height="5"/></rect></g>)svg",
+         "", 125, 8, {25, 45, 75, 100}},
     };
     for (const SvgParityCase& c : cases) {
         Evaluated e = evalSrc(parityImport(c));
@@ -1075,4 +1112,164 @@ TEST(SvgParity, TinyDpiWarnsAndUsesTheDefault) {
     EXPECT_NE(log[0].find("Invalid dpi value given, using default of 72 dpi"), std::string::npos) << log[0];
     ASSERT_EQ(e.bodies.size(), 1u);
     EXPECT_NEAR(e.bodies[0].section->Area(), 100, 1e-6);
+}
+
+// An arc with a zero radius is a straight line, as the SVG spec has it.
+// A deliberate departure: libsvg divides by zero there, and OpenSCAD draws
+// the arc's end at the origin instead.
+TEST(SvgImport, ArcWithAZeroRadiusIsAStraightLine) {
+    const SvgParityCase c{"arc_r0", R"svg(<path d="M 10 50 A 0 20 0 0 1 50 50 L 30 80 Z"/>)svg", "", 0, 0, {}};
+    Evaluated e = evalSrc(parityImport(c));
+    std::filesystem::remove(tempPath("parity_arc_r0.svg"));
+    ASSERT_EQ(e.bodies.size(), 1u);
+    const manifold::CrossSection& s = *e.bodies[0].section;
+    EXPECT_NEAR(s.Area(), 600, 1e-9);  // the triangle (10,50) (50,50) (30,80)
+    EXPECT_EQ(s.NumVert(), 3u);
+    const manifold::Rect b = s.Bounds();
+    EXPECT_NEAR(b.min.x, 10, 1e-9);
+    EXPECT_NEAR(b.min.y, 20, 1e-9);
+    EXPECT_NEAR(b.max.x, 50, 1e-9);
+    EXPECT_NEAR(b.max.y, 50, 1e-9);
+}
+
+// -- import() arguments, checked against OpenSCAD 2026.11-RC1 -----------------
+
+namespace {
+
+// Two unit-ish squares: 4x3 at the origin on layer "5", 1x1 at (10,10) on
+// layer "other".
+const char* kTwoLayerDxf =
+    "0\nSECTION\n2\nENTITIES\n"
+    "0\nLWPOLYLINE\n8\n5\n90\n4\n70\n1\n10\n0.0\n20\n0.0\n10\n4.0\n20\n0.0\n10\n4.0\n20\n3.0\n10\n0.0\n20\n3.0\n"
+    "0\nLWPOLYLINE\n8\nother\n90\n4\n70\n1\n10\n10.0\n20\n10.0\n10\n11.0\n20\n10.0\n10\n11.0\n20\n11.0\n10\n10.0\n20\n11.0\n"
+    "0\nENDSEC\n0\nEOF\n";
+
+struct Imported2d {
+    double area = 0;
+    manifold::Rect bounds;
+    std::vector<std::string> log;
+};
+
+Imported2d import2d(const std::string& name, const std::string& content, const std::string& args) {
+    const auto path = tempPath(name);
+    writeFile(path, content);
+    Imported2d out;
+    Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"" + args + ");",
+                          [&](const std::string& m) { out.log.push_back(m); });
+    std::filesystem::remove(path);
+    if (!e.bodies.empty() && e.bodies[0].section) {
+        out.area = e.bodies[0].section->Area();
+        out.bounds = e.bodies[0].section->Bounds();
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(DxfImport, ANumericLayerMatchesItsText) {
+    const Imported2d r = import2d("numeric_layer.dxf", kTwoLayerDxf, ", layer=5");
+    EXPECT_TRUE(r.log.empty());
+    EXPECT_NEAR(r.area, 12.0, 1e-9);
+}
+
+TEST(DxfImport, LayernameIsDeprecatedButStillFilters) {
+    const Imported2d r = import2d("layername.dxf", kTwoLayerDxf, ", layername=\"other\"");
+    ASSERT_EQ(r.log.size(), 1u);
+    EXPECT_EQ(r.log[0], "DEPRECATED: layername= is deprecated. Please use layer=");
+    EXPECT_NEAR(r.area, 1.0, 1e-9);
+    EXPECT_NEAR(r.bounds.min.x, 10.0, 1e-9);
+}
+
+TEST(DxfImport, CenterCentresTheWholeDrawingOnItsBoundingBox) {
+    const Imported2d r = import2d("center.dxf", kTwoLayerDxf, ", center=true");
+    EXPECT_NEAR(r.area, 13.0, 1e-9);
+    EXPECT_NEAR(r.bounds.min.x, -5.5, 1e-9);
+    EXPECT_NEAR(r.bounds.min.y, -5.5, 1e-9);
+    EXPECT_NEAR(r.bounds.max.x, 5.5, 1e-9);
+    EXPECT_NEAR(r.bounds.max.y, 5.5, 1e-9);
+}
+
+// A unitless page is in pixels at the import's dpi: 100 px at 144 dpi is
+// 17.639 mm, so the 10 px square is 1.764 mm a side.
+TEST(SvgImport, DpiScalesAUnitlessPage) {
+    const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">)"
+                            R"(<rect x="0" y="0" width="10" height="10"/></svg>)";
+    const Imported2d r = import2d("dpi.svg", svg, ", dpi=144");
+    EXPECT_TRUE(r.log.empty());
+    const double side = 10 * 25.4 / 144;
+    EXPECT_NEAR(r.area, side * side, 1e-6);
+    EXPECT_NEAR(r.bounds.min.y, 9 * side, 1e-6);
+    EXPECT_NEAR(r.bounds.max.y, 10 * side, 1e-6);
+}
+
+// A file that cannot be read fails that import alone, as OpenSCAD's does.
+// (OpenSCAD words it "Error parsing file"; we say why.)
+TEST(SvgImport, AnUnreadableFileFailsWithoutStoppingTheScript) {
+    const auto dir = tempPath("a_directory.svg");
+    std::filesystem::create_directories(dir);
+    const std::string err = importFailure("import(\"" + dir.generic_string() + "\");");
+    std::filesystem::remove(dir);
+    EXPECT_EQ(err.rfind("ERROR: ", 0), 0u) << err;
+    EXPECT_NE(err.find(dir.generic_string()), std::string::npos) << err;
+}
+
+// The expression form takes $fn from its own arguments.
+TEST(SvgImport, ExpressionFormTakesFnFromItsArguments) {
+    const auto path = tempPath("circle_expr.svg");
+    writeFile(path, R"(<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">)"
+                    R"(<circle cx="50" cy="50" r="10"/></svg>)");
+    Evaluator ev;
+    for (const int fn : {50, 60}) {
+        const Value v = asExpr("import(\"" + path.generic_string() + "\", $fn=" + std::to_string(fn) + ")", ev);
+        const auto& contours = std::get<ListPtr>(v)->items;
+        ASSERT_EQ(contours.size(), 1u);
+        EXPECT_EQ(std::get<ListPtr>(contours[0])->items.size(), static_cast<size_t>(fn));
+    }
+    std::filesystem::remove(path);
+}
+
+// Checked line for line against OpenSCAD 2026.11-RC1, warnings included.
+TEST(DxfDim, DiameterUnsupportedTypeBadOriginAndUnopenableFiles) {
+    const auto path = tempPath("dims_more.dxf");
+    writeFile(path,
+              "0\nSECTION\n2\nENTITIES\n"
+              // type 3 (diameter): the distance from point 0 to point 5
+              "0\nDIMENSION\n8\nd\n1\ndia\n70\n3\n10\n1\n20\n2\n15\n4\n25\n6\n"
+              // type 5 (angular 3-point) is not read
+              "0\nDIMENSION\n8\nd\n1\nweird\n70\n5\n10\n0\n20\n0\n"
+              "0\nLINE\n8\nc\n10\n0\n20\n0\n11\n10\n21\n10\n"
+              "0\nLINE\n8\nc\n10\n0\n20\n10\n11\n10\n21\n0\n"
+              "0\nENDSEC\n0\nEOF\n");
+    std::vector<std::string> log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    const std::string f = "\"" + path.generic_string() + "\"";
+    EXPECT_NEAR(dimOf("dxf_dim(" + f + ", name=\"dia\")", ev), 5.0, 1e-9);
+    EXPECT_TRUE(log.empty());
+
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(asExpr("dxf_dim(" + f + ", name=\"weird\")", ev)));
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_EQ(log[0].rfind("WARNING: Dimension 'weird' in '" + path.generic_string() + "', layer '' has unsupported type!", 0),
+              0u)
+        << log[0];
+
+    // An origin that is not two numbers warns and is ignored.
+    EXPECT_NEAR(dimOf("dxf_dim(" + f + ", name=\"dia\", origin=[1,2,3])", ev), 5.0, 1e-9);
+    ASSERT_EQ(log.size(), 2u);
+    EXPECT_EQ(log[1].rfind("WARNING: dxf_dim(..., origin=[1, 2, 3]) could not be converted", 0), 0u) << log[1];
+
+    // A file that is not a string is named as its value.
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(asExpr("dxf_dim(5, name=\"dia\")", ev)));
+    ASSERT_EQ(log.size(), 3u);
+    EXPECT_EQ(log[2].rfind("WARNING: Can't open DXF file '5'!", 0), 0u) << log[2];
+
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(asExpr("dxf_cross(\"definitely_not_here.dxf\")", ev)));
+    ASSERT_EQ(log.size(), 4u);
+    EXPECT_EQ(log[3].rfind("WARNING: Can't open DXF file 'definitely_not_here.dxf'!", 0), 0u) << log[3];
+
+    const Value cross = asExpr("dxf_cross(" + f + ", layer=\"c\")", ev);
+    const auto& xy = std::get<ListPtr>(cross)->items;
+    ASSERT_EQ(xy.size(), 2u);
+    EXPECT_NEAR(std::get<double>(xy[0]), 5.0, 1e-9);
+    EXPECT_NEAR(std::get<double>(xy[1]), 5.0, 1e-9);
+    std::filesystem::remove(path);
 }

@@ -2,6 +2,8 @@
 #include "openscad_cpp_evaluator/export.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
+#include "../src/builtins/builtins.hpp"
+
 #include "test_helpers.hpp"
 
 #include <algorithm>
@@ -932,4 +934,117 @@ TEST(MeshPrecision, PolyhedronKeepsCoordinatesFloatWouldRound) {
     // float32 would round this to 10.0 exactly; double keeps the tail.
     EXPECT_GT(maxX, 10.0);
     EXPECT_NEAR(maxX, 10.000000123, 1e-9);
+}
+
+// -- import(repair=true, tolerance=) -----------------------------------------
+
+namespace {
+
+// A unit cube with its top face (two triangles) missing.
+const char* kOpenCubeOff = "OFF\n8 10 0\n"
+                           "0 0 0\n1 0 0\n1 1 0\n0 1 0\n0 0 1\n1 0 1\n1 1 1\n0 1 1\n"
+                           "3 0 2 1\n3 0 3 2\n3 0 1 5\n3 0 5 4\n3 1 2 6\n"
+                           "3 1 6 5\n3 2 3 7\n3 2 7 6\n3 3 0 4\n3 3 4 7\n";
+
+Imported importWith(const std::string& name, const std::string& text, const std::string& args) {
+    const auto path = tempPath(name);
+    std::ofstream(path, std::ios::binary) << text;
+    Imported out;
+    Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"" + args + ");",
+                          [&](const std::string& m) { out.messages.push_back(m); });
+    std::filesystem::remove(path);
+    if (!e.bodies.empty() && e.bodies[0].body) {
+        out.volume = e.bodies[0].body->Volume();
+        out.box = e.bodies[0].body->BoundingBox();
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(ImportRepair, FillsAHoleAndSaysSo) {
+    const Imported r = importWith("open.off", kOpenCubeOff, ", repair=true");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].rfind("WARNING: import: repaired the mesh -- 1 hole filled (2 triangles)", 0), 0u)
+        << r.messages[0];
+    EXPECT_NEAR(r.volume, 1.0, 1e-9);
+}
+
+TEST(ImportRepair, WithoutRepairTheOpenMeshIsDrawnAsASurfaceAndRepairIsSuggested) {
+    const Imported r = importWith("open_norepair.off", kOpenCubeOff, "");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_NE(r.messages[0].find("WARNING: import: mesh is not a closed solid ("), std::string::npos) << r.messages[0];
+    EXPECT_NE(r.messages[0].find(". Try import(..., repair=true)"), std::string::npos) << r.messages[0];
+    EXPECT_EQ(r.volume, 0.0);
+}
+
+TEST(ImportRepair, BadToleranceWarnsAndUsesTheDefault) {
+    for (const auto& [arg, warning] : std::vector<std::pair<std::string, std::string>>{
+             {", tolerance=-1", "WARNING: import: tolerance must not be negative; using the default"},
+             {", tolerance=\"x\"", "WARNING: import: tolerance must be a number"}}) {
+        const Imported r = importWith("open_tol.off", kOpenCubeOff, ", repair=true" + arg);
+        ASSERT_EQ(r.messages.size(), 2u) << arg;
+        EXPECT_EQ(r.messages[0].rfind(warning, 0), 0u) << r.messages[0];
+        EXPECT_NE(r.messages[1].find("repaired the mesh -- 1 hole filled"), std::string::npos) << r.messages[1];
+        EXPECT_NEAR(r.volume, 1.0, 1e-9) << arg;
+    }
+    // A valid tolerance is taken silently, undef is the default.
+    for (const std::string arg : {", tolerance=0.001", ", tolerance=undef"}) {
+        const Imported r = importWith("open_tol_ok.off", kOpenCubeOff, ", repair=true" + arg);
+        ASSERT_EQ(r.messages.size(), 1u) << arg;
+        EXPECT_NEAR(r.volume, 1.0, 1e-9) << arg;
+    }
+}
+
+// Two tetrahedra sharing one edge: a non-manifold edge no repair can undo.
+// What is left is said, and the not-closed warning no longer suggests the
+// repair that was just tried.
+TEST(ImportRepair, WhatRepairCannotFixIsReported) {
+    const std::string bowtie = "OFF\n6 8 0\n"
+                               "0 0 0\n1 0 0\n0.5 1 0\n0.5 0.5 1\n0.5 -1 0\n0.5 -0.5 -1\n"
+                               "3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n3 0 1 4\n3 0 5 1\n3 1 5 4\n3 0 4 5\n";
+    const Imported r = importWith("bowtie.off", bowtie, ", repair=true");
+    ASSERT_FALSE(r.messages.empty());
+    EXPECT_TRUE(anyContains(r.messages, "WARNING: import: still not manifold after repair -- 1 non-manifold edge"));
+    const std::string& last = r.messages.back();
+    EXPECT_NE(last.find("mesh is not a closed solid (1 non-manifold edge"), std::string::npos) << last;
+    EXPECT_EQ(last.find("Try import(..., repair=true)"), std::string::npos) << last;
+    EXPECT_EQ(r.volume, 0.0);
+}
+
+// A non-finite coordinate is no defect checkMesh counts, so the warning
+// names Manifold's own status instead.
+TEST(ImportModuleContext, NonFiniteVertexIsNamedByManifoldsStatus) {
+    const Imported r = importText("inf.off", "OFF\n4 4 0\n0 0 0\n1 0 0\n0 1 0\ninf 0 1\n"
+                                             "3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_NE(r.messages[0].find("WARNING: import: mesh is not a closed solid (NonFiniteVertex); drawing the object "
+                                 "as an open surface"),
+              std::string::npos)
+        << r.messages[0];
+}
+
+// The warnings name a Manifold status by its enumerator, since Manifold's
+// own ToString exists only in MANIFOLD_DEBUG builds.
+TEST(ImportModuleContext, ManifoldErrorNamesAreTheEnumeratorNames) {
+    using E = manifold::Manifold::Error;
+    const std::pair<E, const char*> names[] = {
+        {E::NoError, "NoError"},
+        {E::NonFiniteVertex, "NonFiniteVertex"},
+        {E::NotManifold, "NotManifold"},
+        {E::VertexOutOfBounds, "VertexOutOfBounds"},
+        {E::PropertiesWrongLength, "PropertiesWrongLength"},
+        {E::MissingPositionProperties, "MissingPositionProperties"},
+        {E::MergeVectorsDifferentLengths, "MergeVectorsDifferentLengths"},
+        {E::MergeIndexOutOfBounds, "MergeIndexOutOfBounds"},
+        {E::TransformWrongLength, "TransformWrongLength"},
+        {E::RunIndexWrongLength, "RunIndexWrongLength"},
+        {E::FaceIDWrongLength, "FaceIDWrongLength"},
+        {E::InvalidConstruction, "InvalidConstruction"},
+        {E::ResultTooLarge, "ResultTooLarge"},
+        {E::InvalidTangents, "InvalidTangents"},
+        {E::Cancelled, "Cancelled"},
+    };
+    for (const auto& [e, name] : names) EXPECT_EQ(manifoldErrorName(e), name);
+    EXPECT_EQ(manifoldErrorName(static_cast<E>(-1)), "Unknown");
 }

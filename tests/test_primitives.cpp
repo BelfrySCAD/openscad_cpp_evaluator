@@ -357,6 +357,57 @@ TEST(Polyhedron, OpenMeshIsExcludedFromCsgButSurvivesIt) {
     EXPECT_EQ(displayOnly, 1);
 }
 
+TEST(Polyhedron, PointsThatAreNotAListWarnAsOpenScadDoes) {
+    // OpenSCAD 2026.11-RC1: "WARNING: Unable to convert points = 5 to a
+    // vector of coordinates", and the top level is empty.
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("polyhedron(points=5, faces=[[0,1,2]]);", [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(anyContains(log, "Unable to convert points = 5 to a vector of coordinates"))
+        << ::testing::PrintToString(log);
+    for (const ColoredBody& b : e.bodies) EXPECT_TRUE(!b.body || b.body->IsEmpty());
+}
+
+TEST(Polyhedron, FaceWithARepeatedPointIsTheTriangleItReducesTo) {
+    // [0,1,2,2] repeats a point, and [0,2,4,3] has point 4 at point 3's
+    // position: each is a triangle once the repeat is dropped, as OpenSCAD's
+    // tessellate_faces drops it. The tetrahedron comes out whole.
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("polyhedron(points=[[0,0,0],[10,0,0],[0,10,0],[0,0,10],[0,0,10]],"
+                          " faces=[[0,1,2,2],[0,3,1],[0,2,4,3],[1,3,2]]);",
+                          [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(log.empty()) << ::testing::PrintToString(log);
+    ASSERT_EQ(e.bodies.size(), 1u);
+    ASSERT_TRUE(e.bodies[0].body.has_value());
+    EXPECT_EQ(e.bodies[0].body->Status(), manifold::Manifold::Error::NoError);
+    EXPECT_NEAR(e.bodies[0].body->Volume(), 1000.0 / 6.0, 1e-9);
+}
+
+TEST(Polyhedron, KeyholeFaceIsTriangulatedByTheEarClipper) {
+    // A square frame whose top and bottom are each ONE face: the outer
+    // square, a bridge in to the hole, the hole the other way round, and the
+    // bridge back out -- how some exporters write a face with a hole, with
+    // the bridge's two ends repeated as separate points at the same place.
+    // libtess2 merges those, so its triangles never name the copies and the
+    // face falls to the ear clipper, which handles the slit. Volume
+    // (10^2 - 4^2) * 2 = 168, which is also what OpenSCAD 2026.11-RC1 makes
+    // of this file.
+    std::vector<std::string> log;
+    Evaluated e = evalSrc(
+        "polyhedron(points=[[0,0,0],[10,0,0],[10,10,0],[0,10,0],[3,3,0],[7,3,0],[7,7,0],[3,7,0],"
+        " [0,0,2],[10,0,2],[10,10,2],[0,10,2],[3,3,2],[7,3,2],[7,7,2],[3,7,2],"
+        " [0,0,2],[3,3,2],[0,0,0],[3,3,0]],"
+        " faces=[[8,12,13,14,15,17,16,11,10,9],[0,4,7,6,5,19,18,1,2,3],"
+        "  [8,9,1,0],[9,10,2,1],[10,11,3,2],[11,8,0,3],"
+        "  [4,5,13,12],[5,6,14,13],[6,7,15,14],[7,4,12,15]]);",
+        [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(log.empty()) << ::testing::PrintToString(log);
+    ASSERT_EQ(e.bodies.size(), 1u);
+    ASSERT_TRUE(e.bodies[0].body.has_value());
+    EXPECT_EQ(e.bodies[0].body->Status(), manifold::Manifold::Error::NoError);
+    EXPECT_NEAR(e.bodies[0].body->Volume(), 168.0, 1e-9);
+    EXPECT_EQ(e.bodies[0].body->Genus(), 1);
+}
+
 // -- sphere(style=) -------------------------------------------------------
 //
 // A BelfrySCAD extension naming the tessellation, with BOSL2's five style
@@ -501,6 +552,14 @@ TEST(SphereStyle, UnknownStyleWarnsAndFallsBackToOrig) {
     Evaluated e = evalSrc("sphere(r=10, style=\"banana\", $fn=24);",
                            [&](const std::string& m) { last = m; });
     EXPECT_NE(last.find("unknown style"), std::string::npos) << last;
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_EQ(static_cast<size_t>(e.bodies[0].body->NumVert()), 288u);   // orig
+}
+
+TEST(SphereStyle, NonStringStyleWarnsAndFallsBackToOrig) {
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("sphere(r=10, style=3, $fn=24);", [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(anyContains(log, "sphere: style must be a string")) << ::testing::PrintToString(log);
     ASSERT_EQ(e.bodies.size(), 1u);
     EXPECT_EQ(static_cast<size_t>(e.bodies[0].body->NumVert()), 288u);   // orig
 }

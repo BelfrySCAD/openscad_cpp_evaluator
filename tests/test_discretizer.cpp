@@ -130,3 +130,31 @@ TEST(Discretizer, SegmentsZeroTurnsOutlineSplittingOff) {
     Evaluated plain = evalSrc("linear_extrude(height=10, twist=90, segments=0) square(5);");
     EXPECT_LT(solid(plain).NumTri(), solid(split).NumTri());
 }
+
+TEST(Discretizer, NegativeFnWarnsAndCountsAsZero) {
+    // OpenSCAD 2026.11-RC1: the warning, then the $fa/$fs default's 16.
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("circle(5, $fn=-3);", [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(anyContains(log, "$fn negative - setting to 0")) << ::testing::PrintToString(log);
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_EQ(e.bodies[0].section->NumVert(), 16u);
+}
+
+TEST(Discretizer, NonUniformScaleSlicesTheDiagonalIntoFsPieces) {
+    // ceil(sqrt(1 + 10^2) / $fs) = 6 slices, so 7 rings of 4: OpenSCAD
+    // 2026.11-RC1 exports 28 vertices and 52 triangles. The area grows
+    // linearly with height, so the volume is exactly 10 * (1 + 2) / 2.
+    Evaluated e = evalSrc("linear_extrude(height=10, scale=[2,1]) square(1);");
+    EXPECT_EQ(solid(e).NumVert(), 28u);
+    EXPECT_EQ(solid(e).NumTri(), 52u);
+    EXPECT_NEAR(solid(e).Volume(), 15.0, 1e-9);
+}
+
+TEST(Discretizer, SegmentsSplitsTheOutlineEvenlyUpToTheTarget) {
+    // segments=16 on a square: every edge ties for longest each round, so
+    // each gets four pieces. 5 rings of 16 -- OpenSCAD 2026.11-RC1 exports
+    // 80 vertices and 156 triangles.
+    Evaluated e = evalSrc("linear_extrude(height=10, twist=90, segments=16, slices=4) square(10, center=true);");
+    EXPECT_EQ(solid(e).NumVert(), 80u);
+    EXPECT_EQ(solid(e).NumTri(), 156u);
+}

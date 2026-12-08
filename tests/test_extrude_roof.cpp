@@ -152,6 +152,23 @@ TEST(LinearExtrude, BadArgumentsWarnAndFallBack) {
     EXPECT_EQ(s.msgs[0].rfind("WARNING: linear_extrude(..., scale=\"x\") could not be converted", 0), 0u) << s.msgs[0];
 }
 
+TEST(LinearExtrude, BadSlicesWarnAndLeaveTheCountToTheDiscretizer) {
+    // OpenSCAD 2026.11-RC1's own warnings; both still make the one-slice
+    // box (8 vertices, 12 triangles in its OFF export).
+    for (const auto& [arg, warning] : std::vector<std::pair<std::string, std::string>>{
+             {"slices=\"a\"", "WARNING: linear_extrude(..., slices=\"a\") Invalid type: expected number, found string"},
+             {"slices=1/0", "WARNING: linear_extrude(..., slices=inf) argument cannot be infinite or nan"}}) {
+        std::vector<std::string> log;
+        Evaluated e = evalSrc("linear_extrude(height=10, " + arg + ") square(1);",
+                              [&](const std::string& m) { log.push_back(m); });
+        ASSERT_EQ(log.size(), 1u) << arg;
+        EXPECT_EQ(log[0].rfind(warning, 0), 0u) << log[0];
+        ASSERT_EQ(e.bodies.size(), 1u);
+        EXPECT_EQ(e.bodies[0].body->NumVert(), 8u) << arg;
+        EXPECT_NEAR(e.bodies[0].body->Volume(), 10.0, 1e-9) << arg;
+    }
+}
+
 TEST(LinearExtrude, ArgumentsArePositionalInUpstreamsOrder) {
     // height, v, scale, center, twist, slices, segments
     EXPECT_NEAR(linearExtrude("10, [1,0,1]").box.max.x, 9.0 + 10.0 / std::sqrt(2.0), 1e-3);
@@ -647,4 +664,40 @@ TEST(Roof, SquareFrameWithAHoleIsWatertightAndShorterThanTheHolelessPyramid) {
     const double holelessPyramidVolume = 10.0 * 10.0 * 5.0 / 3.0;
     EXPECT_GT(e.bodies[0].body->Volume(), 0.0);
     EXPECT_LT(e.bodies[0].body->Volume(), holelessPyramidVolume);
+}
+
+// -- builtins reached through a module reference --------------------------
+//
+// `e = module linear_extrude; e(...) ...;` runs the builtin through its own
+// resolve function rather than the compiled wrap, and must build the same.
+
+TEST(ModuleRefBuiltins, WrappingBuiltinsBuildWhatADirectCallBuilds) {
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"linear_extrude", "(height=2, twist=30, $fn=8) square(3);"},
+        {"rotate_extrude", "($fn=16) translate([2, 0]) square(1);"},
+        {"projection", "() cube(2);"},
+        {"offset", "(r=1, $fn=12) square(2);"},
+    };
+    for (const auto& [name, call] : cases) {
+        Evaluated direct = evalSrc(name + call);
+        Evaluated viaRef = evalSrc("m = module " + name + ";\nm" + call);
+        ASSERT_EQ(direct.bodies.size(), 1u) << name;
+        ASSERT_EQ(viaRef.bodies.size(), 1u) << name;
+        const ColoredBody& a = direct.bodies[0];
+        const ColoredBody& b = viaRef.bodies[0];
+        if (a.section) {
+            ASSERT_TRUE(b.section.has_value()) << name;
+            EXPECT_GT(a.section->Area(), 0.0) << name;
+            EXPECT_NEAR(a.section->Area(), b.section->Area(), 1e-9) << name;
+            EXPECT_EQ(a.section->NumVert(), b.section->NumVert()) << name;
+        } else {
+            ASSERT_TRUE(a.body && b.body) << name;
+            EXPECT_GT(a.body->Volume(), 0.0) << name;
+            EXPECT_NEAR(a.body->Volume(), b.body->Volume(), 1e-9) << name;
+            EXPECT_EQ(a.body->NumTri(), b.body->NumTri()) << name;
+        }
+    }
+    // And the plain values, so a pair of equally wrong results cannot pass.
+    EXPECT_NEAR(evalSrc("m = module projection; m() cube(2);").bodies[0].section->Area(), 4.0, 1e-9);
+    EXPECT_NEAR(evalSrc("m = module linear_extrude; m(height=2) square(3);").bodies[0].body->Volume(), 18.0, 1e-9);
 }
