@@ -465,6 +465,62 @@ TEST(Echo, FormatsFunctionLiteralValue) {
     EXPECT_EQ(captured, "ECHO: function(x) x");
 }
 
+TEST(Echo, FormatsEveryKindOfExpressionInAFunctionLiteral) {
+    // Every expression kind format_closure.cpp prints. Expected output is
+    // OpenSCAD 2026.11-RC1's for the same lines, byte for byte.
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"echo(function(x) -x + !x);",
+         "ECHO: function(x) (-x + !x)"},
+        {"echo(function(x) ~x);",
+         "ECHO: function(x) ~x"},
+        {"echo(function(a, b) a - b / 2 % 3 ^ 2);",
+         "ECHO: function(a, b) (a - ((b / 2) % (3 ^ 2)))"},
+        {"echo(function(a, b) (a & b) | (a << 1) | (b >> 2));",
+         "ECHO: function(a, b) (((a & b) | (a << 1)) | (b >> 2))"},
+        {"echo(function(a, b) a && b || !a);",
+         "ECHO: function(a, b) ((a && b) || !a)"},
+        {"echo(function(a, b) [a != b, a >= b, a < b, a <= b]);",
+         "ECHO: function(a, b) [(a != b), (a >= b), (a < b), (a <= b)]"},
+        {"echo(function(x) [0 : x], function(x) [0 : 2 : x]);",
+         "ECHO: function(x) [0 : x], function(x) [0 : 2 : x]"},
+        {"echo(function(v) v[0] + v.x + norm(v) + max(v, 1));",
+         "ECHO: function(v) (((v[0] + v.x) + norm(v)) + max(v, 1))"},
+        {"echo(function(x) round(x, n = 2));",
+         "ECHO: function(x) round(x, n = 2)"},
+        {"echo(function(x) let(y = x + 1, z = y * 2) z);",
+         "ECHO: function(x) let(y = (x + 1), z = (y * 2)) z"},
+        {"echo(function(x) assert(x > 0, \"neg\") x);",
+         "ECHO: function(x) assert((x > 0), \"neg\") x"},
+        {"echo(function(x) [for (i = [0 : x]) i * 2]);",
+         "ECHO: function(x) [for(i = [0 : x]) ((i * 2))]"},
+        {"echo(function(x) [for (i = 0; i < x; i = i + 1) i]);",
+         "ECHO: function(x) [for(i = 0;(i < x);i = (i + 1)) i]"},
+        {"echo(function(x) [for (i = [0 : x]) if (i % 2) i]);",
+         "ECHO: function(x) [for(i = [0 : x]) (if((i % 2)) (i))]"},
+        {"echo(function(x) [for (i = [0 : x]) if (i % 2) i else -i]);",
+         "ECHO: function(x) [for(i = [0 : x]) (if((i % 2)) (i) else (-i))]"},
+        {"echo(function(x) [each x, for (i = x) each i]);",
+         "ECHO: function(x) [each (x), for(i = x) (each (i))]"},
+        {"echo(function(x) [for (i = [0 : x]) let(j = i * i) j]);",
+         "ECHO: function(x) [for(i = [0 : x]) (let(j = (i * i)) j)]"},
+        {"echo(function(x) /* note */ x);",
+         "ECHO: function(x) x"},
+    };
+    for (const auto& [script, expected] : cases) {
+        std::string captured;
+        runScript(script, [&](const std::string& msg) { captured = msg; });
+        EXPECT_EQ(captured, expected) << script;
+    }
+}
+
+TEST(Echo, FormatsProfileTimeInAFunctionLiteral) {
+    // profile_time() is ours, so there is no OpenSCAD output to match;
+    // it prints like let() and assert().
+    std::string captured;
+    runScript("echo(function(x) profile_time(\"t\") x + 1);", [&](const std::string& msg) { captured = msg; });
+    EXPECT_EQ(captured, "ECHO: function(x) profile_time(\"t\") (x + 1)");
+}
+
 TEST(AssertStatement, PassingAssertionIsANoOp) {
     EXPECT_NO_THROW(runScript("assert(1 == 1);"));
 }
