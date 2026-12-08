@@ -42,6 +42,7 @@ namespace oscadeval {
 enum class Op {
     PushConst,      // a = constant pool index
     PushBool,       // a = 0/1
+    UnknownRef,     // a = names index, b = 1 for a module: warns and pushes undef
     LoadLocal,      // a = slot index
     StoreLocal,     // a = slot index (pops)
     LoadDyn,        // a = name pool index ($-prefixed)

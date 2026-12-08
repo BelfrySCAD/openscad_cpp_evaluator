@@ -560,11 +560,13 @@ public:
             // for referencing enclosing state).
             case NodeKind::FunctionReference: {
                 // Resolved here, once: the scope it is looked up from is
-                // static. An unknown name is left to the interpreter, which
-                // warns where the expression runs.
+                // static. An unknown name warns where the expression runs.
                 auto& n = static_cast<const oscad::FunctionReference&>(node);
                 ClosurePtr fn = functionReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
-                if (!fn) throw NotCompilable{};
+                if (!fn) {
+                    out.push_back({Op::UnknownRef, internName(n.name), 0, &n.position()});
+                    return;
+                }
                 out.push_back({Op::PushConst, internConst(Value{std::move(fn)}), 0, nullptr});
                 return;
             }
@@ -589,7 +591,10 @@ public:
                 // As FunctionReference.
                 auto& n = static_cast<const oscad::ModuleReference&>(node);
                 ClosurePtr m = moduleReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
-                if (!m) throw NotCompilable{};
+                if (!m) {
+                    out.push_back({Op::UnknownRef, internName(n.name), 1, &n.position()});
+                    return;
+                }
                 out.push_back({Op::PushConst, internConst(Value{std::move(m)}), 0, nullptr});
                 return;
             }

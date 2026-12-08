@@ -2171,3 +2171,23 @@ TEST(BytecodeCompiler, ClosuresInBuiltinArgumentsRunCompiled) {
         expectRunsCompiled(module + stmt);
     }
 }
+
+// `function nope` / `module nope` naming nothing compile to a warning and
+// undef, where they once sent the whole containing chunk to the
+// interpreter.
+TEST(BytecodeCompiler, UnknownReferencesRunCompiled) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"function f(a) = a > 0 ? function nope : 0;\necho(f(1));",
+         "WARNING: Ignoring unknown function 'nope' in file <string>, line 1, from <string>, line 2\n"
+         "TRACE: called by 'f' in file <string>, line 2\nECHO: undef"},
+        {"x = 1 > 0 ? module nope : 0;\necho(x);",
+         "WARNING: Ignoring unknown module 'nope' in file <string>, line 1\nECHO: undef"},
+    };
+    for (const auto& [code, expected] : cases) {
+        for (bool vm : {false, true}) {
+            ScopedVm scoped(vm);
+            EXPECT_EQ(runCapturingEcho(code), expected) << (vm ? "VM: " : "interpreter: ") << code;
+        }
+        expectRunsCompiled(code);
+    }
+}
