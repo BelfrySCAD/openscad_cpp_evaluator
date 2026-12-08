@@ -661,6 +661,13 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     f.stack.push_back(f.chunk->constants[static_cast<size_t>(ins.a)]);
                     ++f.pc;
                     break;
+                case Op::UnknownRef:
+                    ev.warn(std::string(ins.b ? "Ignoring unknown module '" : "Ignoring unknown function '") +
+                                f.chunk->names[static_cast<size_t>(ins.a)] + "'",
+                            ins.pos);
+                    f.stack.push_back(Value{});
+                    ++f.pc;
+                    break;
                 case Op::PushBool:
                     f.stack.push_back(Value{ins.a != 0});
                     ++f.pc;
