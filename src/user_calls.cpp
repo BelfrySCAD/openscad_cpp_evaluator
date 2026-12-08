@@ -16,20 +16,13 @@ const CompiledChunk* Evaluator::lookupOrCompileChunk(const oscad::FunctionDeclar
         if (it->second) warnUndefinedEscapes(*it->second);
         if (it->second) flattenNestedLiterals(*it->second);
     }
-    if (!it->second) return nullptr;
-    // Compilation itself is cached forever above (never depends on
-    // debugger state); ELIGIBILITY to actually use that compiled chunk
-    // right now is re-checked every call instead -- see chunkEligibleNow's
-    // own doc comment for why that's still cheap (no debugger: one bool
-    // check; fast-continue mode: a handful of integer comparisons against
-    // whatever breakpoints happen to be set right now).
-    return chunkEligibleNow(*it->second) ? &*it->second : nullptr;
+    return it->second ? &*it->second : nullptr;
 }
 
 const CompiledChunk* Evaluator::lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node) const {
     auto it = literalChunkCache_.find(&node);
     if (it == literalChunkCache_.end()) return nullptr;
-    return chunkEligibleNow(it->second) ? &it->second : nullptr;
+    return &it->second;
 }
 
 const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDeclaration& decl) {
@@ -39,8 +32,7 @@ const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDe
         if (it->second) warnUndefinedEscapes(*it->second);
         if (it->second) flattenNestedLiterals(*it->second);
     }
-    if (!it->second) return nullptr;
-    return chunkEligibleNow(*it->second) ? &*it->second : nullptr;
+    return it->second ? &*it->second : nullptr;
 }
 
 void Evaluator::flattenNestedLiterals(CompiledChunk& chunk) {
@@ -65,7 +57,7 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
         // later call to that closure value can run compiled too.
         if (it->second) flattenNestedLiterals(*it->second);
     }
-    if (!it->second || !chunkEligibleNow(*it->second)) return evalExpr(node, ctx);
+    if (!it->second) return evalExpr(node, ctx);
     return runCompiledExprChunk(*this, *it->second, ctx);
 }
 
@@ -82,7 +74,7 @@ bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::AST
         if (it->second) warnUndefinedEscapes(*it->second);
         if (it->second) flattenNestedLiterals(*it->second);
     }
-    if (!it->second || !chunkEligibleNow(*it->second)) return false;
+    if (!it->second) return false;
     runCompiledAssignmentBlock(*this, *it->second, ctx);
     return true;
 }
@@ -111,7 +103,7 @@ const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vect
         if (it->second) warnUndefinedEscapes(*it->second);
         if (it->second) flattenNestedLiterals(*it->second);
     }
-    if (!it->second || !chunkEligibleNow(*it->second)) return nullptr;
+    if (!it->second) return nullptr;
     return &*it->second;
 }
 
@@ -859,7 +851,7 @@ Value Evaluator::evalUserFunction(const std::string& name, const oscad::Function
     }
 
     const oscad::Position* callPos = callNode ? &callNode->position() : nullptr;
-    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, [&]() -> Value {
+    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, chunk != nullptr, [&]() -> Value {
         return chunk ? runCompiledFunction(*this, *chunk, arguments, ctx, childCtx)
                       : evalFunctionBodyTrampoline(*decl.expr, childCtx);
     });
@@ -875,10 +867,10 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileChunk(decl) : nullptr;
     if (!chunk) {
         bindCallArgsInto(decl.parameters, std::move(bound), childCtx);
-        return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent,
+        return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, false,
                                      [&]() -> Value { return evalFunctionBodyTrampoline(*decl.expr, childCtx); });
     }
-    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, [&]() -> Value {
+    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, true, [&]() -> Value {
         return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx);
     });
 }
@@ -1006,7 +998,7 @@ Value Evaluator::evalFunctionLiteral(const Closure& closure,
     // be assigned to). Only affects TRACE-line text for an error raised
     // from inside a function-literal call; low value to thread through
     // further given no test depends on it.
-    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent,
+    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, chunk != nullptr,
                                  [&]() -> Value {
                                      return chunk ? runCompiledFunction(*this, *chunk, arguments, ctx, childCtx)
                                                   : evalFunctionBodyTrampoline(*funcNode.body, childCtx);
@@ -1026,10 +1018,10 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
     if (!chunk) {
         bindCallArgsInto(funcNode.parameters, std::move(bound), childCtx);
         return evalUserFunctionCore(
-            "<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent,
+            "<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, false,
             [&]() -> Value { return evalFunctionBodyTrampoline(*funcNode.body, childCtx); });
     }
-    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent,
+    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, true,
                                  [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx); });
 }
 

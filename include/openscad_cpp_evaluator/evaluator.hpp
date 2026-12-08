@@ -124,16 +124,13 @@ public:
     // argument) instead of module/top-level code's ordinary AST walk. Not a
     // new evaluation semantics: looks up (compiling and caching on first
     // use, see stmtExprChunkCache_/tryCompileStatementExpr) a bytecode
-    // chunk for `node`, runs it via runCompiledExprChunk when the VM is on,
-    // this specific chunk is debugger-eligible right now (chunkEligibleNow,
-    // the identical per-chunk gate every compiled function call already
-    // goes through), AND a resolveTree()/evaluate() pass is actually
-    // active (inResolvePass_ -- see stmtExprChunkCache_'s own doc comment
-    // for why caching outside one is unsafe) -- falling straight back to
+    // chunk for `node`, runs it via runCompiledExprChunk when the VM is on
+    // AND a resolveTree()/evaluate() pass is actually active
+    // (inResolvePass_ -- see stmtExprChunkCache_'s own doc comment for why
+    // caching outside one is unsafe) -- falling straight back to
     // evalExpr(node, ctx) otherwise. Compilation failing, the VM being off,
-    // a debugger needing this exact span, or no active pass are all
-    // silently equivalent to "just interpret it," same as functions' own
-    // fallback.
+    // or no active pass are all silently equivalent to "just interpret
+    // it," same as functions' own fallback.
     Value evalExprMaybeCompiled(const oscad::Expression& node, EvalContext& ctx);
 
     // The run's ScopeTable, latched from the EvalContext handed to
@@ -751,42 +748,29 @@ public:
     // the env var.
     static void setBytecodeVmEnabledForTesting(std::optional<bool> enabled);
 
-    // Tells this Evaluator it's safe to speed up function calls with the
-    // bytecode VM even though a debugger is attached, PROVIDED the caller
-    // has already verified none of the reasons that's normally unsafe
-    // apply right now: no step command (`into`/`over`/`out`/`to_child`)
-    // pending, no explicit pause requested, and the session's own initial
-    // break-on-first stop already consumed. `breakpoints` is exactly the
-    // caller's own current breakpoint set (origin file -> line numbers) --
-    // see useBytecodeVm()/chunkEligibleNow's own doc comments for how it's
-    // used (a per-function span check, not a blanket switch: a function
-    // whose own body could contain one of these lines still always runs
-    // interpreted). Call with std::nullopt to go back to "no debugger
-    // exception at all" (today's original, always-safe behavior) --
-    // e.g. the instant a step command starts or a pause is requested.
-    // Cheap to call as often as the debugger's own state changes: this
-    // just updates two members, no cache invalidation needed (chunkEligibleNow/
-    // checkDebug are re-checked on every call, not cached themselves -- only
-    // the compiled bytecode ITSELF, which never depends on debugger state,
-    // is cached forever).
-    //
-    // `hookSkippable`: a STRICTLY narrower claim than "breakpoints is
-    // accurate" above -- true only when NOTHING needs to inspect a
-    // statement-level checkpoint's own line/depth at all, not just "nothing
-    // needs to inspect it unless it's a compiled function's entry." This is
-    // false for step_over/step_out even though THEY also pass a real
-    // breakpoints set (chunkEligibleNow/useBytecodeVm still apply for them):
-    // both need checkDebug() to keep calling into the debug hook on every
-    // statement so the caller's own step_hit logic (line/depth comparison
-    // against the step's own starting point) can run -- there is no way to
-    // decide that in advance the way a breakpoint LOCATION can be. Only a
-    // plain "Continue" with no step pending can safely skip the call
-    // entirely for a line with no breakpoint -- see checkDebug's own doc
-    // comment (debug_profile.cpp) for where this is actually consulted.
+    // Tells a debugger-attached Evaluator that a plain "Continue" is under
+    // way, with these breakpoints (origin file -> line numbers): no step
+    // command pending, no pause requested, the session's break-on-first
+    // stop already consumed. With `hookSkippable`, checkDebug() then skips
+    // calling the hook at all for a line with no breakpoint -- only a plain
+    // Continue can promise that; step over/out pass their breakpoints but
+    // not hookSkippable, since their own step_hit logic (a line/depth
+    // comparison against where the step started) must see every statement
+    // it could end on. `stepDepth` says which those are: a step over waits
+    // for a stop at its own depth or shallower, a step out for one
+    // shallower, so the caller passes that depth and a deeper stop with no
+    // breakpoint skips the hook too -- stepping over a call into compiled
+    // code that loops a million times must not call into Python a million
+    // times to be told to go on. std::nullopt goes back to calling the hook at every stop, e.g. the
+    // instant a step starts or a pause is requested. Cheap to call as often
+    // as the debugger's state changes: it only sets two members. (It used
+    // to also decide which functions could run compiled; compiled code now
+    // stops at the same statements, so nothing runs interpreted for it.)
     void setFastContinueBreakpoints(std::optional<std::unordered_map<std::string, std::set<int>>> breakpoints,
-                                     bool hookSkippable = false) {
+                                     bool hookSkippable = false, std::optional<int> stepDepth = std::nullopt) {
         fastContinueBreakpoints_ = std::move(breakpoints);
         fastContinueHookSkippable_ = hookSkippable;
+        fastContinueStepDepth_ = stepDepth;
     }
 
     // The statement checkpoint currently in progress at each call depth,
@@ -1144,6 +1128,12 @@ private:
     // (outerScope); `locals` is the merged view. `ctx` may be null (returns
     // an empty frame then).
     DebugFrame buildDebugFrame(const EvalContext* ctx, bool includeOuter) const;
+    // Compiled code's locals live in VmFrame slots, which no EvalContext
+    // holds: these show (overlayVmSlots) and edit (setVmSlot) the named
+    // slots in scope of every VM frame running call `callIndex`
+    // (VmFrame::callStackIndex), the innermost same-named slot winning.
+    void overlayVmSlots(DebugFrame& frame, int callIndex) const;
+    bool setVmSlot(const std::string& name, const Value& v);
 
     // The whole call stack's per-frame snapshots, innermost first: frame 0
     // from `ctx` (the paused statement's scope, with outerScope), then each
@@ -1195,8 +1185,11 @@ private:
     template <typename F>
     Value evalUserFunctionCore(const std::string& name, const oscad::ASTNode& declNode, const oscad::Expression& bodyExpr,
                                 EvalContext& childCtx, const oscad::Position* callPos, int upvalueParent,
-                                F&& computeResult) {
-        UserCallHandle h = enterUserCall(name, declNode, &bodyExpr, childCtx, callPos, upvalueParent);
+                                bool bodyCompiled, F&& computeResult) {
+        // A compiled body makes its own body-entry stop (its first
+        // instruction's stopSite), once its parameters are in their slots.
+        UserCallHandle h =
+            enterUserCall(name, declNode, bodyCompiled ? nullptr : &bodyExpr, childCtx, callPos, upvalueParent);
         Value result;
         try {
             result = computeResult();
@@ -1665,46 +1658,17 @@ private:
     // strategy this enables).
     static bool bytecodeVmEnabled();
 
-    // Per-evaluator gate actually consulted before using a compiled chunk.
-    // Compiled bytecode has no per-AST-node debug checkpoints (its whole
-    // point is to flatten those nodes away), so a function body run on the
-    // VM would silently skip every checkDebug() call site the interpreter
-    // path makes -- ternary branches, let()/echo()/assert() expression
-    // forms, list-comprehension clauses, nested call sites. Debugging
-    // therefore always takes the interpreter path, where the port matches
-    // the reference's _check_debug placement exactly. Costs nothing when
-    // no debugger is attached, which is every non-debug render.
-    //
-    // EXCEPT: a caller that knows none of that applies right now -- no
-    // step command pending, no explicit pause requested, the session's
-    // own initial break-on-first stop already consumed -- can call
-    // setFastContinueBreakpoints() with the CURRENT breakpoint set instead
-    // of leaving it unset. That alone doesn't turn the VM on for
-    // everything; see chunkEligibleNow, which still forces the
-    // interpreter for any specific function whose own compiled span could
-    // contain one of those lines. This only ever helps a plain "Continue,
-    // pause only at a known breakpoint" -- the far more common case in a
-    // long debug session than active single-stepping, and exactly the
-    // case where "every function pays the interpreter tax because a
-    // debugger happens to be attached somewhere" wastes the most time
-    // (see docs/debugger.md and this method's own callers for the full
-    // story).
 public:
-    // Public (not just a private helper of evalUserFunction*/
-    // evalFunctionLiteral* anymore): the explicit-frame-stack driver
-    // (bytecode_vm.cpp, a separate translation unit) needs this same gate
-    // for a NESTED call made from within already-compiled code, exactly
-    // the same decision evalUserFunction*/evalFunctionLiteral* already
-    // make before calling lookupOrCompileChunk/lookupCompiledLiteralChunk
-    // themselves.
     // Every used file's own top-level assignments (ResolvedUseScopes::
     // usedFileGlobals), so fileGlobal() can evaluate a file's globals once.
     // A caller that skips this keeps the old per-read fallback for used files.
     void setUsedFileGlobals(std::vector<UsedFileGlobals> globals) { usedFileGlobals_ = std::move(globals); }
 
-    bool useBytecodeVm() const {
-        return bytecodeVmEnabled() && (!debugHooks_.debugHook || fastContinueBreakpoints_.has_value());
-    }
+    // A debugger no longer forces the interpreter: compiled code stops at
+    // the same statements (Instruction::stopSite, Op::CheckDebugStatement)
+    // and the debugger reads and writes its slots (buildDebugFrames).
+    bool useBytecodeVm() const { return bytecodeVmEnabled(); }
+    bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 
     // Read accessor for inResolvePass_ (private, below) -- Op::CallChildren's
     // runtime handler (bytecode_vm.cpp, a free function) must gate its
@@ -1718,27 +1682,6 @@ public:
     bool inResolvePass() const { return inResolvePass_; }
 
 private:
-    // The fine-grained half of the check above: even when useBytecodeVm()
-    // says compiling/using bytecode is on the table at all, a SPECIFIC
-    // chunk is only actually safe to run compiled if nothing about it
-    // could matter to the debugger right now. No debugger attached at
-    // all -- always fine, unaffected by any of this. Debugger attached: only
-    // safe in fast-continue mode (useBytecodeVm() already checked that),
-    // and only if the chunk's own [minLine, maxLine] span (see
-    // CompiledChunk's own doc comment, bytecode.hpp) contains none of the
-    // breakpoint lines currently set for its origin file -- a checkpoint
-    // for one of those lines could fire mid-body, and compiled code has no
-    // way to stop there.
-    bool chunkEligibleNow(const CompiledChunk& chunk) const {
-        if (!debugHooks_.debugHook) return true;
-        if (!fastContinueBreakpoints_) return false;
-        auto it = fastContinueBreakpoints_->find(chunk.origin);
-        if (it == fastContinueBreakpoints_->end()) return true;
-        for (int line : it->second) {
-            if (line >= chunk.minLine && line <= chunk.maxLine) return false;
-        }
-        return true;
-    }
 
     // -- Profiling (Phase 9) --------------------------------------------
 
@@ -2255,9 +2198,7 @@ private:
 
     DebugHooks debugHooks_;
     // See setFastContinueBreakpoints's own doc comment. nullopt (the
-    // default, and what a plain debugger attach without ever calling that
-    // setter leaves it at) means "no fast-continue exception" -- exactly
-    // today's original, always-safe behavior.
+    // default) means the hook is called at every stop.
     std::optional<std::unordered_map<std::string, std::set<int>>> fastContinueBreakpoints_;
     // See setFastContinueBreakpoints's own doc comment for why this is a
     // separate, narrower flag from fastContinueBreakpoints_ itself -- false
@@ -2265,6 +2206,7 @@ private:
     // opting in, matching today's always-safe "checkDebug always calls the
     // hook" behavior.
     bool fastContinueHookSkippable_ = false;
+    std::optional<int> fastContinueStepDepth_; // see setFastContinueBreakpoints
     // See setFastContinueInterruptFlag's own doc comment. nullptr (the
     // default) means hook-skippable mode, if ever engaged, can't be
     // interrupted from outside a hook call.

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <set>
@@ -47,7 +49,11 @@ std::ostream& operator<<(std::ostream& os, const Stop& s) {
     return os << "{" << s.line << ", " << (s.exprLevel ? "expr" : "stmt") << (s.forced ? ", forced" : "") << "}";
 }
 
+// The interpreter's exact stop sequence, expression-level stops included,
+// as the reference makes them. Compiled code stops once per line visit
+// instead -- see DebugHooksVm, below.
 std::vector<Stop> recordStops(const std::string& src) {
+    ScopedVm vm(false);
     std::vector<Stop> stops;
     DebugHooks hooks;
     hooks.debugHook = [&](int line, int, bool forced, bool exprLevel, const std::string&,
@@ -277,6 +283,7 @@ TEST(DebugHooks, FastContinueHookSkippableSkipsCheckpointsWithNoMatchingBreakpoi
 }
 
 TEST(DebugHooks, FastContinueHookSkippableStillFiresAtMatchingBreakpointLine) {
+    ScopedVm vm(true); // the count below is the VM's: see the comment at the end
     std::vector<int> firedLines;
     DebugHooks hooks;
     hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&, const DebugFramesFn&) {
@@ -289,12 +296,11 @@ TEST(DebugHooks, FastContinueHookSkippableStillFiresAtMatchingBreakpointLine) {
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.evaluate(ast, ctx);
-    // Every line-2 checkpoint (translate itself, its 3 expr-level [1,0,0]
-    // list elements, and the nested sphere child -- 5 total, matching
-    // HookFiresOnceForEachStatementAtEveryNestingLevel's own sequence)
-    // survives the skip; line 1 (cube) and line 3 (echo) have no
-    // breakpoint and are skipped entirely.
-    EXPECT_EQ(firedLines, (std::vector<int>{2, 2, 2, 2, 2}));
+    // Both line-2 statement stops (translate and its nested sphere child)
+    // survive the skip; line 1 (cube) and line 3 (echo) have no breakpoint
+    // and are skipped entirely. No expression-level stops: the argument
+    // [1,0,0] runs compiled, which stops at statements only.
+    EXPECT_EQ(firedLines, (std::vector<int>{2, 2}));
 }
 
 TEST(DebugHooks, FastContinueNotHookSkippableStillFiresEveryCheckpoint) {
@@ -314,28 +320,19 @@ TEST(DebugHooks, FastContinueNotHookSkippableStillFiresEveryCheckpoint) {
     };
     Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
     // Mirrors step_over/step_out: a real (here, empty) breakpoints set is
-    // provided -- so chunkEligibleNow/useBytecodeVm still apply -- but
-    // hookSkippable stays false, since both need checkDebug() to keep
-    // calling into the hook on every statement so their own step_hit logic
-    // (line/depth comparison against the step's own starting point) can
-    // run; there is no way to decide that in advance.
+    // provided, but hookSkippable stays false, since both need checkDebug()
+    // to keep calling into the hook on every statement so their own
+    // step_hit logic (line/depth comparison against the step's own
+    // starting point) can run; there is no way to decide that in advance.
     ev.setFastContinueBreakpoints(std::unordered_map<std::string, std::set<int>>{}, /*hookSkippable=*/false);
     auto ast = parseSrc("cube(1);\ntranslate([1,0,0]) sphere(r=1,$fn=8);\necho(\"x\");");
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.evaluate(ast, ctx);
-    // 4, not 7 (Phase 1, module/top-level compilation): hookSkippable is a
-    // narrower claim than "breakpoints is accurate" (see
-    // setFastContinueBreakpoints' own doc comment, evaluator.hpp) -- it
-    // does NOT disable useBytecodeVm()/chunkEligibleNow, only whether
-    // checkDebug() can skip calling the hook at all for an eligible line.
-    // With an empty (but real) breakpoint set, translate()'s own argument
-    // `[1,0,0]` is now eligible to compile too (evalExprMaybeCompiled,
-    // called from resolveArgs) -- as a single Op::BuildList instead of
-    // three separate _eval_list_comp element evaluations, its own 3
-    // expr-level element checkpoints (see
-    // HookFiresOnceForEachStatementAtEveryNestingLevel's own doc comment,
-    // above, for where those 3 came from) no longer fire: 7 - 3 = 4.
+    // 4, not 7: hookSkippable=false calls the hook at every checkpoint,
+    // but translate()'s argument `[1,0,0]` runs compiled (one
+    // Op::BuildList), so the interpreter's 3 expr-level element stops (see
+    // HookFiresOnceForEachStatementAtEveryNestingLevel) do not happen.
     EXPECT_EQ(calls, 4);
 }
 
@@ -411,9 +408,8 @@ TEST(DebugHooks, GetFrameDoesNotCrashWalkingACompiledCallerAboveAForcedInterpret
         return DebugAction{};
     };
     Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
-    // Mirrors BelfrySCAD's own _apply_fast_continue for an active step:
-    // a real breakpoint set (on heavy's own line 1, forcing IT specifically
-    // to stay interpreted via chunkEligibleNow) with hookSkippable=false.
+    // Mirrors BelfrySCAD's own _apply_fast_continue for an active step: a
+    // real breakpoint set with hookSkippable=false.
     ev.setFastContinueBreakpoints(std::unordered_map<std::string, std::set<int>>{{"<string>", {1}}},
                                    /*hookSkippable=*/false);
     auto ast = parseSrc("function heavy(n) = [for (i=[0:1:n-1]) i*i];\n"
@@ -735,4 +731,102 @@ TEST(DebugHooksParity, EnclosingCompiledFrameLocalsSurviveCtxChainGrowth) {
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.resolveTree(ast, ctx);
     EXPECT_TRUE(sawMid) << "mid()'s own frame never appeared in the debugger frames";
+}
+
+// ---------------------------------------------------------------------------
+// Compiled code under a debugger. It makes the interpreter's statement-level
+// stops (none of the expr-level ones, which every front end ignores), but
+// only once per visit to a line: several stops on one line collapse into
+// the first, and a loop on one line stops again each time it comes round.
+
+namespace {
+struct VmStop {
+    int line;
+    int depth;
+    std::map<std::string, std::string> locals; // frame 0's, formatted, $-variables left out
+};
+
+std::vector<VmStop> recordVmStops(const std::string& src,
+                                  std::function<DebugAction(const VmStop&)> act = nullptr) {
+    ScopedVm vm(true);
+    std::vector<VmStop> stops;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int depth, bool, bool exprLevel, const std::string&,
+                           const std::vector<CallStackFrame>&, const DebugFramesFn& getFrame) {
+        if (exprLevel) return DebugAction{}; // module-level if/for branch markers; front ends skip them
+        VmStop s{line, depth, {}};
+        const std::vector<DebugFrame> frames = getFrame();
+        for (const auto& [k, v] : frames.front().localScope)
+            if (k[0] != '$') s.locals[k] = fmtValue(v);
+        stops.push_back(s);
+        return act ? act(s) : DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    auto ast = parseSrc(src);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    return stops;
+}
+
+std::string lineAtDepth(const std::vector<VmStop>& stops) {
+    std::string out;
+    for (const VmStop& s : stops) out += std::to_string(s.line) + "@" + std::to_string(s.depth) + " ";
+    return out;
+}
+} // namespace
+
+TEST(DebugHooksVm, StopsOncePerVisitToALine) {
+    // Recursion: a stop per call, each one level deeper; the ternary and
+    // the body-entry share line 2, so they are one stop.
+    EXPECT_EQ(lineAtDepth(recordVmStops("function f(n) =\n  n <= 0\n    ? 0\n    : let(m = n - 1)\n"
+                                        "      f(m) + 1;\nx = f(2);\n")),
+              "6@0 2@1 4@1 5@1 2@2 4@2 5@2 2@3 ");
+    // A list comprehension: its `for` binding (line 2) and its `if` (line
+    // 3) start on the same instruction, and both stop, every iteration.
+    EXPECT_EQ(lineAtDepth(recordVmStops("a = [\n    for (i = [0:2])\n        if (i <= 1)\n            i * 10\n];\n")),
+              "1@0 2@0 3@0 2@0 3@0 2@0 3@0 ");
+    // A one-line loop stops again each time it comes round.
+    EXPECT_EQ(lineAtDepth(recordVmStops("a = [for (i = 0; i < 3; i = i + 1) i];\n")), "1@0 1@0 1@0 1@0 ");
+    // A call on its statement's own line is not a second stop.
+    EXPECT_EQ(lineAtDepth(recordVmStops("function d(x) = x * 2;\na = d(5);\n")), "2@0 1@1 ");
+    // Module-level if/for stop at the statement too (they did not on the
+    // VM, which fast-continue stepping relied on).
+    EXPECT_EQ(lineAtDepth(recordVmStops("if (true)\n  echo(\"yes\");\n")), "1@0 2@0 ");
+    EXPECT_EQ(lineAtDepth(recordVmStops("intersection_for(\ni=[0:1]\n)\ncube(1);\n")), "1@0 4@0 4@0 ");
+    // And a user module call, where step-to-child reads its children from.
+    EXPECT_EQ(lineAtDepth(recordVmStops("module foo() { cube(1); }\nfoo();\n")), "2@0 1@1 ");
+}
+
+TEST(DebugHooksVm, ShowsCompiledLocalsWhileTheyAreInScope) {
+    const auto stops = recordVmStops("function f(a, b) =\n"
+                                     "  let(c = a + b)\n"
+                                     "  [for (i = [0:1]) c * i][1];\n"
+                                     "x = f(1, 2);\n");
+    // Body entry (line 2, the let): the parameters, not yet `c`.
+    ASSERT_GE(stops.size(), 3u);
+    EXPECT_EQ(stops[1].line, 2);
+    EXPECT_EQ(stops[1].locals, (std::map<std::string, std::string>{{"a", "1"}, {"b", "2"}}));
+    // In the loop (line 3): `c` and the loop variable too.
+    EXPECT_EQ(stops[2].line, 3);
+    EXPECT_EQ(stops[2].locals,
+              (std::map<std::string, std::string>{{"a", "1"}, {"b", "2"}, {"c", "3"}, {"i", "0"}}));
+}
+
+TEST(DebugHooksVm, EditingACompiledLocalWhilePausedChangesTheResult) {
+    std::vector<std::string> echoes;
+    ScopedVm vm(true);
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                           const DebugFramesFn&) {
+        DebugAction a;
+        if (line == 2) a.mods["c"] = Value{100.0}; // paused at the ternary, after c = a + 1
+        return a;
+    };
+    Evaluator ev([&](const std::string& m) { echoes.push_back(m); }, nullptr, nullptr, hooks);
+    auto ast = parseSrc("function f(a) = let(c = a + 1)\n  c > 0 ? c * 2 : 0;\necho(f(1));\n");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    EXPECT_EQ(echoes, (std::vector<std::string>{"ECHO: 200"}));
 }

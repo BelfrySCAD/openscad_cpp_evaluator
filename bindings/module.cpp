@@ -696,23 +696,19 @@ nb::object generatePartialTrampoline(const GeneratePartialFn& generatePartial) {
 // synchronously within the current hook call, same as get_frames.
 using GetChildrenPositionsFn = std::function<const std::optional<std::vector<std::pair<std::string, int>>>&()>;
 
-// Trampoline: lets the Python hook tell the Evaluator it's safe to speed
-// up function calls with the bytecode VM right now -- see
-// Evaluator::setFastContinueBreakpoints's own doc comment (evaluator.hpp)
-// for the exact contract (only when no step is pending/no pause was
-// requested/the initial break-on-first stop is already consumed) and
-// Evaluator::chunkEligibleNow for how the breakpoint set is used (a
-// per-function span check, not a blanket switch). `breakpoints=None`
-// means "no exception right now" -- i.e. every function call runs
-// interpreted, same as if this were never called at all. A callable
+// Trampoline: lets the Python hook tell the Evaluator which stops it can
+// skip calling the hook for -- see Evaluator::setFastContinueBreakpoints's
+// own doc comment (evaluator.hpp) for the exact contract.
+// `breakpoints=None` means "call the hook at every stop", same as if this
+// were never called at all. A callable
 // (not a return-tuple field) so DebugSession's own hook() can call it
 // exactly where it already computes should_pause, without needing to
 // widen hook()'s existing (cmd, mods) return-tuple contract -- mirrors
 // generate_partial/get_children_positions's own "extra kwarg the Python
-// side may or may not call" shape. `hookSkippable` mirrors
-// setFastContinueBreakpoints's own second parameter exactly -- see its
-// doc comment for why this is narrower than "breakpoints is accurate."
-using SetFastContinueFn = std::function<void(std::optional<std::unordered_map<std::string, std::set<int>>>, bool)>;
+// side may or may not call" shape. `hookSkippable` and `stepDepth` mirror
+// setFastContinueBreakpoints's own last two parameters exactly.
+using SetFastContinueFn =
+    std::function<void(std::optional<std::unordered_map<std::string, std::set<int>>>, bool, std::optional<int>)>;
 
 // Wraps a SetFastContinueFn as a Python callable taking either a
 // dict[str, set[int]]/dict[str, list[int]] (origin -> breakpoint lines) or
@@ -720,9 +716,11 @@ using SetFastContinueFn = std::function<void(std::optional<std::unordered_map<st
 // generatePartialTrampoline's own shape.
 nb::object setFastContinueTrampoline(const SetFastContinueFn& setFastContinue) {
     return nb::cpp_function(
-        [&setFastContinue](nb::object breakpoints, bool hookSkippable) {
+        [&setFastContinue](nb::object breakpoints, bool hookSkippable, nb::object stepDepthObj) {
+            const std::optional<int> stepDepth =
+                stepDepthObj.is_none() ? std::nullopt : std::optional<int>(nb::cast<int>(stepDepthObj));
             if (breakpoints.is_none()) {
-                setFastContinue(std::nullopt, hookSkippable);
+                setFastContinue(std::nullopt, hookSkippable, stepDepth);
                 return;
             }
             std::unordered_map<std::string, std::set<int>> bp;
@@ -731,7 +729,7 @@ nb::object setFastContinueTrampoline(const SetFastContinueFn& setFastContinue) {
                 for (nb::handle line : v) lines.insert(nb::cast<int>(line));
                 bp.emplace(nb::cast<std::string>(k), std::move(lines));
             }
-            setFastContinue(std::move(bp), hookSkippable);
+            setFastContinue(std::move(bp), hookSkippable, stepDepth);
         },
         // Without .none(), nanobind rejects a Python `None` argument for an
         // `nb::object`-typed parameter registered this ad-hoc way (unlike a
@@ -741,7 +739,7 @@ nb::object setFastContinueTrampoline(const SetFastContinueFn& setFastContinue) {
         // was called with breakpoints=None (DebugSession's own
         // _apply_fast_continue calls it with None whenever fast-continue
         // mode isn't safe right now -- see debugger.py).
-        nb::arg("breakpoints").none(), nb::arg("hook_skippable") = false);
+        nb::arg("breakpoints").none(), nb::arg("hook_skippable") = false, nb::arg("step_depth").none() = nb::none());
 }
 
 // Python-visible handle onto a lock-free, GIL-free interrupt flag -- see
@@ -876,8 +874,9 @@ nb::object debugEvaluate(const std::string& path, nb::dict viewportParams, nb::c
             return evPtr->lastChildrenPositions();
         };
         SetFastContinueFn setFastContinue =
-            [&evPtr](std::optional<std::unordered_map<std::string, std::set<int>>> breakpoints, bool hookSkippable) {
-            evPtr->setFastContinueBreakpoints(std::move(breakpoints), hookSkippable);
+            [&evPtr](std::optional<std::unordered_map<std::string, std::set<int>>> breakpoints, bool hookSkippable,
+                     std::optional<int> stepDepth) {
+            evPtr->setFastContinueBreakpoints(std::move(breakpoints), hookSkippable, stepDepth);
         };
         oscadeval::DebugHooks hooks;
         hooks.debugHook = [&](int line, int depth, bool forced, bool exprLevel, const std::string& origin,

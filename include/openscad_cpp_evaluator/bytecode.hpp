@@ -650,9 +650,8 @@ enum class Op {
     // analog of what evalChildren's native per-statement loop / Op::
     // NativeStatement's own handler already does for the SAME node
     // (`ev.checkDebug(*stmt, ctx)`, exprLevel=false, forced=false) -- kept
-    // as a real op (not simply omitted) so a compiled statement's debug
-    // behavior is identical to its native form, not just "usually doesn't
-    // matter because fast-continue only compiles breakpoint-free chunks."
+    // as a real op so a compiled statement's debug behavior is identical
+    // to its native form: the debugger runs compiled code too.
     // a = index into CompiledChunk::nativeStatements (reusing that table).
     CheckDebugStatement,
 
@@ -768,6 +767,12 @@ struct Instruction {
     // aggregate-init call site stays valid unchanged (c/node/pos all
     // default when trailing members are omitted).
     int c = 0;
+    // Index into CompiledChunk::stopSites when this instruction begins one
+    // of the interpreter's statement-level debug stops, else -1. driveVm
+    // stops here when a debugger is attached and the stop's line differs
+    // from the frame's last one (or a loop came back round). Fits in the
+    // padding after `c`, so it costs no space.
+    int stopSite = -1;
 };
 
 // A compiled FunctionDeclaration. `params` are always plain-named (a
@@ -1137,27 +1142,27 @@ struct CompiledChunk {
     // (a C-style for's counter) has an empty name, and the vector may be
     // shorter than numSlots when the last slots are temporaries.
     std::vector<std::string> slotNames;
+    // The bodyCode pc range [start, end) in which each named slot is in
+    // scope, so the debugger shows a slot only while its variable exists.
+    // Parallel to slotNames; {-1, -1} for a slot with no range (a
+    // temporary, or one declared outside bodyCode).
+    struct SlotRange {
+        int start = -1;
+        int end = -1;
+    };
+    std::vector<SlotRange> slotRanges;
+    // Statement-level stops, see Instruction::stopSite. Several can start
+    // on one instruction (a list comprehension's `if` right after its
+    // `for` binding): `next` chains them, outermost first, -1 ending it.
+    struct StopSite {
+        const oscad::ASTNode* node;
+        int next;
+    };
+    std::vector<StopSite> stopSites;
     // Count of distinct ListCompFor-assignment iterLists allocated across
     // this whole chunk (see IterMaterialize/IterReset/IterNext) -- runChunk
     // sizes its own native iterLists/iterIndex scratch vectors to this.
     int numIterLists = 0;
-
-    // Source-file/line span this chunk's own body+defaults were compiled
-    // from -- the min/max of every AST node's own position().line actually
-    // visited during compilation (see Compiler::trackSpan, bytecode_compiler.cpp),
-    // not just the declaration's own header line. Used by Evaluator::
-    // chunkEligibleNow (debug "fast continue" mode) to decide, per
-    // function, whether ANY currently-set breakpoint line could fall
-    // inside this chunk's own body -- a plain integer-range check, chosen
-    // specifically so that decision never needs the original source text
-    // or an offset->line conversion at eligibility-check time (called on
-    // every single compiled call, not just once). origin empty / minLine >
-    // maxLine (never updated) should not happen for any chunk that
-    // actually compiled a real body -- every function has at least one
-    // expression to visit.
-    std::string origin;
-    int minLine = std::numeric_limits<int>::max();
-    int maxLine = 0;
 
     // FunctionLiteral chunks discovered while compiling THIS chunk (a
     // FunctionLiteral expression appearing anywhere in its body/defaults),

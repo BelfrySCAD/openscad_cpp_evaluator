@@ -351,6 +351,41 @@ public:
         return slot;
     }
 
+    // Marks out[at] as the start of a statement-level debug stop at `node`
+    // (see Instruction::stopSite). Called after the node's code is emitted,
+    // so an enclosing node, marked later, goes first in a shared
+    // instruction's chain, as the interpreter stops at it first.
+    void markStop(std::vector<Instruction>& out, size_t at, const oscad::ASTNode& node) {
+        if (at >= out.size()) return;
+        chunk_.stopSites.push_back({&node, out[at].stopSite});
+        out[at].stopSite = static_cast<int>(chunk_.stopSites.size()) - 1;
+    }
+
+    // Gives every named slot declared since `firstSlot` and not yet given a
+    // range (an inner scope closes first and claims its own) the bodyCode
+    // range [startPc, out.size()). Code compiled into a default's own
+    // vector has no pc in bodyCode, so it gets none.
+    void closeSlotRanges(int firstSlot, size_t startPc, const std::vector<Instruction>& out) {
+        if (&out != &chunk_.bodyCode) return;
+        if (chunk_.slotRanges.size() < chunk_.slotNames.size()) chunk_.slotRanges.resize(chunk_.slotNames.size());
+        for (size_t i = static_cast<size_t>(firstSlot); i < chunk_.slotNames.size(); ++i) {
+            if (chunk_.slotNames[i].empty() || chunk_.slotRanges[i].start >= 0) continue;
+            // From just after the slot is first stored, so a let variable
+            // does not show (as undef) at its own assignment's stop. A
+            // parameter is never stored here: it is set before pc 0.
+            size_t start = startPc;
+            for (size_t pc = startPc; pc < out.size(); ++pc) {
+                const Op op = out[pc].op;
+                if ((op == Op::StoreLocal || op == Op::StoreLocalAndLet || op == Op::IterNext) &&
+                    out[pc].a == static_cast<int>(i)) {
+                    start = pc + 1;
+                    break;
+                }
+            }
+            chunk_.slotRanges[i] = {static_cast<int>(start), static_cast<int>(out.size())};
+        }
+    }
+
     // Shared by the Identifier case (below) and PrimaryCall's own callee
     // probe (a bare-identifier callee that didn't resolve to a builtin/user
     // function statically -- "maybe it's a closure value") -- same name
@@ -378,19 +413,6 @@ public:
         }
     }
 
-    // Widens chunk_'s own [minLine, maxLine] span to include `node` --
-    // called at the top of every AST-node-visiting entry point
-    // (compileExpr/compileListElement/compileListCompBody) so the chunk's
-    // final span covers every line actually compiled into it, not just the
-    // declaration's own header line. See CompiledChunk::origin/minLine/
-    // maxLine's own doc comment (bytecode.hpp) for why this matters --
-    // Evaluator::chunkEligibleNow's debug "fast continue" check.
-    void trackSpan(const oscad::ASTNode& node) {
-        const oscad::Position& pos = node.position();
-        chunk_.origin = pos.origin;
-        if (pos.line < chunk_.minLine) chunk_.minLine = pos.line;
-        if (pos.line > chunk_.maxLine) chunk_.maxLine = pos.line;
-    }
 
     // Walks `enclosing_` from innermost (back()) to outermost, looking for
     // a level whose own CompileScope resolves `name` -- the first (most
@@ -434,8 +456,39 @@ public:
     // via a genuine call).
     void compileExpr(const oscad::Expression& node, std::vector<Instruction>& out, CompileScope& scope,
                       bool tail = false) {
+        const size_t at = out.size();
+        compileExprNode(node, out, scope, tail);
+        if (isStatementStop(node, out)) markStop(out, at, node);
+    }
+
+    // The expression nodes the interpreter stops at as statements (not
+    // expr-level): a ternary, an echo()/assert() expression, and a call to
+    // a user function or function value (builtins get none). A let's
+    // assignments are marked in its own case.
+    bool isStatementStop(const oscad::Expression& node, const std::vector<Instruction>& out) const {
         using oscad::NodeKind;
-        trackSpan(node);
+        switch (node.kind()) {
+            case NodeKind::TernaryOp:
+            case NodeKind::EchoOp:
+            case NodeKind::AssertOp:
+                return true;
+            case NodeKind::PrimaryCall: {
+                if (out.empty()) return false;
+                const Instruction& call = out.back();
+                if (call.op == Op::CallFnTail || call.op == Op::CallDynamic || call.op == Op::CallDynamicTail)
+                    return true;
+                if (call.op != Op::CallFn) return false;
+                const auto& site = chunk_.callSites[static_cast<size_t>(call.a)];
+                return !site.isBuiltin && !site.isImport;
+            }
+            default:
+                return false;
+        }
+    }
+
+    void compileExprNode(const oscad::Expression& node, std::vector<Instruction>& out, CompileScope& scope,
+                          bool tail) {
+        using oscad::NodeKind;
         switch (node.kind()) {
             case NodeKind::NumberLiteral:
                 out.push_back({Op::PushConst, internConst(Value{static_cast<const oscad::NumberLiteral&>(node).val}), 0,
@@ -904,7 +957,9 @@ public:
                     const std::string& name = assign->name->name;
                     const int preDeclaredSlot = letrecSlot[i];
                     const bool selfBinding = preDeclaredSlot >= 0;
+                    const size_t assignAt = out.size();
                     compileExpr(*assign->expr, out, scope); // RHS is never tail
+                    markStop(out, assignAt, *assign);
                     for (const oscad::FunctionLiteral* candidate : letrecCandidates[i]) {
                         CompiledChunk::ClosureSite* site = nullptr;
                         for (auto& s : chunk_.closureSites) {
@@ -972,6 +1027,7 @@ public:
                 out[placeholderIdx].a = slotStart;
                 out[placeholderIdx].b = nextSlot_ - slotStart;
                 compileExpr(*n.body, out, scope, tail); // body inherits
+                closeSlotRanges(slotStart, placeholderIdx, out);
                 scope.pop();
                 return;
             }
@@ -1098,11 +1154,12 @@ public:
     // list too, when reached via a clause's own nested body.
     void compileListElement(const oscad::ASTNode& elem, std::vector<Instruction>& out, CompileScope& scope) {
         using oscad::NodeKind;
-        trackSpan(elem);
         switch (elem.kind()) {
             case NodeKind::ListCompFor: {
                 auto& n = static_cast<const oscad::ListCompFor&>(elem);
                 scope.push();
+                const int forFirstSlot = nextSlot_;
+                const size_t forStart = out.size();
                 const bool isNestedLc = (n.body->kind() == NodeKind::ListComprehension);
                 // Each dimension's own RHS is compiled+materialized INSIDE
                 // the enclosing dimension's own loop body (nested, via the
@@ -1145,17 +1202,22 @@ public:
                     iterNext.b = iterId;
                     size_t iterNextIdx = out.size();
                     out.push_back(iterNext);
+                    const size_t bindingAt = out.size();
                     emitDim(depth + 1);
+                    markStop(out, bindingAt, *assign); // after the binding, as the interpreter stops
                     out.push_back({Op::Jump, static_cast<int>(loopStart), 0, nullptr});
                     out[iterNextIdx].c = static_cast<int>(out.size());
                 };
                 emitDim(0);
+                closeSlotRanges(forFirstSlot, forStart, out);
                 scope.pop();
                 return;
             }
             case NodeKind::ListCompCFor: {
                 auto& n = static_cast<const oscad::ListCompCFor&>(elem);
                 scope.push();
+                const int cforFirstSlot = nextSlot_;
+                const size_t cforStart = out.size();
                 // One shared scope for the WHOLE loop (not per-iteration) --
                 // mirrors the interpreter's single `loopCtx` exactly, so a
                 // c-style for's own variables persist/mutate across
@@ -1166,7 +1228,9 @@ public:
                 // which has no $-branch either (an asymmetry with LetOp
                 // this compiler reproduces rather than "fixes").
                 for (const auto& assign : n.inits) {
+                    const size_t initAt = out.size();
                     compileExpr(*assign->expr, out, scope);
+                    markStop(out, initAt, *assign);
                     int slot = declareLocal(scope, assign->name->name);
                     out.push_back({Op::StoreLocal, slot, 0, &assign->position()});
                 }
@@ -1205,6 +1269,7 @@ public:
                 checkLimit.b = 1'000'000;
                 checkLimit.node = &n;
                 out.push_back(checkLimit);
+                const size_t cforBodyAt = out.size();
                 const bool isNestedLc = (n.body->kind() == NodeKind::ListComprehension);
                 if (isNestedLc) {
                     compileExpr(static_cast<const oscad::Expression&>(*n.body), out, scope);
@@ -1212,8 +1277,11 @@ public:
                 } else {
                     compileListCompBody(*n.body, out, scope);
                 }
+                markStop(out, cforBodyAt, n); // each body entry, on the whole for
                 for (const auto& assign : n.incrs) {
+                    const size_t incrAt = out.size();
                     compileExpr(*assign->expr, out, scope);
+                    markStop(out, incrAt, *assign);
                     auto slot = scope.resolve(assign->name->name);
                     // An incr assignment can introduce a brand-new name
                     // never present in the init list, then have a LATER
@@ -1232,12 +1300,15 @@ public:
                 }
                 out.push_back({Op::Jump, static_cast<int>(loopStart), 0, nullptr});
                 out[jend].a = static_cast<int>(out.size());
+                closeSlotRanges(cforFirstSlot, cforStart, out);
                 scope.pop();
                 return;
             }
             case NodeKind::ListCompIf: {
                 auto& n = static_cast<const oscad::ListCompIf&>(elem);
+                const size_t ifAt = out.size();
                 compileExpr(*n.condition, out, scope);
+                markStop(out, ifAt, n);
                 size_t j = out.size();
                 out.push_back({Op::JumpIfFalse, 0, 0, nullptr});
                 cover(out, n.trueExpr.get());
@@ -1247,7 +1318,9 @@ public:
             }
             case NodeKind::ListCompIfElse: {
                 auto& n = static_cast<const oscad::ListCompIfElse&>(elem);
+                const size_t ifAt = out.size();
                 compileExpr(*n.condition, out, scope);
+                markStop(out, ifAt, n);
                 size_t j = out.size();
                 out.push_back({Op::JumpIfFalse, 0, 0, nullptr});
                 cover(out, n.trueExpr.get());
@@ -1268,7 +1341,9 @@ public:
                 int slotStart = nextSlot_;
                 for (size_t i = 0; i < n.assignments.size(); ++i) {
                     const auto& assign = n.assignments[i];
+                    const size_t assignAt = out.size();
                     compileExpr(*assign->expr, out, scope);
+                    markStop(out, assignAt, *assign);
                     const std::string& name = assign->name->name;
                     if (Evaluator::repeatsEarlierLetName(n.assignments, i)) {
                         out.push_back({Op::WarnDuplicateLet, internName(name), 0, &n.position()});
@@ -1282,6 +1357,7 @@ public:
                 out[placeholderIdx].a = slotStart;
                 out[placeholderIdx].b = nextSlot_ - slotStart;
                 compileListCompBody(*n.body, out, scope);
+                closeSlotRanges(slotStart, placeholderIdx, out);
                 scope.pop();
                 return;
             }
@@ -1613,7 +1689,7 @@ public:
             ins.op = Op::ForIterNext;
             ins.a = internName(n.assignments[d]->name->name);
             ins.b = iterListId;
-            ins.node = n.assignments[d].get();
+            ins.node = nullptr; // no per-binding stop: intersection_for has none
             out.push_back(ins);
             emitDim(d + 1);
             out.push_back({Op::ForIterEnd, static_cast<int>(topIdx), 0, nullptr});
@@ -1625,7 +1701,6 @@ public:
 
     void compileOneStatement(const oscad::ASTNode& stmt, std::vector<Instruction>& out) {
         using oscad::NodeKind;
-        trackSpan(stmt);
         // One coverage hit per statement execution, whichever way it is
         // compiled below (inline or Op::NativeStatement -- the native path
         // calls evalStatement directly, not evalChildren, so it does not
@@ -1885,6 +1960,7 @@ public:
             // last thing before the jump past its sibling.
             case NodeKind::ModularIf: {
                 auto& n = static_cast<const oscad::ModularIf&>(stmt);
+                out.push_back({Op::CheckDebugStatement, internNativeStatement(&stmt), 0, nullptr});
                 const int jumpFalseIdx = static_cast<int>(out.size());
                 out.push_back({Op::NativeCondJumpIfFalse, internNativeExpr(n.condition.get()), 0, &n.condition->position()});
                 const oscad::ASTNode* marker = n.trueBranch.empty() ? &stmt : n.trueBranch.front().get();
@@ -1902,6 +1978,7 @@ public:
             }
             case NodeKind::ModularIfElse: {
                 auto& n = static_cast<const oscad::ModularIfElse&>(stmt);
+                out.push_back({Op::CheckDebugStatement, internNativeStatement(&stmt), 0, nullptr});
                 const int jumpFalseIdx = static_cast<int>(out.size());
                 out.push_back({Op::NativeCondJumpIfFalse, internNativeExpr(n.condition.get()), 0, &n.condition->position()});
                 const oscad::ASTNode* trueMarker = n.trueBranch.empty() ? &stmt : n.trueBranch.front().get();
@@ -1921,6 +1998,7 @@ public:
                 return;
             }
             case NodeKind::ModularFor: {
+                out.push_back({Op::CheckDebugStatement, internNativeStatement(&stmt), 0, nullptr});
                 compileForLoop(static_cast<const oscad::ModularFor&>(stmt), out);
                 return;
             }
@@ -2047,6 +2125,8 @@ bool compileFunctionLike(CompiledChunk& chunk, const oscad::Scope* staticScope, 
             }
         }
         compiler.compileExpr(bodyExpr, chunk.bodyCode, bodyScope, /*tail=*/true);
+        if (selfDecl) compiler.markStop(chunk.bodyCode, 0, bodyExpr); // a call's body-entry stop
+        compiler.closeSlotRanges(0, 0, chunk.bodyCode); // the parameters
     } catch (const NotCompilable&) {
         return false;
     }
@@ -2107,7 +2187,9 @@ std::optional<CompiledChunk> tryCompileAssignmentBlock(const std::vector<const o
     try {
         for (const oscad::Assignment* a : assigns) {
             compiler.cover(chunk.bodyCode, a); // one statement, one hit, same as evalChildren
+            const size_t assignAt = chunk.bodyCode.size();
             compiler.compileExpr(*a->expr, chunk.bodyCode, compileScope); // RHS is never tail
+            compiler.markStop(chunk.bodyCode, assignAt, *a);
             const std::string& name = a->name->name;
             if (!name.empty() && name[0] == '$') {
                 chunk.bodyCode.push_back({Op::StoreDyn, compiler.internName(name), 0, &a->position()});
@@ -2116,6 +2198,7 @@ std::optional<CompiledChunk> tryCompileAssignmentBlock(const std::vector<const o
                 chunk.bodyCode.push_back({Op::StoreLocalAndLet, slot, compiler.internName(name), &a->position()});
             }
         }
+        compiler.closeSlotRanges(0, 0, chunk.bodyCode);
     } catch (const NotCompilable&) {
         return std::nullopt;
     }
