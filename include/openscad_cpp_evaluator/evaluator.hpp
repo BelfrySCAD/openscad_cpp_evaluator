@@ -739,15 +739,6 @@ public:
     Value evalFunctionLiteralFromBound(const Closure& closure, BoundArgs bound, EvalContext& ctx,
                                         const oscad::Position* callPos);
 
-    // Testing-only override, checked before the (once-cached) env var --
-    // lets test_bytecode_compiler.cpp force VM-on for specific tests
-    // without depending on process-startup environment (the env-var read
-    // in bytecodeVmEnabled() is cached forever after its first call, so a
-    // plain setenv() from inside a test body would have no effect on later
-    // calls within the same test binary). Pass std::nullopt to go back to
-    // the env var.
-    static void setBytecodeVmEnabledForTesting(std::optional<bool> enabled);
-
     // Tells a debugger-attached Evaluator that a plain "Continue" is under
     // way, with these breakpoints (origin file -> line numbers): no step
     // command pending, no pause requested, the session's break-on-first
@@ -992,7 +983,7 @@ public:
     // Op::CallChildren's runtime handler (bytecode_vm.cpp, a free
     // function -- public for the same no-friend-declaration reasoning as
     // vmCallStack_/treeStack_). Returns the eligible compiled chunk for
-    // `children` or nullptr. Caller owns the useBytecodeVm()/
+    // `children` or nullptr. Caller owns the
     // inResolvePass_ gate -- the pass gate is load-bearing
     // (childrenListChunkCache_ is pass-scoped, see its own doc comment),
     // not defensive.
@@ -1295,7 +1286,7 @@ private:
     // driveVm's module-frame completion branch (bytecode_vm.cpp, a
     // separate translation unit) need buildModuleChildCtx/
     // runModuleBodyNative/lookupOrCompileModuleChunk/spliceModuleChildren
-    // directly -- the same reason callCtxFor/enterUserCall/useBytecodeVm
+    // directly -- the same reason callCtxFor/enterUserCall
     // were bracketed public for Stage 1's own driver.
 public:
     // The shared setup evalUserModule's own compiled-or-native dispatch AND
@@ -1675,24 +1666,6 @@ public:
 private:
     std::vector<std::unique_ptr<VmFrame>> vmFramePool_;
 
-    // Reads the OSCAD_BYTECODE_VM env var exactly once (function-local
-    // static) -- default-ON as of Phase 5's rollout decision: unset, or
-    // any value other than "0", leaves it on; OSCAD_BYTECODE_VM=0 is the
-    // opt-out escape hatch. Flipped from the earlier default-off after
-    // three rounds of real-world validation found zero regressions and a
-    // consistent, measured (not assumed) ~20-30% wall-time win on a real
-    // BOSL2-heavy stress script (Anklet.scad) -- see this phase's own
-    // Instruments profile: total sampled CPU-busy time dropped from
-    // 1.904s to 1.497s (VM off vs on, same optimized native-arm64 build),
-    // composition unchanged (malloc/string-hash still dominate what's
-    // left -- the VM's own dispatch overhead is a mere ~1.6% of runtime;
-    // the win is from avoiding work, not from being fast itself), with no
-    // new hotspot introduced. Deliberately process-wide via getenv, not a
-    // constructor parameter, since threading a flag through every
-    // existing test's/caller's Evaluator construction isn't practical
-    // (see this phase's own plan notes on the differential-run validation
-    // strategy this enables).
-    static bool bytecodeVmEnabled();
 
 public:
     // Every used file's own top-level assignments (ResolvedUseScopes::
@@ -1700,10 +1673,6 @@ public:
     // A caller that skips this keeps the old per-read fallback for used files.
     void setUsedFileGlobals(std::vector<UsedFileGlobals> globals) { usedFileGlobals_ = std::move(globals); }
 
-    // A debugger no longer forces the interpreter: compiled code stops at
-    // the same statements (Instruction::stopSite, Op::CheckDebugStatement)
-    // and the debugger reads and writes its slots (buildDebugFrames).
-    bool useBytecodeVm() const { return bytecodeVmEnabled(); }
     bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 
     // Read accessor for inResolvePass_ (private, below) -- Op::CallChildren's

@@ -984,7 +984,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                                                                       site.calleeName, callArgs, *site.callNode));
                         ++f.pc;
                     } else {
-                        const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupOrCompileChunk(*site.decl) : nullptr;
+                        const CompiledChunk* calleeChunk = ev.lookupOrCompileChunk(*site.decl);
                         if (calleeChunk && site.hasArgPlan) {
                             warnPlannedArgs(ev, site, argCount);
                             // The hot path: bind straight off this frame's own
@@ -1035,7 +1035,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         const oscad::FunctionLiteral& funcNode = *closure.node;
                         BoundArgs bound = buildBoundArgs(ev, site, args, argCount, funcNode.parameters);
                         f.stack.resize(argBase - 1); // also drops the callee
-                        const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupCompiledLiteralChunk(funcNode) : nullptr;
+                        const CompiledChunk* calleeChunk = ev.lookupCompiledLiteralChunk(funcNode);
                         if (calleeChunk) {
                             const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
                             pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
@@ -1090,7 +1090,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     std::optional<EvalContext> hopCtx =
                         thisFrameBracketed ? ev.isolatedCallCtxFor(*site.decl, ctx) : std::nullopt;
                     const CompiledChunk* calleeChunk =
-                        (thisFrameBracketed && hopCtx && ev.useBytecodeVm()) ? ev.lookupOrCompileChunk(*site.decl) : nullptr;
+                        (thisFrameBracketed && hopCtx) ? ev.lookupOrCompileChunk(*site.decl) : nullptr;
                     if (calleeChunk) {
                         ev.recordTailCallHop(site.calleeName, *site.decl, &site.callNode->position(), f.tailHopGuard);
                         f.chunk = calleeChunk;
@@ -1122,7 +1122,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             f.stack.resize(argBase);
                         }
                         const CompiledChunk* fallbackChunk =
-                            ev.useBytecodeVm() ? ev.lookupOrCompileChunk(*site.decl) : nullptr;
+                            ev.lookupOrCompileChunk(*site.decl);
                         if (fallbackChunk) {
                             const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
                             pushBracketedCallFrame(ev, *fallbackChunk, *site.decl, site.calleeName,
@@ -1159,7 +1159,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         std::optional<EvalContext> hopCtx = thisFrameBracketed
                                                                  ? ev.isolatedCallCtxFor(funcNode, ctx, capturedLetTrail(closure))
                                                                  : std::nullopt;
-                        const CompiledChunk* calleeChunk = (thisFrameBracketed && hopCtx && ev.useBytecodeVm())
+                        const CompiledChunk* calleeChunk = (thisFrameBracketed && hopCtx)
                                                                 ? ev.lookupCompiledLiteralChunk(funcNode)
                                                                 : nullptr;
                         if (calleeChunk) {
@@ -1177,7 +1177,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             applyCompiledDefaultsToFrame(ev, *calleeChunk, f);
                         } else {
                             const CompiledChunk* fallbackChunk =
-                                ev.useBytecodeVm() ? ev.lookupCompiledLiteralChunk(funcNode) : nullptr;
+                                ev.lookupCompiledLiteralChunk(funcNode);
                             if (fallbackChunk) {
                                 const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
                                 pushBracketedCallFrame(ev, *fallbackChunk, funcNode, "<function literal>",
@@ -1257,7 +1257,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     EvalContext childCtx = ev.buildModuleChildCtx(*site.decl, *site.callNode, ctx, std::move(bound));
                     ev.treeStack_.emplace_back();
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupOrCompileModuleChunk(*site.decl) : nullptr;
+                    const CompiledChunk* calleeChunk = ev.lookupOrCompileModuleChunk(*site.decl);
                     if (calleeChunk) {
                         pushBracketedModuleFrame(ev, *calleeChunk, *site.decl, childCtx, &site.callNode->position(),
                                                   randsBefore, *site.callNode);
@@ -1299,7 +1299,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ev.buildModuleChildCtx(decl, *call, ctx, std::move(bound), capturedLetTrail(*m));
                     ev.treeStack_.emplace_back();
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupOrCompileModuleChunk(decl) : nullptr;
+                    const CompiledChunk* calleeChunk = ev.lookupOrCompileModuleChunk(decl);
                     if (calleeChunk) {
                         pushBracketedModuleFrame(ev, *calleeChunk, decl, childCtx, &call->position(), randsBefore, *call,
                                                  frameName);
@@ -1348,7 +1348,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // Pass gate is load-bearing, not defensive -- the
                     // chunk cache is pass-scoped; see inResolvePass()'s
                     // own doc comment (evaluator.hpp).
-                    const CompiledChunk* chunk = (ev.useBytecodeVm() && ev.inResolvePass())
+                    const CompiledChunk* chunk = ev.inResolvePass()
                                                      ? ev.lookupOrCompileChildrenListChunk(fwd->nodes)
                                                      : nullptr;
                     if (chunk) {

@@ -671,9 +671,7 @@ TEST(BytecodeCompiler, ClosureWithDollarParameterNowCompilesToo) {
 // position or not -- recursed genuinely (runChunk -> evalUserFunctionFromBound
 // -> evalUserFunctionCore -> runCompiledFunctionFromBound -> runChunk),
 // growing the real C++ stack once per OpenSCAD-level call; these are the
-// tests that prove the VM path specifically needed its own fix, not just
-// Phase A's interpreter-side one (a script forcing OSCAD_BYTECODE_VM=0 was
-// already covered there).
+// tests that prove the VM path specifically needed its own fix.
 
 TEST(BytecodeCompiler, DeepSelfTailRecursionUnderVmDoesNotOverflowTheNativeStack) {
     const std::string script = "function sum(n, acc=0) = n == 0 ? acc : sum(n - 1, acc + n);\necho(sum(500000));";
@@ -724,10 +722,7 @@ TEST(BytecodeCompiler, InfiniteTailRecursionUnderVmHitsTheIterationCapWithABound
     // `loop`'s body (a plain PrimaryCall in tail position, no echo/assert)
     // compiles cleanly, so this exercises Op::CallFnTail's own runtime
     // isolation/chunk check and runCompiledFunctionTrampoline's loop
-    // directly -- unlike a script using assert()/echo() in the chain
-    // (those node kinds never compile at all, see compileExpr's own
-    // default case, so a function using either always falls back to the
-    // interpreter's own trampoline regardless of OSCAD_BYTECODE_VM).
+    // directly.
     Evaluator ev;
     auto ast = parseSrc("function loop(n) = loop(n + 1);\nresult = loop(0);");
     auto scope = oscad::buildScopes(ast);

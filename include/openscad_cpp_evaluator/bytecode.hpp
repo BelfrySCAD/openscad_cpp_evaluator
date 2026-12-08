@@ -498,7 +498,7 @@ enum class Op {
     // can't compile inline; instead the handler resolves the list at
     // RUNTIME, looks up/compiles its chunk (the same
     // childrenListChunkCache_ tryRunCompiledChildren uses, via
-    // lookupOrCompileChildrenListChunk -- gated on useBytecodeVm() &&
+    // lookupOrCompileChildrenListChunk -- gated on
     // inResolvePass_, the cache is pass-scoped), and pushes it onto
     // vmCallStack_ directly, mirroring Op::CallModule's own zero-native-
     // call push -- but with a THIRD frame shape: splice-owning like a
