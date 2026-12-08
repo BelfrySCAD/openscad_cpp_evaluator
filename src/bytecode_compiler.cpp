@@ -373,7 +373,7 @@ public:
             size_t start = startPc;
             for (size_t pc = startPc; pc < out.size(); ++pc) {
                 const Op op = out[pc].op;
-                if ((op == Op::StoreLocal || op == Op::StoreLocalAndLet || op == Op::IterNext) &&
+                if ((op == Op::StoreLocal || op == Op::IterNext) &&
                     out[pc].a == static_cast<int>(i)) {
                     start = pc + 1;
                     break;
@@ -1978,7 +1978,7 @@ public:
     // with "unknown variable" (confirmed wrong against real OpenSCAD.app
     // directly, not just an internal inconsistency).
     //
-    // No Op::IterReset needed any more: since Materialize now runs exactly
+    // No separate index reset is needed: since Materialize now runs exactly
     // once per entry into this dimension's own block (not once total),
     // its own index-reset (see that op's own doc comment) already covers
     // "restart this dimension for the next outer binding" -- the OLD

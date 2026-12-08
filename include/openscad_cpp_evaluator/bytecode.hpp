@@ -55,10 +55,6 @@ enum class Op {
     // plain LoadFree here doubled that up into two warnings for one
     // genuinely-unknown callee.
     LoadFreeNoWarn, // a = name pool index
-    // a = slot index, b = name pool index (pops). Stores into BOTH the slot
-    // and ctx.let_. No longer emitted: its only producer, the separately
-    // compiled assignment block, was removed along with the AST interpreter.
-    StoreLocalAndLet,
     Range,          // pops step, pops end, pops start (pushed in that order); pushes applyRange(start, end, step)
     Index,          // pops idx, pops obj, pushes applyIndexAccess(obj, idx)
     Member,         // a = name pool index (member name); pops obj, pushes applyMemberAccess(obj, name)
@@ -101,16 +97,6 @@ enum class Op {
     // earlier one's current value (e.g. `[for (p=[1:N], pt=f(p)) pt]`),
     // matching real OpenSCAD.app's verified behavior.
     IterMaterialize, // pops one Value (the assignment's RHS), expandIterable()s it into iterLists[a], resets its index
-    // Resets iterLists[a]'s index to 0 WITHOUT re-materializing. UNREACHABLE
-    // as of the materialize-inside-the-nesting fix above: re-materializing
-    // on every dimension re-entry already resets the index as a side
-    // effect (see IterMaterialize's own doc comment), so there's no longer
-    // a "reset without re-materializing" case left to reach for either
-    // ListCompFor (compileListElement) or ModularFor (compileForLoop).
-    // Left defined rather than removed in the same change -- a distinct,
-    // lower-risk cleanup (same convention as LoadUpvalue's own doc
-    // comment, above).
-    IterReset,
     IterNext,        // a = loop-variable slot, b = iterList id, c = jump target for exhaustion: if iterLists[b] has a
                      // next value (at its current index), write it to slots[a], advance the index, fall through;
                      // else jump to c (index is left as-is; the next IterMaterialize for this id will restart it)
@@ -1072,7 +1058,7 @@ struct CompiledChunk {
     };
     std::vector<StopSite> stopSites;
     // Count of distinct ListCompFor-assignment iterLists allocated across
-    // this whole chunk (see IterMaterialize/IterReset/IterNext) -- runChunk
+    // this whole chunk (see IterMaterialize/IterNext) -- runChunk
     // sizes its own native iterLists/iterIndex scratch vectors to this.
     int numIterLists = 0;
 

@@ -333,7 +333,7 @@ TEST(BytecodeCompiler, ZeroStepRangeIterationYieldsNothing) {
 TEST(BytecodeCompiler, MultiAssignmentForClauseIteratesCartesianProduct) {
     // The genuinely new hazard for this phase: TWO assignments in one
     // `for(...)` -- nested iteration where the inner dimension must fully
-    // restart (IterReset, not IterMaterialize again) on every outer step.
+    // restart on every outer step.
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [0:1], j = [0:1]) [i, j]];\necho(f());"),
               "ECHO: [[0, 0], [0, 1], [1, 0], [1, 1]]");
 }
@@ -1330,7 +1330,7 @@ TEST(ModuleBodyCompiles, IntersectionForWrappedRecursionSucceedsWellPastTheOldNa
 
 // Nested (2-dimensional) cartesian product, compiled -- proves
 // compileIntersectionForLoop's reuse of compileForLoop's own multi-
-// dimension IterReset/ForIterNext/ForIterEnd scaffold is correct for MORE
+// dimension ForIterNext/ForIterEnd scaffold is correct for MORE
 // than one dimension, not just the single-assignment shape every other
 // existing intersection_for test uses. i in {0,1}, j in {0,1} -> 4 total
 // iterations, each contributing exactly one echo() call.
