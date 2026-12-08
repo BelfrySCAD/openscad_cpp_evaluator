@@ -659,9 +659,9 @@ TEST(ExprEvalIndexing, ListSwizzleWComponent) {
 TEST(ExprEvalCommentedExpr, LeadingCommentDoesNotAffectValue) {
     // Only reachable when the AST was parsed with includeComments=true
     // (getASTFromString's default is false, which every other test in this
-    // file relies on implicitly via exprSrc/parseSrc) -- evalExpr's own
-    // CommentedExpr case just unwraps and re-evaluates the inner
-    // expression, otherwise untested anywhere in this suite.
+    // file relies on implicitly via exprSrc/parseSrc) -- a CommentedExpr
+    // just unwraps to the inner expression, otherwise untested anywhere in
+    // this suite.
     auto ast = oscad::getASTFromString("x = /* c */ 1;\n", /*includeComments=*/true);
     auto scope = oscad::buildScopes(ast);
     Evaluator ev;

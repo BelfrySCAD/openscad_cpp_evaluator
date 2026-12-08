@@ -108,7 +108,7 @@ TEST(ModuleRef, WarnsAboutAnUnknownName) {
 }
 
 TEST(ModuleRef, WorksInsideFunctionsAndModules) {
-    // Compiled bodies: a reference is a constant, a literal is interpreted.
+    // References and a literal, used inside function and module bodies.
     EXPECT_EQ(outputOf("module box(s) cube(s);\n"
                        "function pick(i) = [module box, module_ref(\"cube\"), module(s) { cube(3*s); }][i];\n"
                        "module run(i) { m = pick(i); m(1); }\n"
@@ -153,7 +153,7 @@ TEST(ModuleLiteral, CapturesSlotLocalsOnTheVm) {
 }
 
 // A leaf builtin module call gets its own op, its resolve function found at
-// compile time, instead of handing the statement to the interpreter.
+// compile time.
 TEST(ModuleBodyCompiles, BuiltinModuleCallsGetTheirOwnOp) {
     auto ast = parseSrc("module m(r) { cube(r); polygon([[0, 0], [1, 0], [0, 1]]); text(\"a\"); nope(); }");
     auto scope = oscad::buildScopes(ast);
@@ -172,7 +172,7 @@ TEST(ModuleBodyCompiles, BuiltinModuleCallsGetTheirOwnOp) {
 
 // Recursion through a module value is as deep on the VM as through a named
 // module (Op::CallModuleValue): it used to stop at kMaxUserCallDepth (30),
-// every hop a native call. The interpreter still caps both alike.
+// every hop a native call.
 TEST(ModuleRef, RecursesAsDeepAsANamedModuleOnTheVm) {
     EXPECT_EQ(outputOf("m = module(self, n) { if (n > 0) self(self, n - 1); else echo(parent_module(0)); };\n"
                        "module via(n) { r = module via; if (n > 0) r(n - 1); else echo(\"ref\"); }\n"

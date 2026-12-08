@@ -10,9 +10,9 @@
 // against a real OpenSCAD 2022.08.22 run of the same script -- same message
 // text, same set of calls warned about.
 //
-// User calls bind through buildBoundArgs/bindAstArgsIntoFrame, and
-// the transform/color/hull/extrude/CSG builtins bypass evalModularCall
-// entirely once compiled (Op::PushBuiltinWrap/Op::PushCsgWrap). Any of those
+// User calls bind through buildBoundArgs, and the transform/color/hull/
+// extrude/CSG builtins bypass callBuiltinModule entirely
+// (Op::PushBuiltinWrap/Op::PushCsgWrap). Any of those
 // paths missing the check is exactly the bug this file exists to catch.
 using namespace oscadeval;
 using namespace oscadeval::test;
@@ -50,9 +50,8 @@ TEST(UnexpectedArgs, UserFunctionNamedArgNotAParameter) {
     EXPECT_NE(w[0].find("WARNING: variable \"y\" not specified as parameter"), std::string::npos);
 }
 
-// A call from inside another function is the case the bytecode VM's own
-// Op::CallFn path (buildBoundArgs) handles, distinct from the top-level
-// entry (bindAstArgsIntoFrame).
+// A call from inside another function, through the VM's Op::CallFn
+// (buildBoundArgs).
 TEST(UnexpectedArgs, NestedUserFunctionCallStillWarns) {
     auto w = warningsFor("function inner(n=1) = n; function outer(k) = inner(n=k, bogus=1); echo(outer(2));");
     ASSERT_EQ(w.size(), 1u);
@@ -93,9 +92,9 @@ TEST(UnexpectedArgs, BuiltinPrimitiveWarns) {
     EXPECT_NE(w[0].find("WARNING: variable \"bogus\" not specified as parameter"), std::string::npos);
 }
 
-// The transform/color/hull/CSG family never reaches evalModularCall once
-// the bytecode compiler turns it into Op::PushBuiltinWrap/Op::PushCsgWrap
-// -- the whole point of running these VM-on as well.
+// The transform/color/hull/CSG family never reaches callBuiltinModule:
+// the bytecode compiler turns it into Op::PushBuiltinWrap/Op::PushCsgWrap,
+// which must warn too.
 TEST(UnexpectedArgs, BuiltinsWithChildrenWarnOnBothPaths) {
     EXPECT_TRUE(has(warningsFor("translate([1,0,0], junk=1) cube(1);"), "variable \"junk\""));
     EXPECT_TRUE(has(warningsFor("color(\"red\", junk=1) cube(1);"), "variable \"junk\""));

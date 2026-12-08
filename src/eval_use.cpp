@@ -35,8 +35,8 @@ std::string normalPath(const std::string& p) {
 }
 
 // Each file's top-level list, merged before any scope is built (see
-// mergeReassignments, reassign.hpp), so the interpreter, the compiled VM
-// and the scope tables all see one assignment per name. This is where an
+// mergeReassignments, reassign.hpp), so the compiler, the VM and the scope
+// tables all see one assignment per name. This is where an
 // include<>'d library's defaults meet the main file's overrides.
 //
 // Warnings follow parser.y's rules exactly. The deliberate silence is the

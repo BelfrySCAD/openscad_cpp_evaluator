@@ -65,10 +65,10 @@ const std::unordered_map<std::string_view, GenerateFn>& generateDispatch();
 const std::vector<std::string>* builtinParamNames(const std::string& name);
 
 // builtinParamNames + warnUnexpectedArgs for one builtin module call. Must
-// be invoked from EVERY path a builtin call can take: evalModularCall
-// (interpreter, and Op::NativeStatement) plus the bytecode VM's own
-// Op::PushBuiltinWrap/Op::PushCsgWrap handlers, which bypass
-// evalModularCall entirely for the transform/color/hull/extrude/CSG family.
+// be invoked from EVERY path a builtin call can take: callBuiltinModule
+// plus the bytecode VM's own Op::PushBuiltinWrap/Op::PushCsgWrap handlers,
+// which bypass callBuiltinModule for the transform/color/hull/extrude/CSG
+// family.
 // Silently does nothing for a node that isn't a ModularCall (a `#`/`%`/`!`
 // modifier shares BuiltinWrapSite but carries no arguments).
 void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ASTNode& callNode);

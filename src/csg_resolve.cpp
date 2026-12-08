@@ -71,8 +71,8 @@ void Evaluator::warnUnknownModule(const std::string& name, const oscad::ModularC
     if (echoFn_) echoFn_(msg);
 }
 
-// The builtin half of evalModularCall, given the resolve function. Also
-// what Op::CallBuiltinModule calls, the compiler having found it already.
+// Runs one builtin module call, given its resolve function: what
+// Op::CallBuiltinModule calls, the compiler having found it already.
 void Evaluator::callBuiltinModule(ResolveFn fn, const std::string& name, const oscad::ModularCall& node,
                                   EvalContext& ctx) {
     treeStack_.emplace_back();

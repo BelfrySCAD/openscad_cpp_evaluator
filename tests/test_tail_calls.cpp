@@ -36,7 +36,7 @@ TEST(TailCalls, DeepSelfTailRecursionDoesNotOverflowTheNativeStack) {
     // n*(n+1)/2 via an accumulator-style tail call -- the recursive call
     // IS the ternary's whole false-branch, a genuine tail position. Before
     // this trampoline existed, this depth reliably segfaulted (real C++
-    // recursion through evalUserFunctionCore/evalExpr, ~5-6 native frames
+    // recursion, ~5-6 native frames
     // per OpenSCAD-level call).
     const std::string script = "function sum(n, acc=0) = n == 0 ? acc : sum(n - 1, acc + n);\necho(sum(200000));";
     // n*(n+1)/2 = 20000100000 -- OpenSCAD's own number formatting switches
@@ -54,7 +54,7 @@ TEST(TailCalls, MutualTailRecursionAtDepthDoesNotOverflowTheNativeStack) {
 
 TEST(TailCalls, ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves) {
     // g's own tail call is lexically nested inside make's body -- a
-    // closure over `x`. tryTailStepFor must NOT trampoline this hop
+    // closure over `x`. The VM's tail call must NOT trampoline this hop
     // (callCtxFor's usedChildCtx==true): this port's closure lookup
     // (findUpvalue) walks CallStackFrame::upvalueParent as an index chain
     // across distinct call-stack slots, and collapsing this into the
@@ -74,8 +74,7 @@ TEST(TailCalls, LetLetLetChainWithinOneTailStepKeepsEveryLevelReadable) {
     // chain, each opening a new (non-isolated) trail level -- regression
     // test for the "reused ctx variable destroys an ancestor level's
     // shared_ptr, popping bindings a later step still needs" bug fixed
-    // alongside this trampoline (see evalFunctionBodyTrampoline's own
-    // `chain` comment). Every let()-bound name must stay readable by the
+    // alongside the original tail-call trampoline. Every let()-bound name must stay readable by the
     // final body expression regardless of how many Let unwraps preceded it.
     const std::string script = "function f() = let(a = 1) let(b = 2) let(c = 3) a + b + c;\necho(f());";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 6");
@@ -145,9 +144,9 @@ TEST(TailCalls, InfiniteTailRecursionErrorMentionsTheFunctionName) {
 }
 
 TEST(TailCalls, InfiniteTailRecursionHitsTheCapInBoundedWallTime) {
-    // Regression tripwire for issue #50: evalFunctionBodyTrampoline's own
-    // `chain` (every hop's EvalContext, kept alive for $-var ancestry --
-    // see its own doc comment) used to rely on std::vector<EvalContext>'s
+    // Regression tripwire for issue #50: the tail-call trampoline's own
+    // `chain` (every hop's EvalContext, kept alive for $-var ancestry)
+    // used to rely on std::vector<EvalContext>'s
     // OWN destructor to tear itself down, whose element-destruction order
     // is unspecified by the standard. libstdc++ (GCC) and, per CI evidence,
     // MSVC destroy front-to-back -- the adversarial order for

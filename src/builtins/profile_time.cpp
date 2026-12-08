@@ -26,7 +26,7 @@ std::string profileLabel(const Value& label, const oscad::Position& pos) {
 
 // profile_time([label]) { ... } -- resolves its children like render() does.
 // The script-time clock is NOT here but around this call in
-// Evaluator::evalModularCall, so it covers argument evaluation and every
+// Evaluator::callBuiltinModule, so it covers argument evaluation and every
 // child alike; the geometry time is taken in generateTreeImpl. The label
 // goes into params (it is constant, so it costs the cache nothing).
 CSGParams resolveProfileTime(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {

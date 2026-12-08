@@ -87,12 +87,10 @@ void planCallSiteArgs(CompiledChunk::CallSite& site,
 }
 
 
-// Thrown by compileExpr wherever it hits a construct this phase doesn't
-// compile yet -- tryCompileFunction catches it and returns nullopt (falls
-// back to the ordinary AST interpreter for that whole function). Doubling
-// compilation itself as the compilability check (rather than a separate
-// pre-scan switch) means there's only one NodeKind dispatch to keep in sync
-// with evalExpr's own, not two that could silently drift apart.
+// Thrown by compileExpr wherever it hits a construct it has no case for --
+// the tryCompile* entry points catch it and return nullopt, which the
+// Evaluator reports as an internal error (cannotCompile). A safety net:
+// every construct is expected to compile.
 struct NotCompilable {};
 
 // Mirrors expr_eval.cpp's own (anonymous-namespace, not shared) helper of
@@ -155,8 +153,8 @@ void bubbleEscapingCaptures(const CompiledChunk::ClosureSite& site, const oscad:
 // can't resolve statically. For any of those, Evaluator::evalIdentifier's
 // own ctx.scope->lookupVariable() fallback re-evaluates the let-binding's
 // RHS FRESH on every single call, producing a new Closure whose
-// capturedLet is THIS invocation's own ctx.let_ (see expr_eval.cpp's
-// FunctionLiteral case) rather than a stable snapshot -- registering such
+// capturedLet is THIS invocation's own ctx.let_ rather than a stable
+// snapshot -- registering such
 // a chunk for compiled invocation would still be functionally correct,
 // but each recursive call's own capturedLet->openChild() then nests ONE
 // level deeper than the last (confirmed empirically: an O(n) list
@@ -354,7 +352,7 @@ public:
     // Marks out[at] as the start of a statement-level debug stop at `node`
     // (see Instruction::stopSite). Called after the node's code is emitted,
     // so an enclosing node, marked later, goes first in a shared
-    // instruction's chain, as the interpreter stops at it first.
+    // instruction's chain, so it stops first.
     void markStop(std::vector<Instruction>& out, size_t at, const oscad::ASTNode& node) {
         if (at >= out.size()) return;
         chunk_.stopSites.push_back({&node, out[at].stopSite});
@@ -391,9 +389,8 @@ public:
     // function statically -- "maybe it's a closure value") -- same name
     // resolution either way, only the terminal free-variable fallback
     // differs: an ordinary read always warns on a genuinely unknown name
-    // (LoadFree), but the callee probe must not (LoadFreeNoWarn) --
-    // mirrors evalFunctionCall's own `evalIdentifier(..., warnIfUndef)`
-    // split exactly (user_calls.cpp). See LoadFreeNoWarn's own doc comment,
+    // (LoadFree), but the callee probe must not (LoadFreeNoWarn). See
+    // LoadFreeNoWarn's own doc comment,
     // bytecode.hpp, for the double-warning bug this fixes.
     void compileIdentifierLoad(const std::string& name, const oscad::Position& pos, std::vector<Instruction>& out,
                                 CompileScope& scope, bool warnIfUndef) {
@@ -416,9 +413,7 @@ public:
 
     // Walks `enclosing_` from innermost (back()) to outermost, looking for
     // a level whose own CompileScope resolves `name` -- the first (most
-    // deeply nested, i.e. most recently active at runtime) match wins,
-    // mirroring how the interpreter's own trail-ancestry lookup would
-    // naturally resolve to the innermost active binding too.
+    // deeply nested, i.e. most recently active at runtime) match wins.
     std::optional<CompiledChunk::UpvalueRef> resolveEnclosing(const std::string& name) const {
         for (auto it = enclosing_.rbegin(); it != enclosing_.rend(); ++it) {
             if (auto slot = it->scope->resolve(name)) return CompiledChunk::UpvalueRef{it->decl, *slot, name};
@@ -461,7 +456,7 @@ public:
         if (isStatementStop(node, out)) markStop(out, at, node);
     }
 
-    // The expression nodes the interpreter stops at as statements (not
+    // The expression nodes the debugger stops at as statements (not
     // expr-level): a ternary, an echo()/assert() expression, and a call to
     // a user function or function value (builtins get none). A let's
     // assignments are marked in its own case.
@@ -726,16 +721,11 @@ public:
                 return;
             }
             // A call whose callee statically resolves (by name, at compile
-            // time) to either a builtin function or a user
-            // FunctionDeclaration found via this chunk's own enclosing
-            // scope -- everything else (a dynamic function-literal-value
-            // call, `import`/`object()`'s own special raw-argument-order
-            // handling, an unresolvable name) bails compilation of the
-            // WHOLE containing function, matching evalFunctionCall's own
-            // precedence order exactly (checked in the same sequence here
-            // as there) rather than silently falling back per-call-site,
-            // which would require a runtime "was this actually resolvable"
-            // branch this phase doesn't build.
+            // time) to import(), a user FunctionDeclaration found via this
+            // chunk's own enclosing scope, or a builtin function -- in that
+            // order -- is a static call; anything else (a function-literal
+            // value, an unresolvable name, a computed callee) is resolved
+            // at runtime by Op::CallDynamic.
             case NodeKind::PrimaryCall: {
                 auto& n = static_cast<const oscad::PrimaryCall&>(node);
                 const auto* leftId = (n.left->kind() == NodeKind::Identifier)
@@ -749,10 +739,8 @@ public:
                     const std::string& calleeName = leftId->name;
                     site.calleeName = calleeName; // also Op::CallDynamic's own "unknown function" warning text
                     if (calleeName == "import") {
-                        // Not in isBuiltinFunctionName's table (special-
-                        // cased earlier in evalFunctionCall, bypassing the
-                        // builtin dispatch table entirely) -- needs its
-                        // own flag. Runtime dispatch: bytecode_vm.cpp's
+                        // Not in isBuiltinFunctionName's table -- needs
+                        // its own flag. Runtime dispatch: bytecode_vm.cpp's
                         // CallFn handler calls importAsValue instead of
                         // evalBuiltinFunction when isImport is set.
                         site.isImport = true;
@@ -762,12 +750,7 @@ public:
                                userFn && userFn->kind() == NodeKind::FunctionDeclaration) {
                         // A user-defined function SHADOWS a same-named
                         // builtin, so this lookup runs BEFORE the builtin
-                        // table -- the same reordering as
-                        // evalFunctionCall's (user_calls.cpp), and it has
-                        // to happen here too: this decision is baked in at
-                        // COMPILE time, so leaving the builtin test first
-                        // would keep the bug on the default engine no
-                        // matter what the interpreter does.
+                        // table. The decision is baked in at COMPILE time.
                         site.decl = static_cast<const oscad::FunctionDeclaration*>(userFn);
                         isStatic = true;
                     } else if (isBuiltinFunctionName(calleeName)) {
@@ -802,9 +785,7 @@ public:
                     // (e.g. `let(g = function(y) y + x) g(5)`, the whole
                     // reason closures need this to be reachable at all --
                     // see this file's own module notes) or any other
-                    // computed callee expression. Mirrors
-                    // evalFunctionCall's own function-literal-value-probe
-                    // fallback exactly, including that its "unknown
+                    // computed callee expression. The "unknown
                     // function" warning only ever names the callee when it
                     // WAS a plain identifier (site.calleeName stays empty
                     // otherwise) -- see Op::CallDynamic's own runtime
@@ -813,17 +794,15 @@ public:
                     //
                     // A bare-identifier callee (leftId) goes through
                     // compileIdentifierLoad directly with warnIfUndef=false
-                    // (LoadFreeNoWarn for the free-variable fallback,
-                    // matching evalFunctionCall's own
-                    // evalIdentifier(..., /*warnIfUndef=*/false) probe) --
+                    // (LoadFreeNoWarn for the free-variable fallback) --
                     // NOT the generic compileExpr(*n.left, ...), which
                     // would use plain Identifier compilation (LoadFree,
                     // warnIfUndef=true) and double up "unknown variable"
                     // on top of CallDynamic's own "unknown function"
                     // warning for a genuinely unresolvable name. Anything
                     // else (index/member access, another call's result)
-                    // has no such special-cased probe in the interpreter
-                    // either -- ordinary compileExpr, whatever warnings
+                    // has no such special-cased probe -- ordinary
+                    // compileExpr, whatever warnings
                     // THAT naturally produces.
                     if (leftId) {
                         compileIdentifierLoad(leftId->name, leftId->position(), out, scope, /*warnIfUndef=*/false);
@@ -832,17 +811,13 @@ public:
                     }
                 }
 
-                // is_undef(name) probes rather than reads -- the same quiet
-                // load the interpreter uses (Evaluator::undefProbeTarget),
-                // so the two engines agree on which reads warn.
+                // is_undef(name) probes rather than reads -- a quiet load
+                // (Evaluator::undefProbeTarget picks the identifier).
                 //
                 // Only when the call resolves to the BUILTIN, though. A
                 // user function named is_undef shadows it (site resolution
                 // above) and evaluates its argument the ordinary way,
-                // warnings included -- which is what OpenSCAD does. The
-                // interpreter gets this for free by testing the probe
-                // inside its builtin branch; here the two are separate, so
-                // the condition has to be spelled out.
+                // warnings included -- which is what OpenSCAD does.
                 const oscad::Identifier* undefProbe =
                     site.isBuiltin ? Evaluator::undefProbeTarget(n) : nullptr;
                 if (undefProbe) {
@@ -1066,7 +1041,7 @@ public:
             }
 
             case NodeKind::AssertOp: {
-                // Only the condition unless it fails -- see Evaluator::evalAssert.
+                // Only the condition unless it fails -- see compileAssert.
                 auto& n = static_cast<const oscad::AssertOp&>(node);
                 compileAssert(n.arguments, n, nullptr, out,
                               [&](const oscad::Expression& e) { compileExpr(e, out, scope); }); // never tail
@@ -1140,21 +1115,13 @@ public:
 
             default:
                 // Safety net for any Expression NodeKind without its own
-                // case above -- falls back to the interpreter for the
-                // whole containing function, same as always. Not
-                // maintained as an exhaustive list of exclusions in this
-                // comment (that list has gone stale before -- see git
-                // history); every construct known to matter as of this
-                // writing (including echo()/assert()/import()/object(),
-                // previously excluded here) now has its own case.
+                // case above: an internal error (see NotCompilable).
                 throw NotCompilable{};
         }
     }
 
-    // Mirrors Evaluator::evalListElement's own per-clause dispatch exactly
-    // (same 6 NodeKind cases, same recursive structure) -- but rather than
-    // returning/appending into a caller-supplied `vector<Value>&`, every
-    // case here emits bytecode that appends into whichever ACCUM_OPEN
+    // One list-comprehension element, per clause kind -- every case emits
+    // bytecode that appends into whichever ACCUM_OPEN
     // accumulator is currently topmost at runtime (see bytecode.hpp's own
     // Accum*/Iter* opcode comments). Called once per top-level element of
     // a ListComprehension that contains at least one real clause (see
@@ -1175,9 +1142,9 @@ public:
                 // recursive call below), so it naturally re-executes once
                 // per outer binding, resolved against `scope` with every
                 // OUTER dimension's own slot already declared -- see
-                // compileForLoop's own doc comment (this file) / evalFor's
-                // (stmt_eval.cpp) for the full "verified against real
-                // OpenSCAD.app" rationale. This used to evaluate every
+                // compileForLoop's own doc comment (this file) for the
+                // "verified against real OpenSCAD.app" rationale. This used
+                // to evaluate every
                 // dimension's RHS exactly once, upfront, against the outer
                 // scope -- justified at the time by appeal to
                 // vector_element.hpp's own buildScope() "asymmetric with
@@ -1213,7 +1180,7 @@ public:
                     out.push_back(iterNext);
                     const size_t bindingAt = out.size();
                     emitDim(depth + 1);
-                    markStop(out, bindingAt, *assign); // after the binding, as the interpreter stops
+                    markStop(out, bindingAt, *assign); // stops after the binding
                     out.push_back({Op::Jump, static_cast<int>(loopStart), 0, nullptr});
                     out[iterNextIdx].c = static_cast<int>(out.size());
                 };
@@ -1227,15 +1194,12 @@ public:
                 scope.push();
                 const int cforFirstSlot = nextSlot_;
                 const size_t cforStart = out.size();
-                // One shared scope for the WHOLE loop (not per-iteration) --
-                // mirrors the interpreter's single `loopCtx` exactly, so a
-                // c-style for's own variables persist/mutate across
+                // One shared scope for the WHOLE loop (not per-iteration),
+                // so a c-style for's own variables persist/mutate across
                 // iterations instead of getting a fresh binding each time.
                 // Inits/incrs write via plain STORE_LOCAL unconditionally
-                // (never StoreDyn even for a $-prefixed name) -- matches
-                // the interpreter's own `loopCtx.let_->set(...)` call,
-                // which has no $-branch either (an asymmetry with LetOp
-                // this compiler reproduces rather than "fixes").
+                // (never StoreDyn even for a $-prefixed name) -- an
+                // asymmetry with LetOp kept deliberately.
                 for (const auto& assign : n.inits) {
                     const size_t initAt = out.size();
                     compileExpr(*assign->expr, out, scope);
@@ -1296,10 +1260,8 @@ public:
                     // never present in the init list, then have a LATER
                     // incr expression in the same list read it -- e.g.
                     // BOSL2's nurbs.scad: `inc_k = ...; kind = inc_k ? ...
-                    // : kind;` (verified against real OpenSCAD and this
-                    // port's own AST interpreter, evalListElement's
-                    // ListCompCFor case in expr_eval.cpp -- both handle it
-                    // correctly). The old assumption here ("incrs always
+                    // : kind;` (verified against real OpenSCAD). The old
+                    // assumption here ("incrs always
                     // reference an already-declared init name") was wrong
                     // and silently dereferenced a disengaged optional (UB)
                     // whenever it didn't hold. Declare a fresh slot on
@@ -1375,9 +1337,7 @@ public:
                 const oscad::ASTNode& inner = *n.body;
                 if (isListCompClauseKind(inner.kind())) {
                     // Flatten EVERY item the inner clause itself
-                    // contributes, individually -- mirrors `for (item :
-                    // evalListCompBody(inner, ctx)) appendEachInto(out,
-                    // item)` exactly; see AccumMergeEach's own doc comment
+                    // contributes, individually; see AccumMergeEach's own doc comment
                     // (bytecode.hpp) for why this can't be "close the inner
                     // accumulator as one ValueList then AccumAppendEach
                     // once" instead (that would flatten only one level,
@@ -1398,7 +1358,7 @@ public:
         }
     }
 
-    // Mirrors Evaluator::evalListCompBody exactly: a body that is itself a
+    // A list-comprehension clause's body: a body that is itself a
     // plain vector literal is compiled as ONE self-contained value (its own
     // nested accumulator, via compileExpr's ListComprehension case) and
     // appended as a single item; anything else recurses into
@@ -1457,8 +1417,8 @@ public:
     // tryCompileChildrenList's own doc comment, below, for the entry point
     // that needs this shape directly.
     void compileStatementList(const std::vector<const oscad::ASTNode*>& childrenIn, std::vector<Instruction>& out) {
-        // Reassignments merged first, as Evaluator::evalChildren does for the
-        // interpreted path: a list compiled inline here never reaches it.
+        // Reassignments merged first, as Evaluator::evalChildren does before
+        // compiling a list: a list compiled inline here never reaches it.
         const auto merged = mergeReassignments(childrenIn, &chunk_.reassignments);
         const std::vector<const oscad::ASTNode*>& children = merged ? *merged : childrenIn;
         std::vector<const oscad::ASTNode*> assignments;
@@ -1483,7 +1443,7 @@ public:
         out.push_back({Op::CloseExprScope, 0, 0, nullptr});
     }
 
-    // assert(), either form, mirroring Evaluator::evalAssert:
+    // assert(), either form:
     //     <condition> JumpIfFalse fail [AssertPass] Jump end
     //   fail: <every other argument, source order> AssertFail
     //   end:
@@ -1529,9 +1489,8 @@ public:
     // Op::CheckDebugStatement emitted first, mirroring ModularEcho/
     // ModularAssert's own pattern (both above) -- NOT Op::CallModule's own
     // lack of one: that omission is specific to a resolved USER MODULE
-    // call, whose own body statements each get their own check instead
-    // (mirrors evalUserModule's "no body-entry checkDebug of its own",
-    // evaluator.hpp). A builtin wrap statement isn't "control transferring
+    // call, whose own body statements each get their own check instead.
+    // A builtin wrap statement isn't "control transferring
     // to a declaration" the way a module call is -- it's a plain statement
     // representing real work happening HERE, exactly like echo/assert/
     // assignment, which is why those get their own checkpoint. Confirmed
@@ -1541,8 +1500,7 @@ public:
     // emitCheckDebug=false only for Kind::Measure: a render() EXPRESSION is
     // part of a statement whose own checkpoint has already fired, and a
     // CheckDebugStatement emitted here would run BEFORE Push sets
-    // measuring_ -- breaking parity with the interpreter's evalRenderExpr,
-    // which fires no checkpoint of its own either.
+    // measuring_.
     void emitBuiltinWrap(CompiledChunk::BuiltinWrapSite::Kind kind, const std::string& tagName,
                           const oscad::ASTNode& wrapperNode, const std::vector<const oscad::ASTNode*>& children,
                           std::vector<Instruction>& out, bool emitCheckDebug = true,
@@ -1558,9 +1516,8 @@ public:
         chunk_.builtinWrapSites.push_back(std::move(site));
         const int idx = static_cast<int>(chunk_.builtinWrapSites.size()) - 1;
         out.push_back({Op::PushBuiltinWrap, idx, 0, &wrapperNode.position()});
-        // The child block is its own scope -- same rule as an if-branch, and
-        // the interpreter gets it from resolveCallArgs' child ctx (see
-        // call_args.cpp). Opened INSIDE the Push/Pop bracket so that
+        // The child block is its own scope -- same rule as an if-branch.
+        // Opened INSIDE the Push/Pop bracket so that
         // Op::PopBuiltinWrap's own resolveCallArgs call still sees the
         // OUTER ctx: an assignment in the block must not feed back into the
         // operator's own arguments.
@@ -1603,9 +1560,8 @@ public:
     // analog of emitCsgWrap: same bracket (CsgWrapSite::hasArgs=false,
     // includeOpParam=false -- see that struct's own doc comment,
     // bytecode.hpp), but each "group" is one full loop ITERATION's own
-    // contribution instead of one top-level source STATEMENT's, mirroring
-    // resolveIntersectionFor's own two-level shape exactly (control.cpp):
-    // a cartesian-product loop over `node.assignments`, and at the
+    // contribution instead of one top-level source STATEMENT's: a
+    // cartesian-product loop over `node.assignments`, and at the
     // innermost base case, ONE currentTreeFrameSize()-delta group per full
     // iteration. Reuses compileForLoop's own cartesian-loop scaffold
     // verbatim (Op::NativeIterMaterialize/ForIterNext/ForIterEnd, each
@@ -1614,25 +1570,18 @@ public:
     // materialize-everything-upfront pass, is required for a later
     // dimension's range to see an earlier one's binding) -- Op::
     // ForIterNext's own ctx construction, `ctx.childCtx(nullptr,
-    // std::nullopt, ctx.childrenNodes, ctx.childrenCallerCtx)`, is exactly
-    // what resolveIntersectionFor's own recurse lambda does too
-    // (`parentCtx.childCtx(nullptr, std::nullopt, ctx.childrenNodes,
-    // ctx.childrenCallerCtx)`), since childrenNodes/childrenCallerCtx
-    // propagate unchanged through every nested childCtx either way --
+    // std::nullopt, ctx.childrenNodes, ctx.childrenCallerCtx)`, carries
+    // childrenNodes/childrenCallerCtx unchanged through every nested level --
     // just with Op::CsgGroupStart/CsgGroupEnd wrapped around the body
     // instead of a bare compileStatementList. The leading checkDebug is
-    // only emitted when node.body isn't empty, mirroring
-    // resolveIntersectionFor's own `if (!bodyNodes.empty())` guard
-    // exactly (unlike compileForLoop's own ModularFor sibling, which
-    // always emits one even for an empty body, against the FOR node
-    // itself as a fallback marker -- intersection_for has no such native
-    // fallback, so neither does this) -- but CsgGroupStart/CsgGroupEnd
-    // themselves are UNCONDITIONAL, since native measures a (possibly
-    // zero-size) group regardless of body emptiness.
+    // only emitted when node.body isn't empty (unlike compileForLoop's own
+    // ModularFor sibling, which always emits one even for an empty body,
+    // against the FOR node itself as a marker) -- but CsgGroupStart/
+    // CsgGroupEnd themselves are UNCONDITIONAL: a (possibly zero-size)
+    // group is measured regardless of body emptiness.
     // One CsgGroupStart/End bracket per child statement -- one boolean
     // operand each -- after the block's assignments. Shared by the boolean
-    // modules and intersection_for, mirroring resolveCsg/
-    // resolveIntersectionFor.
+    // modules and intersection_for.
     template <typename Stmts>
     void emitOperandGroups(const Stmts& stmts, std::vector<Instruction>& out) {
         std::vector<const oscad::ASTNode*> assignNodes;
@@ -1685,7 +1634,7 @@ public:
                     out.push_back({Op::NativeCheckDebugExprLevel, internNativeStatement(n.body.front().get()), 0, nullptr});
                 }
                 // One operand per child statement, intersected flat, as
-                // OpenSCAD does -- see resolveIntersectionFor.
+                // OpenSCAD does.
                 emitOperandGroups(n.body, out);
                 return;
             }
@@ -1711,9 +1660,8 @@ public:
     void compileOneStatement(const oscad::ASTNode& stmt, std::vector<Instruction>& out) {
         using oscad::NodeKind;
         // One coverage hit per statement execution, whichever way it is
-        // compiled below (inline or Op::NativeStatement -- the native path
-        // calls evalStatement directly, not evalChildren, so it does not
-        // count itself). Mirrors evalChildren's own coverHit.
+        // compiled below (inline or Op::NativeStatement); declarations get
+        // none.
         if (stmt.kind() != NodeKind::ModuleDeclaration && stmt.kind() != NodeKind::FunctionDeclaration) cover(out, &stmt);
         // A statement's own .scope() can differ from this whole chunk's
         // fixed scope_ member (e.g. a `use` statement earlier in the SAME
@@ -1742,8 +1690,8 @@ public:
         } scopeGuard(scope_, stmt, scopeTable_);
         switch (stmt.kind()) {
             // Pure declarations, no-ops at statement-eval time (already
-            // hoisted into scope by buildScopes()) -- matches evalStatement's
-            // own default case; not even worth a NativeStatement entry.
+            // hoisted into scope by buildScopes()) -- not even worth a
+            // NativeStatement entry.
             case NodeKind::ModuleDeclaration:
             case NodeKind::FunctionDeclaration:
                 return;
@@ -1752,15 +1700,7 @@ public:
             // CheckDebugStatement/StoreModuleVar/AssertPass+AssertFail's own doc
             // comments, bytecode.hpp), NOT a recursion-safety one (these
             // were never the risk Stage 2 targeted -- see NativeStatement's
-            // own doc comment). Assignment specifically closes a real
-            // regression: it used to get a genuinely optimized path
-            // (Evaluator::tryRunCompiledAssignmentBlock) via evalChildren's
-            // own native fallback loop, but tryRunCompiledChildren's
-            // broader whole-list compile (the NativeStatement-gap fix)
-            // ALWAYS succeeds first now, silently shadowing it -- every
-            // assignment fell back to generic Op::NativeStatement, one
-            // nested driveVm call per sub-expression via
-            // evalExprMaybeCompiled, instead of this inline form.
+            // own doc comment).
             case NodeKind::Assignment: {
                 auto& n = static_cast<const oscad::Assignment&>(stmt);
                 out.push_back({Op::CheckDebugStatement, internNativeStatement(&stmt), 0, nullptr});
@@ -1813,8 +1753,7 @@ public:
                 return;
             }
             case NodeKind::ModularLet: {
-                // Mirrors Evaluator::evalLetBlock (stmt_eval.cpp): the
-                // child scope opens FIRST, then each assignment's RHS is
+                // The child scope opens FIRST, then each assignment's RHS is
                 // compiled and stored in source order, so a later binding
                 // sees an earlier one -- `let(a=1, b=a+1) ...` binds b to
                 // 2, exactly as the let-EXPRESSION form does.
@@ -1826,9 +1765,7 @@ public:
                 // each uses the previous).
                 //
                 // No outer statement-level check for the let-block node
-                // itself (matches evalChildren's own ModularLet exclusion)
-                // -- each assignment gets its own, exactly like
-                // evalLetBlock's own per-assignment checkDebug. The body
+                // itself -- each assignment gets its own. The body
                 // (n.children) compiles inline, recursively, against the
                 // now-current child ctx.
                 auto& n = static_cast<const oscad::ModularLet&>(stmt);
@@ -1863,7 +1800,7 @@ public:
                 }
                 // A user module never shadows a builtin name in a way that
                 // reaches here -- the `resolved` check above already ruled
-                // that out (isBuiltin per evalModularCall's own comment).
+                // that out.
                 // So a name found in resolveDispatch() here is
                 // unambiguously the real C++ builtin. Detected by
                 // FUNCTION-POINTER identity against &resolveTransform/
@@ -1961,9 +1898,8 @@ public:
             // Op::CloseExprScope. An if-branch body is its own scope in
             // OpenSCAD -- assignments inside must not survive the closing
             // brace -- and the child ctx a let-BLOCK gets is exactly the
-            // one a branch needs, so the same opcode serves both (see
-            // branchScope, stmt_eval.cpp, for the interpreter's identical
-            // rule and the full reasoning). The scope is opened INSIDE the
+            // one a branch needs, so the same opcode serves both. The
+            // scope is opened INSIDE the
             // conditional jump's target range, so a branch that is not
             // taken never opens one, and each branch's own Close is the
             // last thing before the jump past its sibling.
@@ -2025,10 +1961,9 @@ public:
 
     // Cartesian nested loop over N assignments, unrolled into flat Jump-
     // based code at COMPILE time (bounded by the source's own for-clause
-    // count, always small -- never runtime-driven) rather than the
-    // interpreter's own runtime recursion (evalFor's `recurse(depth+1,
-    // ...)`, stmt_eval.cpp) -- but structurally mirroring that SAME
-    // recursion shape at compile time (emitDim, below), not a flat
+    // count, always small -- never runtime-driven) rather than runtime
+    // recursion -- but structurally recursive at compile time (emitDim,
+    // below), not a flat
     // "materialize every dimension, then loop every dimension" two-pass
     // shape (what used to be here): dimension d's own Op::
     // NativeIterMaterialize is emitted INSIDE dimension d-1's own loop
@@ -2042,9 +1977,7 @@ public:
     // shape evaluated every dimension's RHS before ANY variable was bound,
     // so a later dimension's own reference to an earlier one always failed
     // with "unknown variable" (confirmed wrong against real OpenSCAD.app
-    // directly, not just an internal inconsistency; see evalFor's own doc
-    // comment, stmt_eval.cpp, for the fuller story -- same bug, same fix
-    // shape, on the interpreter side).
+    // directly, not just an internal inconsistency).
     //
     // No Op::IterReset needed any more: since Materialize now runs exactly
     // once per entry into this dimension's own block (not once total),
@@ -2112,7 +2045,7 @@ bool compileFunctionLike(CompiledChunk& chunk, const oscad::Scope* staticScope, 
         // Identifier case's own $-check regardless of scope visibility.
         // Still occupies its declared POSITION among all parameters (see
         // bindCompiledArgs, bytecode_vm.cpp) for positional-argument
-        // matching, exactly like the interpreter's own bindArgs.
+        // matching, as bindArgs does.
         const bool isDyn = !p->name->name.empty() && p->name->name[0] == '$';
         const int slot = isDyn ? 0 : compiler.declareLocal(bodyScope, p->name->name);
         chunk.params.push_back(CompiledChunk::Param{p->name->name, slot, isDyn});

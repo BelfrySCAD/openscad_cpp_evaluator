@@ -38,9 +38,9 @@ std::string runCapturingEcho(const std::string& code) {
     return captured;
 }
 
-// With a debugger attached, compiled code stops at statements only: an
-// expression-level stop (a ternary's chosen branch, a list element...)
-// means something ran interpreted.
+// With a debugger attached, compiled code stops at statements only, so
+// any expression-level stop (a ternary's chosen branch, a list element...)
+// is a bug.
 void expectRunsCompiled(const std::string& code) {
     auto exprLevelStops = [&]() {
         int stops = 0;
@@ -82,8 +82,8 @@ TEST(BytecodeCompiler, TernaryAndShortCircuitLogicalOps) {
 // someone drops the JumpIfFalse/JumpIfTrue the compiler emits around the
 // right operand / untaken branch. test_expr_eval.cpp's own
 // RightSideNotEvaluatedWhenShortCircuited and OnlyChosenBranchEvaluates
-// cover that for the AST interpreter only. These two do it for the compiled
-// path, watching for a marker echo() from the side that must never run.
+// cover that at top level. These two do it inside a function body,
+// watching for a marker echo() from the side that must never run.
 TEST(BytecodeCompiler, ShortCircuitDoesNotEvaluateRightOperandCompiled) {
     const std::string defs = "function rhs() = echo(\"RHS RAN\") true;\n";
     // Left operand already decides it -- rhs() must stay unevaluated.
@@ -112,9 +112,8 @@ TEST(BytecodeCompiler, PlainListLiteralCompiles) {
 }
 
 TEST(BytecodeCompiler, ListLiteralWithRealComprehensionClauseStillBailsAndFallsBack) {
-    // `for` inside the vector is a real comprehension clause (deferred to
-    // the original Phase 3) -- this whole function must bail compilation
-    // and still produce the correct answer via the interpreter fallback.
+    // `for` inside the vector is a real comprehension clause; it compiles
+    // (it once bailed) and must produce the correct answer.
     EXPECT_EQ(runCapturingEcho("function mk(n) = [for (i = [0:n]) i * i];\necho(mk(3));"), "ECHO: [0, 1, 4, 9]");
 }
 
@@ -136,10 +135,8 @@ TEST(BytecodeCompiler, SelfReferentialParameterDefaultResolvesToUndef) {
     // Scope::lookupVariable finding nothing usable there (a
     // ParameterDeclaration) -- undef, so the ternary takes the 5. Silent:
     // is_undef() is a probe and does not warn about the name it asks about,
-    // matching the reference, which is silent for this exact script. This
-    // test's own point is that the compiled path reproduces the interpreter
-    // exactly; it used to assert a warning both engines emitted and the
-    // reference did not.
+    // matching the reference, which is silent for this exact script. It
+    // used to assert a warning the reference did not emit.
     EXPECT_EQ(runCapturingEcho("function foo(x = is_undef(x) ? 5 : x) = x;\necho(foo());"), "ECHO: 5");
     // Caller-supplied value: default expression never runs at all, so no
     // warning either.
@@ -168,10 +165,8 @@ TEST(BytecodeCompiler, LetCanOverrideDollarVar) {
     EXPECT_EQ(runCapturingEcho("function withFn() = let($fn = 10) $fn;\necho(withFn());"), "ECHO: 10");
 }
 
-// `helper`'s call inside `outer`'s body means `outer` bails compilation
-// entirely (see tryCompileFunction) -- this must still produce the correct
-// value via the ordinary interpreter fallback, with the VM enabled for
-// every OTHER function in the same run.
+// `outer`'s body calls another user function (a call once bailed
+// compilation of the whole body) -- must produce the correct value.
 TEST(BytecodeCompiler, NonCompilableFunctionContainingACallStillFallsBackCorrectly) {
     EXPECT_EQ(runCapturingEcho("function helper(x) = x + 1;\nfunction outer(y) = helper(y) * 2;\necho(outer(3));"),
               "ECHO: 8");
@@ -187,8 +182,8 @@ TEST(BytecodeCompiler, DollarPrefixedParameterCompiles) {
     EXPECT_EQ(runCapturingEcho("function withFn($fn = 8) = $fn;\necho(withFn());"), "ECHO: 8");
     EXPECT_EQ(runCapturingEcho("function withFn($fn = 8) = $fn;\necho(withFn($fn = 20));"), "ECHO: 20");
     // Positional binding: a $-param still occupies its declared POSITION
-    // among all parameters for a caller's positional arguments, exactly
-    // like the interpreter's own bindArgs.
+    // among all parameters for a caller's positional arguments, as bindArgs
+    // does.
     EXPECT_EQ(runCapturingEcho("function withFn($fn, x) = $fn + x;\necho(withFn(10, 1));"), "ECHO: 11");
     // Declared without a default and not passed: shadows to undef locally
     // rather than inheriting an ancestor's dyn binding -- mirrors
@@ -247,7 +242,7 @@ TEST(BytecodeCompiler, CallToUnresolvableCalleeStillBailsAndFallsBack) {
 // Mirrors tests/test_control_flow.cpp's own ListComprehension suite
 // (top-level assignment scripts there), wrapped in a compiled function's
 // body here to exercise the compiler's own compileListElement/
-// compileListCompBody instead of the AST interpreter.
+// compileListCompBody inside a function.
 
 TEST(BytecodeCompiler, ForClauseExpandsRange) {
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [0:4]) i];\necho(f());"), "ECHO: [0, 1, 2, 3, 4]");
@@ -283,8 +278,7 @@ TEST(BytecodeCompiler, CStyleForIncrCanIntroduceAndUseANewNameInTheSamePass) {
     // the init list, dereferencing a disengaged scope.resolve() optional
     // (UB) whenever an incr introduced a brand-new name -- e.g. `k` here,
     // read by the very next incr in the same list. Verified against real
-    // OpenSCAD and this port's own AST interpreter (both handle it
-    // correctly) before fixing the compiler to match.
+    // OpenSCAD before fixing the compiler to match.
     EXPECT_EQ(runCapturingEcho(
                   "function f() = [for (a = 0, i = 0; i < 5; k = i >= 2, a = k ? a + 10 : a + 1, i = i + 1) a];\n"
                   "echo(f());"),
@@ -380,13 +374,8 @@ TEST(BytecodeCompiler, ListComprehensionCases) {
 // never survive past it. Op::MakeClosure instead snapshots the exact
 // values a literal needs into a real TrailView<Value> at the moment of
 // creation (see bytecode.hpp's own doc comment), reusing Closure::
-// capturedLet/callCtxFor's existing capture-rooting unchanged -- so the
-// closure's own BODY still always runs interpreted when invoked (never
-// itself compiled), but the function that CREATES it no longer has to.
-// Several tests below predate Phase 2b and were written to describe the
-// OLD bail-and-fall-back behavior; their own comments now note what
-// actually happens post-Phase-2b instead of describing stale behavior as
-// if it were still current.
+// capturedLet/callCtxFor's existing capture-rooting unchanged. The
+// closure's own body is compiled separately (lookupCompiledLiteralChunk).
 
 TEST(BytecodeCompiler, ClosureCapturesParameterAndIsCalledDirectly) {
     EXPECT_EQ(runCapturingEcho("function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));"), "ECHO: 15");
@@ -450,12 +439,9 @@ TEST(BytecodeCompiler, ClosureOverNonActiveEnclosingCallResolvesCorrectly) {
     // (no escaping-closure support) as if it were the intended contract.
     // The fix: Value's FunctionLiteral alternative became a real Closure
     // (node + capturedLet, a shared_ptr<TrailView<Value>> snapshot of
-    // ctx.let_ at creation time, see value.hpp). Post-Phase-2b, `outer`
-    // itself now compiles too (Op::MakeClosure builds an equivalent
-    // snapshot from compiled code, see bytecode.hpp) -- only the returned
-    // closure's own body (`function(y) y + n`) still always runs
-    // interpreted when invoked, reading its capturedLet directly via the
-    // same callCtxFor path an interpreter-created closure always has.
+    // ctx.let_ at creation time, see value.hpp), which Op::MakeClosure
+    // builds (see bytecode.hpp); the returned closure's body reads its
+    // capturedLet via callCtxFor when invoked.
     EXPECT_EQ(runCapturingEcho("function outer(n) = function(y) y + n;\n"
                                 "stored = outer(5);\n"
                                 "echo(stored(3));"),
@@ -476,8 +462,8 @@ TEST(BytecodeCompiler, ClosureCases) {
 TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteNonEscapingClosure) {
     // `make` creates AND immediately calls `g` -- before Op::MakeClosure
     // this bailed `make` entirely (any non-empty upvalues did, escaping or
-    // not). Ternaries in both, so the interpreter has expression-level
-    // stops to tell it apart by.
+    // not). Ternaries in both, so an expression-level stop would show if
+    // either did not run compiled.
     expectRunsCompiled("function make(x) = x > 0 ? let(g = function(y) y > 0 ? y + x : 0) g(5) : 0;\n"
                        "echo(make(10));");
 }
@@ -536,12 +522,9 @@ TEST(BytecodeCompiler, MultiLevelCurriedClosureInvocationRunsCompiled) {
     // single-level closure's capture always does), so its own captures
     // (bubbled up from `f_1arg` at compile time) are no longer local to
     // whatever frame happens to be running -- they resolve via
-    // Evaluator::findUpvalue/`ctx.let_`, not `slots` directly. Correctness
-    // (not a stop count -- several calls chain here, and not every shape
-    // adds its own extra interpreted-only checkpoint, so the total isn't a
-    // reliable compiled-vs-interpreted signal for this particular script)
-    // is what actually matters: a wrong result here is exactly what a
-    // missed/misdirected capture read would produce.
+    // Evaluator::findUpvalue/`ctx.let_`, not `slots` directly. A wrong
+    // result here is exactly what a missed/misdirected capture read would
+    // produce.
     EXPECT_EQ(runCapturingEcho("function f_1arg(target_func) = function(a) a==undef? function(x) target_func(x) : "
                                 "function() target_func(a);\n"
                                 "function double(x) = x * 2;\n"
@@ -631,7 +614,7 @@ TEST(BytecodeCompiler, TernaryWrappedSelfReferenceResolvesAsUpvalue) {
     // down, not after the recursive call returns -- see this file's own
     // DeepSelfTailRecursionUnderVmDoesNotOverflowTheNativeStack, above, for
     // why that distinction matters at this depth) to prove it actually
-    // runs compiled, not just correctly-but-slowly interpreted.
+    // trampolines rather than recursing natively.
     const std::string script =
         "function make(n) = let(a = n > 0 ? function(k, acc) k<=0 ? acc : a(k-1, acc+n) : function(k, acc) acc) "
         "a(200000, 0);\necho(make(1));";
@@ -686,34 +669,25 @@ TEST(BytecodeCompiler, MutualTailRecursionUnderVmAtDepthDoesNotOverflowTheNative
 }
 
 TEST(BytecodeCompiler, MixedCompiledInterpretedTailChainStaysCorrect) {
-    // `relay` is compiled and tail-calls `uses_echo`, which contains an
-    // echo() expression and so can never compile (NotCompilable, see
-    // compileExpr's own default case) -- this hop crosses the compiled/
-    // interpreted boundary, paying one real C++ frame there by design (see
-    // runCompiledFunctionTrampoline's own doc comment), but must still
-    // produce the correct value. `uses_echo` then tail-calls BACK into the
-    // compiled `relay` for good measure.
+    // `relay` tail-calls `uses_echo`, which contains an echo() expression
+    // (once uncompilable, so this hop crossed into the interpreter); must
+    // produce the correct value. `uses_echo` then tail-calls BACK into
+    // `relay` for good measure.
     const std::string script = "function uses_echo(n) = echo(\"hop\") n == 0 ? 99 : relay(n - 1);\n"
                                 "function relay(n) = n == 0 ? -1 : uses_echo(n - 1);\n"
                                 "echo(relay(4));";
     // relay(4) -> uses_echo(3) [echo] -> relay(2) -> uses_echo(1) [echo] ->
-    // relay(0) -> -1 (two hops through uses_echo, each crossing the
-    // compiled/interpreted boundary once each way).
+    // relay(0) -> -1 (two hops through uses_echo).
     EXPECT_EQ(runCapturingEcho(script), "ECHO: \"hop\"\nECHO: \"hop\"\nECHO: -1");
 }
 
 TEST(BytecodeCompiler, ClosureNestedTailCallUnderVmFallsBackAndStillResolves) {
     // `g` (a closure over `make`'s own `x`) is called in tail position from
-    // `make`'s own compiled body -- but `g`'s own body is never itself
-    // compiled post-Phase-2b (Op::MakeClosure's whole point is to let
-    // `make` compile despite creating `g`; `g` still always runs
-    // interpreted when invoked, see Op::MakeClosure's own doc comment,
-    // bytecode.hpp). CallDynamicTail's handler therefore finds no compiled
-    // chunk for `g` (Evaluator::lookupCompiledLiteralChunk returns nullptr)
-    // and falls back to a real evalFunctionLiteralFromBound call instead of
-    // trampolining, exactly like the interpreter path's own
-    // ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves
-    // (test_tail_calls.cpp).
+    // `make`'s own body via CallDynamicTail, which either hops into `g`'s
+    // compiled chunk (lookupCompiledLiteralChunk) or, when the frame is not
+    // bracketed, pushes a bracketed call frame for it. Either way `x` must
+    // resolve. See also test_tail_calls.cpp's
+    // ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves.
     const std::string script = "function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 15");
 }
@@ -734,9 +708,8 @@ TEST(BytecodeCompiler, InfiniteTailRecursionUnderVmHitsTheIterationCapWithABound
         const std::string msg = e.what();
         EXPECT_NE(msg.find("loop"), std::string::npos);
         EXPECT_NE(msg.find("Recursion detected"), std::string::npos);
-        // Bounded TRACE despite 1,000,000 tail hops: runCompiledFunctionTrampoline
-        // mutates callStack_'s current frame in place per hop (never
-        // pushes), exactly like the interpreter path's own trampoline.
+        // Bounded TRACE despite 1,000,000 tail hops: each hop mutates
+        // callStack_'s current frame in place (never pushes).
         size_t count = 0;
         for (size_t pos = msg.find("TRACE:"); pos != std::string::npos; pos = msg.find("TRACE:", pos + 1)) ++count;
         EXPECT_LE(count, 2u);
@@ -763,9 +736,8 @@ TEST(BytecodeCompiler, DefaultAndFallbackCases) {
 
 // -- Compiling echo()/assert()/import()/object() ---------------------------
 //
-// These four previously bailed compilation of their whole containing
-// function (fell through to `default: throw NotCompilable{}` for echo/
-// assert, or an explicit bail for import/object) -- see bytecode_compiler.cpp's
+// These four once bailed compilation of their whole containing
+// function -- see bytecode_compiler.cpp's
 // PrimaryCall/EchoOp/AssertOp cases and bytecode_vm.cpp's Op::Echo/
 // Op::AssertFail handlers and CallFn's isImport/object-name dispatch.
 
@@ -859,7 +831,7 @@ TEST(BytecodeCompiler, ObjectCompilesWithExactCallSiteInterleavedOrder) {
     // a=1 (named) -> b spread from an existing object's own entries ->
     // c=3 (named) -> a=4 (named, overrides the earlier a=1) -- later
     // writes for the same key must win, in exact call-site order, matching
-    // builtinObject's own documented semantics.
+    // mergeObjectArgs' own documented semantics.
     EXPECT_EQ(runCapturingEcho("existing = object(b = 2);\n"
                                 "function f() = object(a = 1, existing, c = 3, a = 4);\n"
                                 "echo(f());"),
@@ -899,9 +871,9 @@ TEST(BytecodeCompiler, RangeBasedForListCompDoesNotReMaterializeRangeSizePerIter
     // assumption: "no caller in this codebase actually calls size() on a
     // range today" -- Op::IterNext was exactly that caller). Recomputing an
     // O(n) size every one of n iterations is O(n^2) overall -- a
-    // 100,000-element range list comprehension took ~9.5s compiled vs
-    // ~0.03s interpreted before the fix (caught via a BOSL2 corpus sweep,
-    // test_math.scadtest's gaussian_rands()). Fixed by caching the size
+    // 100,000-element range list comprehension took ~9.5s before the fix
+    // (caught via a BOSL2 corpus sweep, test_math.scadtest's
+    // gaussian_rands()). Fixed by caching the size
     // once at IterMaterialize time (IterList::total). 200,000 elements
     // finishes in well under a second now; the old behavior would have
     // taken tens of seconds, so a generous 5s bound cleanly separates
@@ -918,9 +890,8 @@ TEST(BytecodeCompiler, RangeBasedForListCompDoesNotReMaterializeRangeSizePerIter
 // -- Debugging runs compiled code -------------------------------------------
 
 TEST(BytecodeCompiler, DebuggerRunsCompiledCodeWithOrWithoutBreakpoints) {
-    // A debugger used to force the interpreter, except during a "fast
-    // continue" for functions with no breakpoint inside. Compiled code now
-    // makes the same statement-level stops, so neither matters.
+    // A debugger once forced the (since removed) interpreter. Compiled code
+    // makes statement-level stops, so it runs compiled either way.
     expectRunsCompiled("function f(x) = x > 0 ? x + 1 : x - 1;\necho(f(5));");
 }
 
@@ -960,18 +931,13 @@ TEST(BytecodeCompiler, CStyleForIncrNameCanReadItsOwnPriorValueInTheSameAssignme
 // NativeIterMaterialize/ForIterNext/ForIterEnd -- see bytecode.hpp and
 // tryCompileModuleBody, bytecode_compiler.cpp), specifically so a
 // recursive module call no longer makes an unbounded native C++ recursive
-// call the way evalUserModule always used to (no trampoline exists for
-// modules, unlike functions' own tail-call machinery). assignment/echo/
-// assert/let-blocks/modifiers/intersection_for still delegate to a native
-// evalStatement call for one node at a time -- only if/for/a resolved
-// user-module call get real bytecode, since those are the shapes that can
-// hide a recursive call behind a native call boundary.
+// call (no trampoline exists for modules, unlike functions' own tail-call
+// machinery).
 
 TEST(ModuleBodyCompiles, ForLoopProducesCorrectGeometryCompiled) {
     // Each iteration's translate()/cube() stays its own separate top-level
-    // body (four disjoint cubes, not boolean-unioned into one manifold --
-    // confirmed against the interpreted path directly: byte-identical STL
-    // output either way for this exact script). Asserting bodies.size()
+    // body (four disjoint cubes, not boolean-unioned into one manifold).
+    // Asserting bodies.size()
     // and the outermost bounding box across all of them is what's actually
     // load-bearing here, not a specific body count guess.
     Evaluated e = evalSrc("module row(n) { for (i = [0:n-1]) translate([i * 2, 0, 0]) cube(1); }\nrow(4);");
@@ -1040,11 +1006,10 @@ TEST(ModuleBodyCompiles, RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitC
     ASSERT_EQ(e.bodies.size(), 1u);
 }
 
-// The "NativeStatement gap" this used to prove (Evaluator::
-// tryRunCompiledChildren): a builtin-with-children statement wrapping a
-// RECURSIVE call used to fall to Op::NativeStatement every single level --
-// a genuine, repeated native C++ re-entry into the VM (evalChildren ->
-// tryRunCompiledChildren -> runCompiledModuleBody -> driveVm), unlike a
+// The "NativeStatement gap" this used to prove: a builtin-with-children
+// statement wrapping a RECURSIVE call used to fall to Op::NativeStatement
+// every single level -- a genuine, repeated native C++ re-entry into the
+// VM (evalChildren -> runCompiledModuleBody -> driveVm), unlike a
 // bare `recur(n-1);` statement, which compiles straight to Op::CallModule
 // and costs zero native stack. Before driveVmNativeDepth_/
 // kMaxDriveVmNativeDepth existed, this pattern segfaulted (exit 139)
@@ -1359,8 +1324,8 @@ TEST(ModuleBodyCompiles, CompiledIntersectionForHandlesTwoDimensionalCartesianPr
 // The BOSL2 attachable() shape this whole effort targets: a wrapper module
 // whose body is just `children();`, applied at every level of a recursive
 // chain. children() used to fall to Op::NativeStatement -- one genuine
-// native C++ reentry (evalStatement -> evalModularCall -> builtinChildren
-// -> evalChildren -> runCompiledModuleBody -> a fresh nested driveVm) per
+// native C++ reentry (builtinChildren -> evalChildren ->
+// runCompiledModuleBody -> a fresh nested driveVm) per
 // level, measured as 85 of 93 native-reentry hits in a real BOSL2 script.
 // Op::CallChildren resolves the forwarded list at runtime and pushes its
 // chunk onto vmCallStack_ directly (zero native frames), so this now
@@ -1410,7 +1375,7 @@ TEST(ModuleBodyCompiles, ChildrenForwardingCarriesNamedDollarArgCompiled) {
 // directly -- but callStack_ also grows from cheap, zero-native-cost
 // COMPILED module-call pushes (skipDepthGuard=true), which must not
 // count toward the native-stack-safety ceiling a LATER genuinely
-// interpreted call (skipDepthGuard=false) is guarded by. Caught for
+// native call (skipDepthGuard=false) is guarded by. Caught for
 // real: a live BOSL2 script's own ambient callStack_ depth (mostly
 // compiled Op::CallModule pushes) reached the mid-30s, tripping
 // kMaxUserCallDepth=30 for a plain function call even though the REAL
@@ -1458,8 +1423,9 @@ TEST(ModuleBodyCompiles, DeepPureVmRecursionWithNonRecursingBuiltinWrappedLeafSu
     ASSERT_EQ(e.bodies.size(), 101u);
 }
 
-// evalModifier used to dispatch its single wrapped child via a hand-rolled
-// checkDebug()+evalStatement() pair, bypassing evalChildren entirely -- so
+// The `#`/`!` modifier used to dispatch its single wrapped child via a
+// hand-rolled checkDebug()+statement-evaluation pair, bypassing
+// evalChildren entirely -- so
 // a `#`/`!`-wrapped recursive module call never got the NativeStatement-gap
 // fix's Op::CallModule treatment, unlike an otherwise-identical `translate`-
 // wrapped call. Same shape as
@@ -1502,7 +1468,7 @@ TEST(ModuleBodyCompiles, EchoStatementCompilesWithNamedAndPositionalArgs) {
 TEST(ModuleBodyCompiles, AssertStatementCompilesWithNamedArgsInReverseOrder) {
     // Named args in reverse order (message before condition), PLUS a 3rd,
     // logically-unused positional argument: the condition is found, the
-    // pass skips every other argument (see Evaluator::evalAssert), and the
+    // pass skips every other argument (see compileAssert), and the
     // extra positional argument still warns.
     std::string captured =
         runCapturingEcho("assert(message=\"unused, condition true\", condition=true, echo(\"side effect\") 1);\n"
@@ -1513,7 +1479,7 @@ TEST(ModuleBodyCompiles, AssertStatementCompilesWithNamedArgsInReverseOrder) {
 
 // A passing assert() evaluates only its condition -- a deliberate
 // divergence from OpenSCAD, which evaluates the message too (see
-// Evaluator::evalAssert). Each script runs in both the statement and the
+// compileAssert, bytecode_compiler.cpp). Each script runs in both the statement and the
 // expression form.
 namespace {
 struct AssertRun {
@@ -1596,8 +1562,7 @@ TEST(ModuleBodyCompiles, LetBlockStatementSeesItsOwnEarlierSiblingAssignment) {
     //
     // This test previously asserted "ECHO: 2, 2" -- b seeing the outer a --
     // and called that a documented divergence. It was not: real OpenSCAD
-    // 2026.02.01 echoes "2, 3" then "1", which is what both engines now
-    // produce. BOSL2 depends on the sequential form (isosurface.scad chains
+    // 2026.02.01 echoes "2, 3" then "1", which is what we now produce. BOSL2 depends on the sequential form (isosurface.scad chains
     // five bindings where each uses the previous).
     EXPECT_EQ(runCapturingEcho("a = 1;\n"
                                "let (a = 2, b = a + 1) { echo(a, b); }\n"
@@ -1658,7 +1623,7 @@ TEST(ModuleBodyCompiles, DollarVarSetEarlyStaysVisibleDeepInARecursiveModuleChai
 
 TEST(ModuleBodyCompiles, NestedModuleClosureOverReassignedParameterCompiles) {
     // Regression test for a real bug caught while building this feature:
-    // evalUserModule's own compiled branch used to skip the callStack_
+    // The outermost module call's compiled branch used to skip the callStack_
     // bracket entirely (assuming, wrongly, that some OUTER caller already
     // did it -- true for a NESTED Op::CallModule call, never true for
     // THIS, the outermost entry point) -- silently breaking callCtxFor's
@@ -1910,7 +1875,7 @@ TEST(BytecodeCompiler, LiteralsReadingGlobalsOrModuleLocalsRunCompiled) {
 }
 
 // `profile_time(label) expr` compiles: it yields expr's value and prints
-// the same PROFILE line, label rules included, as the interpreter.
+// the PROFILE line, label rules included.
 TEST(BytecodeCompiler, ProfileTimeExpressionRunsCompiled) {
     const std::vector<std::pair<std::string, std::string>> cases = {
         {"x = profile_time(\"sum\") 1 > 0 ? 3 : 0;\necho(x);", "PROFILE: sum: \nECHO: 3"},
@@ -1965,8 +1930,7 @@ TEST(BytecodeCompiler, ClosuresInBuiltinArgumentsRunCompiled) {
 }
 
 // A call through a variable holding a BUILTIN module, and a call naming no
-// module at all: Op::CallModuleValue handles both itself, where it once
-// handed them to evalStatement.
+// module at all: Op::CallModuleValue handles both itself.
 TEST(BytecodeCompiler, BuiltinModuleValuesAndUnknownModules) {
     const std::string prelude = "m = module cube;\n";
     const std::vector<std::pair<std::string, std::string>> cases = {

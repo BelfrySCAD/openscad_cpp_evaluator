@@ -285,9 +285,9 @@ TEST(RenderExprEngines, DrawsNothing) {
 }
 
 TEST(RenderExprEngines, TheDeclarationActuallyCompiles) {
-    // The regression guard for "someone reintroduced a NotCompilable bail".
-    // If compileExpr ever declines a RenderExpression again, these chunks
-    // come back null and the containing declaration runs interpreted.
+    // The regression guard for "someone made render() uncompilable": if
+    // compileExpr ever declines a RenderExpression, these chunks come back
+    // null.
     Evaluated e = evalSrc("function f(w) = render() { cube(w); }.volume;\n"
                           "module m() { o = render() { cube(2); }; }\n"
                           "x = f(3);\nm();");

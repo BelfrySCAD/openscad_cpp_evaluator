@@ -285,8 +285,7 @@ TEST(DebugHooks, FastContinueNotHookSkippableStillFiresEveryCheckpoint) {
     ev.evaluate(ast, ctx);
     // 4, not 7: hookSkippable=false calls the hook at every checkpoint,
     // but translate()'s argument `[1,0,0]` runs compiled (one
-    // Op::BuildList), so the interpreter's 3 expr-level element stops (see
-    // HookFiresOnceForEachStatementAtEveryNestingLevel) do not happen.
+    // Op::BuildList), so it makes no expr-level element stops.
     EXPECT_EQ(calls, 4);
 }
 
@@ -343,9 +342,9 @@ TEST(DebugHooks, ForcedBreakpointBuiltinAlwaysFiresEvenInHookSkippableMode) {
 // destroyed the instant they return -- but bodyCtx is read LATER, by any
 // subsequent checkDebug() call that walks the WHOLE call stack to build
 // per-frame debugger locals (getFrame(), below). A compiled caller
-// (`stepped_over`, no breakpoint of its own, so it runs compiled) calling
-// a callee forced into the interpreter by an active breakpoint on ITS OWN
-// line (`heavy`) reproduces this exactly: pausing deep inside `heavy` and
+// (`stepped_over`, no breakpoint of its own) calling a callee with an
+// active breakpoint on ITS OWN line (`heavy`, once forced into the since
+// removed interpreter) reproduces this: pausing deep inside `heavy` and
 // calling getFrame() used to segfault reading the compiled caller's own
 // already-dangling frame.
 TEST(DebugHooks, GetFrameDoesNotCrashWalkingACompiledCallerAboveAForcedInterpretedCallee) {
@@ -553,9 +552,8 @@ TEST(DebugHooksParity, ModifierAndItsWrappedChildBothStop) {
 // EvalContext (null let_) and segfaulted: the crash a user hit by setting
 // a breakpoint inside a module wrapped in translate() and continuing.
 TEST(DebugHooksParity, EnclosingCompiledFrameLocalsSurviveCtxChainGrowth) {
-    // The breakpoint is what makes this mixed: `inner` (line 1) is forced
-    // to interpret, while `mid` -- called from inside compiled `top` --
-    // keeps running compiled, so its callStack_ entry's bodyCtx comes from
+    // The breakpoint is in `inner` (line 1); `mid` -- called from inside
+    // `top` -- has its callStack_ entry's bodyCtx come from
     // pushBracketedModuleFrame and points into VmFrame::ctxChain. The
     // translate() in mid's body then pushes onto that same chain.
     const std::string src = "module inner(b) { c = b; }\n"
@@ -586,8 +584,8 @@ TEST(DebugHooksParity, EnclosingCompiledFrameLocalsSurviveCtxChainGrowth) {
 }
 
 // ---------------------------------------------------------------------------
-// Compiled code under a debugger. It makes the interpreter's statement-level
-// stops (none of the expr-level ones, which every front end ignores), but
+// Compiled code under a debugger. It makes statement-level stops (no
+// expr-level ones, which every front end ignores), but
 // only once per visit to a line: several stops on one line collapse into
 // the first, and a loop on one line stops again each time it comes round.
 

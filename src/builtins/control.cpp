@@ -16,8 +16,8 @@ CSGParams resolveChildren(Evaluator& ev, const oscad::ModularCall& node, EvalCon
     return CSGParams{};
 }
 
-// Never actually reached (evalModularCall always splices "children" --
-// see its own doc comment) but kept registered so a lookup for "children"
+// Never actually reached (callBuiltinModule always splices "children"
+// via spliceModuleChildren) but kept registered so a lookup for "children"
 // is never a dispatch miss.
 std::vector<ColoredBody> generateChildren(Evaluator&, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>& children,
                                            const oscad::ASTNode&) {

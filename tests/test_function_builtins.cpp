@@ -469,10 +469,9 @@ TEST(ObjectBuiltin, NamedAfterPositionalOverridesInCallSiteOrder) {
 }
 
 TEST(ObjectBuiltin, ArgumentsEvaluatedExactlyOnce) {
-    // builtinObject() evaluates the raw argument list itself (for
-    // call-site-order merging) instead of going through the normal
-    // resolveArgs()-then-dispatch path; this guards against evaluating
-    // each argument expression twice, which would double any side effect
+    // object() merges its already-evaluated arguments in call-site order
+    // (mergeObjectArgs); this guards against evaluating each argument
+    // expression twice, which would double any side effect
     // (echo, rands()) an argument expression has.
     std::vector<std::string> echoed;
     Evaluator ev([&](const std::string& m) { echoed.push_back(m); });

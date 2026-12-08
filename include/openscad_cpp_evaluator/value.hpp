@@ -107,7 +107,7 @@ struct Closure {
     // function fields above. A literal also sets `moduleLiteral`, for
     // printing, and captures capturedLet/scope as a function literal does.
     // Called by a module call naming a variable that holds one: see
-    // Evaluator::evalModularCall.
+    // Op::CallModuleValue (bytecode_vm.cpp).
     const oscad::ModuleDeclaration* moduleDecl = nullptr;
     const oscad::ModuleLiteral* moduleLiteral = nullptr;
     std::string builtinModule{};
@@ -228,8 +228,6 @@ ListPtr listPrepend(std::vector<Value>&& extra, const ListPtr& base);
 // concat(acc, [x]) does, instead of copying it. Failing that, when the LAST
 // contribution is `each <a list>`, everything before it is prepended to that
 // list with listPrepend, so f(i, [x, each acc]) extends acc in place too.
-// Only the interpreter writes `rest` directly, and only before its last
-// appendEach.
 struct ListBuilder {
     ListPtr seed;              // the list an `each` started from, if any
     std::vector<Value> rest;   // everything contributed after it
@@ -552,9 +550,8 @@ using RangeTooManyFn = std::function<void(size_t count)>;
 // legitimate huge-but-under-the-limit range never pays an eager pass.
 IterableValues expandIterable(const Value& v, const RangeTooManyFn& onTooMany = nullptr);
 
-// `each <body>`'s own flatten-one-level rule, shared by the AST interpreter
-// (evalListLiteral/evalListElement's ListCompEach handling, expr_eval.cpp)
-// and the bytecode VM's ACCUM_APPEND_EACH opcode: a list value extends
+// `each <body>`'s own flatten-one-level rule (ListBuilder::appendEach,
+// the bytecode VM's ACCUM_APPEND_EACH opcode): a list value extends
 // `out` with its own items, undef is dropped, anything else appends as a
 // single item.
 void appendEachInto(std::vector<Value>& out, const Value& v);

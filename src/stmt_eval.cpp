@@ -25,8 +25,8 @@ namespace oscadeval {
 // 2026.02.01 for values, `$`-vars, nesting, and the same-scope warning
 // that must still fire.
 //
-// This is exactly the child context a let-BLOCK gets (evalLetBlock, and
-// Op::OpenLetScope on the compiled path): let_/dyn open a non-isolated
+// This is exactly the child context a let-BLOCK gets (Op::OpenLetScope):
+// let_/dyn open a non-isolated
 // child so the block reads everything outside and writes only inside,
 // while dynPositions opens an ISOLATED one so shadowing an outer name is
 // not mistaken for reassigning it -- two assignments to the same name

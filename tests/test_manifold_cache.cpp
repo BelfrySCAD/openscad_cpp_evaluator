@@ -134,7 +134,7 @@ TEST(ManifoldCacheUncacheable, TaintPropagatesUpThroughUnion) {
 TEST(ManifoldCacheUncacheable, RandsBeforeGeometryInModuleBodyTaintsSplicedSibling) {
     // rands() fires during the module's OWN resolve (the assignment,
     // before any geometry statement runs) rather than inside cube(2)'s
-    // own resolve -- this exercises evalModularCall's splice-branch taint
+    // own resolve -- this exercises spliceModuleChildren's taint
     // propagation (the "assignment before geometry" case the reference's
     // own comment calls out), not the simpler "taint self-detected inside
     // a child's own resolve" path the previous test covers.

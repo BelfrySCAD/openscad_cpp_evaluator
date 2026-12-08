@@ -21,7 +21,7 @@ namespace {
 
 // Shared by Op::CallFn's isBuiltin (evalBuiltinFunction) and isImport
 // (importAsValue) branches -- both take the same pre-resolved CallArgs
-// shape resolveArgs would build for the interpreter path. `args` points
+// shape resolveArgs builds. `args` points
 // AT THE CALLER FRAME'S OPERAND STACK, not at a copy: the arguments are
 // already sitting there contiguously and in order, so every Op::Call*
 // hands over `f.stack.data() + argBase` and truncates the stack once the
@@ -140,8 +140,7 @@ struct FrameArgs {
 // names whatever is on top of the call stack, and a tail hop has already
 // replaced that with the CALLEE by the time it binds. buildBoundArgs warned
 // before any of that happened, so this must too -- caught by
-// UnexpectedArgs.NestedUserFunctionCallStillWarns, which compares the VM
-// against the interpreter.
+// UnexpectedArgs.NestedUserFunctionCallStillWarns.
 void warnPlannedArgs(Evaluator& ev, const CompiledChunk::CallSite& site, size_t argCount) {
     const oscad::Position* pos = site.callNode ? &site.callNode->position() : nullptr;
     for (size_t i = 0; i < argCount; ++i) {
@@ -200,7 +199,7 @@ static void pushVmFrame(Evaluator& ev, std::unique_ptr<VmFrame> frame) {
 // frame's last stop, or when the pc did not move forward since the last
 // marked instruction (a loop came back round): stopping at every mark
 // would pause several times on one line. A call passes callSite, so
-// checkDebug drops it on its statement's own line, as the interpreter does.
+// checkDebug drops it on its statement's own line.
 static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
     bool cameRound = f.pc <= f.stopPc;
     f.stopPc = f.pc;
@@ -215,11 +214,10 @@ static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
     }
 }
 
-// Fills in any parameter left unbound after bindBoundArgsIntoFrame/
-// bindAstArgsIntoFrame from its own default-value expression
+// Fills in any parameter left unbound after bindBoundArgsIntoFrame
+// from its own default-value expression
 // (chunk.defaultCode[i]) -- mirrors applyDefaults' "declaring a parameter
-// always creates a fresh binding" rule exactly, same as before this
-// redesign. A default's own code is driven through the SAME explicit-
+// always creates a fresh binding" rule exactly. A default's own code is driven through the SAME explicit-
 // frame-stack mechanism as everything else (a bare, unbracketed push+
 // drive down to a local floor) rather than a separate execution path --
 // so a call made FROM a default value (rare, but not disallowed by the
@@ -281,16 +279,13 @@ void pushBareFrame(Evaluator& ev, const CompiledChunk& chunk, const std::vector<
     frame->ctxChain.push_back(std::move(ctx));
     frame->tailHopGuard = 0;
     frame->logicalName.clear();
-    frame->hopEligible = false; // both callers (runCompiledExprChunk/
-                                 // runCompiledAssignmentBlock) are genuinely
+    frame->hopEligible = false; // the caller (runCompiledExprChunk) is
                                  // call-boundary-free -- see VmFrame::hopEligible.
     pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);
 }
 
-// Constructs and pushes a BRACKETED frame -- a genuine new logical call,
-// exactly mirroring what evalUserFunctionFromBound/
-// evalFunctionLiteralFromBound used to do via a native recursive call
+// Constructs and pushes a BRACKETED frame -- a genuine new logical call
 // (callCtxFor-derived childCtx, upvalueParent computed from
 // usedChildCtx, enterUserCall for the callStack_/profiling/checkDebug
 // bracket) -- just pushed onto the explicit stack instead of blocking a
@@ -343,8 +338,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     // reading a dangling pointer there segfaults. Real bug, caught via a
     // targeted ASan build reproducing BelfrySCAD's own "step over a call,
     // but honor a breakpoint set inside it" debug scenario: pausing deep
-    // inside a native (interpreter-forced, due to the breakpoint) callee
-    // walks the WHOLE call stack, including this compiled caller's own
+    // inside a callee walks the WHOLE call stack, including this compiled caller's own
     // now-stale frame.
     // No body-entry stop here (bodyExpr nullptr): the body's first
     // instruction makes it, once the frame is pushed and its slots show.
@@ -412,13 +406,12 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
 
 // Op::CallChildren's own push -- a THIRD frame shape, distinct from both
 // existing helpers: splice-owning like pushBracketedModuleFrame's
-// (ownsModuleSplice=true, mirroring evalModularCall's own unconditional
-// splice branch for "children", csg_resolve.cpp) but BRACKETLESS like
-// pushBareFrame's (nullopt in vmCallBrackets_ -- children() never gets a
-// callStack_/profiling entry natively either: only enterUserCall pushes
-// those, and resolveChildren/builtinChildren never call it, so no TRACE
-// frame, no profile site, no $parent_modules bump, exactly matching the
-// native path). driveVm's completion branch and teardownVmCallStackDownTo
+// (ownsModuleSplice=true, like callBuiltinModule's splice branch for
+// "children", csg_resolve.cpp) but BRACKETLESS like pushBareFrame's
+// (nullopt in vmCallBrackets_ -- children() never gets a callStack_/
+// profiling entry: only enterUserCall pushes those, and resolveChildren/
+// builtinChildren never call it, so no TRACE frame, no profile site, no
+// $parent_modules bump). driveVm's completion branch and teardownVmCallStackDownTo
 // both already handle this combination -- their bracket (`if (bracket)`)
 // and splice (`if (ownsModuleSplice)`) concerns are independent at both
 // sites. `evalCtx` is prepareChildrenForward's result (the caller-derived,
@@ -489,8 +482,8 @@ void teardownVmCallStackDownTo(Evaluator& ev, size_t floor) {
         // never ran. front(), not back(): savedMeasuring is recorded by
         // EVERY kind, so this frame's OUTERMOST still-open bracket holds the
         // value that was live before any of them opened. Nothing else in a
-        // frame can change the flag (a nested interpreter evalRenderExpr is
-        // scoped; a nested VM frame restores in its own turn of this loop).
+        // frame can change the flag (a nested evalRenderModule restores its
+        // own; a nested VM frame restores in its own turn of this loop).
         if (!frame->builtinWrapStack.empty()) ev.measuring_ = frame->builtinWrapStack.front().savedMeasuring;
         frame->builtinWrapStack.clear();
         // Same reasoning, same LIFO-order requirement, for any still-open
@@ -498,12 +491,11 @@ void teardownVmCallStackDownTo(Evaluator& ev, size_t floor) {
         // own doc comments.
         for (size_t i = 0; i < frame->csgWrapStack.size(); ++i) ev.treeStack_.pop_back();
         frame->csgWrapStack.clear();
-        // A module frame's own CALLER (Op::CallModule, mirroring
-        // evalModularCall/buildTreeNode) always pushes a treeStack_
-        // accumulator for it before pushing this frame -- normally popped
-        // by this same frame's own completion (driveVm's completion
-        // branch); on the exception path that never runs, so it has to
-        // happen here instead, exactly like buildTreeNode's own
+        // A module frame's own CALLER (Op::CallModule) always pushes a
+        // treeStack_ accumulator for it before pushing this frame --
+        // normally popped by this same frame's own completion (driveVm's
+        // completion branch); on the exception path that never runs, so it
+        // has to happen here instead, like callBuiltinModule's own
         // catch(...) { treeStack_.pop_back(); throw; }.
         if (frame->ownsModuleSplice) ev.treeStack_.pop_back();
         if (bracket) ev.exitUserCallException(*bracket);
@@ -525,7 +517,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
     // Native-stack-safety guard, distinct from vmCallStack_'s own
     // heap-bounded kMaxVmCallStackDepth check -- see driveVmNativeDepth_'s
     // own doc comment (evaluator.hpp) for exactly what this catches (a
-    // NativeStatement-triggered re-entry into the VM, still a genuine
+    // builtin resolver's evalChildren re-entering the VM, still a genuine
     // native C++ call unlike an ordinary Op::CallModule/CallFn hop).
     struct NativeDepthGuard {
         Evaluator& ev;
@@ -560,7 +552,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 // A module chunk produces nothing on the stack at all --
                 // its whole effect already landed in treeStack_ as a side
                 // effect of running its own body (Op::CallModule/
-                // NativeStatement). `result` stays Value{} for one; a
+                // CallBuiltinModule). `result` stays Value{} for one; a
                 // function chunk's own completion is unchanged.
                 const bool isModule = f.chunk->isModule;
                 Value result = (!isModule && !f.stack.empty()) ? std::move(f.stack.back()) : Value{};
@@ -574,9 +566,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 const std::uint64_t moduleRandsBefore = finished->moduleRandsBefore;
                 const oscad::ASTNode* moduleSpliceCallNode = finished->moduleSpliceCallNode;
                 while (!finished->ctxChain.empty()) finished->ctxChain.pop_back();
-                // Module frames never fire returnHook (native evalUserModule
-                // never did either -- a module call has no "return value"
-                // the debugger reports).
+                // Module frames never fire returnHook -- a module call has
+                // no "return value" the debugger reports.
                 if (bracket) ev.exitUserCallSuccess(finishedName, *bracket, result, /*fireReturnHook=*/!isModule);
                 ev.releaseVmFrame(std::move(finished));
                 if (isModule && ownsModuleSplice) {
@@ -926,7 +917,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ++f.pc;
                     } else {
                         const CompiledChunk* calleeChunk = ev.lookupOrCompileChunk(*site.decl);
-                        if (calleeChunk && site.hasArgPlan) {
+                        if (site.hasArgPlan) {
                             warnPlannedArgs(ev, site, argCount);
                             // The hot path: bind straight off this frame's own
                             // stack using the site's compile-time plan, then
@@ -943,17 +934,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         } else {
                             BoundArgs bound = buildBoundArgs(ev, site, args, argCount, site.decl->parameters);
                             f.stack.resize(argBase);
-                            if (calleeChunk) {
-                                const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                                pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
-                                                        FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
-                                                        &site.callNode->position());
-                            } else {
-                                Value result = ev.evalUserFunctionFromBound(site.calleeName, *site.decl, std::move(bound),
-                                                                              ctx, &site.callNode->position());
-                                f.stack.push_back(std::move(result));
-                                ++f.pc;
-                            }
+                            const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
+                            pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
+                                                    FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
+                                                    &site.callNode->position());
                         }
                     }
                     break;
@@ -977,15 +961,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         BoundArgs bound = buildBoundArgs(ev, site, args, argCount, funcNode.parameters);
                         f.stack.resize(argBase - 1); // also drops the callee
                         const CompiledChunk* calleeChunk = ev.lookupCompiledLiteralChunk(funcNode);
-                        if (calleeChunk) {
-                            const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-                            pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
-                                                    FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
-                        } else {
-                            Value result = ev.evalFunctionLiteralFromBound(closure, std::move(bound), ctx, ins.pos);
-                            f.stack.push_back(std::move(result));
-                            ++f.pc;
-                        }
+                        const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
+                        pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
+                                                FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
                     } else {
                         if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
@@ -1012,21 +990,17 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     }
                     // Tail-hop-in-place requires f.hopEligible -- a frame
                     // that's call-boundary-free (statement expression,
-                    // assignment block, parameter default) has no
+                    // parameter default) has no
                     // callStack_ entry that's genuinely its own, so
                     // recordTailCallHop below (which mutates
                     // callStack_.back()) would corrupt whatever UNRELATED
                     // call happens to be on top of callStack_ instead --
                     // see VmFrame::hopEligible's own doc comment for why
                     // this is NOT the same test as "did THIS frame push its
-                    // own vmCallBrackets_ entry" (runCompiledFunction's
+                    // own vmCallBrackets_ entry" (runCompiledFunctionFromBound's
                     // initial frame is bare in that sense but still
-                    // hop-eligible). Falls through to the exact same
-                    // push-or-native-fallback behavior as Op::CallFn in that
-                    // case -- still gets the full explicit-stack treatment if
-                    // the callee compiles, just as a genuine new logical call
-                    // rather than a hop, mirroring today's `tailOut==nullptr`
-                    // behavior for these same bare call shapes exactly.
+                    // hop-eligible). Otherwise it is an ordinary Op::CallFn
+                    // push: a genuine new logical call rather than a hop.
                     const bool thisFrameBracketed = f.hopEligible;
                     std::optional<EvalContext> hopCtx =
                         thisFrameBracketed ? ev.isolatedCallCtxFor(*site.decl, ctx) : std::nullopt;
@@ -1062,19 +1036,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                                                     /*emitWarnings=*/false);
                             f.stack.resize(argBase);
                         }
-                        const CompiledChunk* fallbackChunk =
-                            ev.lookupOrCompileChunk(*site.decl);
-                        if (fallbackChunk) {
-                            const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                            pushBracketedCallFrame(ev, *fallbackChunk, *site.decl, site.calleeName,
-                                                    FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
-                                                    &site.callNode->position());
-                        } else {
-                            Value result = ev.evalUserFunctionFromBound(site.calleeName, *site.decl, std::move(bound), ctx,
-                                                                          &site.callNode->position());
-                            f.stack.push_back(std::move(result));
-                            ++f.pc;
-                        }
+                        const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
+                        pushBracketedCallFrame(ev, *ev.lookupOrCompileChunk(*site.decl), *site.decl, site.calleeName,
+                                                FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
+                                                &site.callNode->position());
                     }
                     break;
                 }
@@ -1117,17 +1082,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             bindBoundArgsIntoFrame(*calleeChunk, bound, f);
                             applyCompiledDefaultsToFrame(ev, *calleeChunk, f);
                         } else {
-                            const CompiledChunk* fallbackChunk =
-                                ev.lookupCompiledLiteralChunk(funcNode);
-                            if (fallbackChunk) {
-                                const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-                                pushBracketedCallFrame(ev, *fallbackChunk, funcNode, "<function literal>",
-                                                        FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
-                            } else {
-                                Value result = ev.evalFunctionLiteralFromBound(closure, std::move(bound), ctx, ins.pos);
-                                f.stack.push_back(std::move(result));
-                                ++f.pc;
-                            }
+                            const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
+                            pushBracketedCallFrame(ev, *ev.lookupCompiledLiteralChunk(funcNode), funcNode,
+                                                    "<function literal>", FrameArgs{nullptr, nullptr, 0, &bound}, ctx,
+                                                    fnScope, capturedLetTrail(closure), ins.pos);
                         }
                     } else {
                         if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
@@ -1238,25 +1196,19 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::CallChildren: {
                     // Ordering is load-bearing throughout -- see this op's
                     // own doc comment (bytecode.hpp): checkDebug against
-                    // the SCOPE-WRAPPED ctx (byte-for-byte what Op::
-                    // NativeStatement does for this same node today);
-                    // randsBefore BEFORE argument resolution (rands-in-args
+                    // the SCOPE-WRAPPED ctx; randsBefore BEFORE argument resolution (rands-in-args
                     // taint); treeStack_ pushed LAST, immediately before
-                    // the frame push / native fallback, so an early-out or
-                    // a throw during arg resolution has nothing to clean
-                    // up (the native path's own catch{pop;throw} has no
-                    // equivalent out here -- this reorder IS the
-                    // exception-safety mechanism; arg resolution never
+                    // the frame push / native evalChildren, so an early-out
+                    // or a throw during arg resolution has nothing to clean
+                    // up (this reorder IS the exception-safety mechanism; arg resolution never
                     // appends CSG nodes, so pushing after it is
                     // unobservable).
                     const auto* callNode =
                         static_cast<const oscad::ModularCall*>(f.chunk->nativeStatements[static_cast<size_t>(ins.a)]);
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*callNode) ? ctx.scopeOf(*callNode) : ctx.scope);
                     ev.checkDebug(*callNode, scopedCtx);
-                    // Same order as evalModularCall's own (csg_resolve.cpp):
-                    // warn, then resolve. Without this a children() typo
-                    // warns only under the interpreter, so no test for that
-                    // warning could run under both engines.
+                    // Same order as callBuiltinModule (csg_resolve.cpp):
+                    // warn, then resolve.
                     warnUnexpectedBuiltinArgs(ev, *callNode);
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     auto [args, effCtx] = resolveCallArgs(ev, *callNode, scopedCtx);
@@ -1280,17 +1232,13 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         // f.pc deliberately NOT advanced -- resumes when
                         // the pushed frame completes; driveVm's completion
                         // branch runs the splice (isModule &&
-                        // ownsModuleSplice), mirroring evalModularCall's
-                        // own "children" splice branch exactly.
+                        // ownsModuleSplice).
                     } else {
-                        // Fallback reuses the ALREADY-resolved args --
-                        // never evalStatement, which would re-resolve them
-                        // (double rands(), double echo/assert side
-                        // effects, double expr-level debug stops).
-                        // Inlines evalModularCall's own children branch:
-                        // push accumulator, run natively, pop, splice.
-                        // The native evalChildren still self-gates and
-                        // retries tryRunCompiledChildren internally.
+                        // Outside a resolve pass: reuses the ALREADY-resolved
+                        // args (re-resolving would double rands(), echo/
+                        // assert side effects and expr-level debug stops).
+                        // Push accumulator, run via evalChildren (which
+                        // makes its own ad-hoc pass), pop, splice.
                         ev.treeStack_.emplace_back();
                         try {
                             ev.evalChildren(fwd->nodes, fwd->evalCtx);
@@ -1307,8 +1255,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 }
                 case Op::PushBuiltinWrap: {
                     const CompiledChunk::BuiltinWrapSite& site = f.chunk->builtinWrapSites[static_cast<size_t>(ins.a)];
-                    // Captured BEFORE any argument resolution -- mirrors
-                    // Evaluator::buildTreeNode's own ordering exactly (see
+                    // Captured BEFORE any argument resolution (see
                     // this op's own doc comment, bytecode.hpp, for why
                     // getting this backwards would silently drop
                     // uncacheable/ManifoldCache taint tracking for a
@@ -1332,9 +1279,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             break;
                         }
                         case CompiledChunk::BuiltinWrapSite::Kind::Modifier:
-                            // No params, no ctx change -- evalModifier's
-                            // own native shape runs its single child
-                            // against the untouched ctx too.
+                            // No params, no ctx change: the single child
+                            // runs against the untouched ctx.
                             break;
                         case CompiledChunk::BuiltinWrapSite::Kind::Passthrough: {
                             // hull()/minkowski()/render() -- resolve args
@@ -1470,8 +1416,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     if (site.kind != CompiledChunk::BuiltinWrapSite::Kind::Modifier) f.ctxChain.pop_back();
                     std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
                     ev.treeStack_.pop_back();
-                    // Mirrors Evaluator::buildTreeNode's own post-
-                    // resolveBody() half exactly (csg_resolve.cpp).
+                    // Same node finalization as callBuiltinModule's
+                    // (csg_resolve.cpp).
                     const bool uncacheable =
                         (ev.randsCallCount() != pending.randsBefore) ||
                         std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
@@ -1508,8 +1454,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     }
                     // intersection_for (hasArgs=false) isn't a call at all
                     // -- no arguments to resolve, no ctx of its own to
-                    // push; matches resolveIntersectionFor's own use of
-                    // its caller's ctx unchanged (control.cpp). Its per-
+                    // push; it uses its caller's ctx unchanged. Its per-
                     // ITERATION child ctxs are pushed separately, by the
                     // compiled loop's own Op::ForIterNext.
                     ev.treeStack_.emplace_back();
@@ -1571,17 +1516,16 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
                     ev.treeStack_.pop_back();
                     // Mirrors resolveCsg's own params exactly for union/
-                    // difference/intersection (booleans.cpp) -- and
-                    // resolveIntersectionFor's own (no "op" key at all,
-                    // control.cpp) when !includeOpParam.
+                    // difference/intersection (booleans.cpp); no "op" key
+                    // at all for intersection_for (!includeOpParam).
                     CSGParams params;
                     if (site.includeOpParam) params["op"] = Value{pending.op};
                     params["group_sizes"] =
                         Value{makeList(std::move(pending.groupSizes))};
                     params["empty_is_a_group"] = Value{makeList(std::move(pending.emptyIsAGroup))};
                     params["background_stmt"] = Value{makeList(std::move(pending.backgroundStmt))};
-                    // Mirrors Evaluator::buildTreeNode's own post-
-                    // resolveBody() half exactly (csg_resolve.cpp).
+                    // Same node finalization as callBuiltinModule's
+                    // (csg_resolve.cpp).
                     const bool uncacheable =
                         (ev.randsCallCount() != pending.randsBefore) ||
                         std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
@@ -1728,8 +1672,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::ForIterNext: {
                     IterList& il = f.iterLists[static_cast<size_t>(ins.b)];
                     if (il.index < il.total) {
-                        // Fresh child ctx per iteration -- mirrors evalFor's
-                        // own parentCtx.childCtx(...) exactly (see
+                        // Fresh child ctx per iteration (see
                         // Op::ForIterNext's own doc comment, bytecode.hpp,
                         // for why reusing the SAME ctx across iterations
                         // would be observably wrong, not just slower).
@@ -1804,12 +1747,9 @@ Value runCompiledExprChunk(Evaluator& ev, const CompiledChunk& chunk, EvalContex
 }
 
 void runCompiledModuleBody(Evaluator& ev, const CompiledChunk& chunk, EvalContext& childCtx) {
-    // Bare push -- unlike pushBracketedModuleFrame, this frame's own
-    // splice responsibility belongs to whichever NATIVE evalModularCall
-    // called Evaluator::evalUserModule in the first place (it already
-    // pushed treeStack_'s own accumulator before calling in here) --
-    // mirrors runCompiledFunction's own bare/bracket-owned-by-caller split
-    // exactly (VmFrame::ownsModuleSplice's own doc comment, bytecode_vm.hpp).
+    // Bare push -- unlike pushBracketedModuleFrame, the native caller
+    // (evalChildren, runUserModuleBody) owns the treeStack_ accumulator
+    // (VmFrame::ownsModuleSplice's own doc comment, bytecode_vm.hpp).
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
     frame->setCode(chunk.bodyCode);
