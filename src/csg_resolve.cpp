@@ -118,34 +118,53 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
         moduleValue && !moduleValue->builtinModule.empty() ? moduleValue->builtinModule : node.name->name;
     const bool hasResolveFn = (it != dispatch.end());
 
+    if (hasResolveFn) {
+        callBuiltinModule(it->second, name, node, ctx);
+        return;
+    }
+    if (isBuiltin) {
+        // Genuinely unknown module name (a typo, or a builtin not in
+        // this port's registry) -- real OpenSCAD issues a WARNING with
+        // TRACE lines and simply produces no geometry for this call,
+        // continuing evaluation of everything else. Mirrors
+        // _eval_builtin's unknown-module fallback exactly (verified
+        // against the Python reference directly).
+        std::string msg = "WARNING: Ignoring unknown module '" + name + "'" + locSuffix(&node.position());
+        for (const std::string& line : traceLines(&node.position(), callStack_)) msg += "\n" + line;
+        if (echoFn_) echoFn_(msg);
+        return;
+    }
+    // A user module is not itself geometry: its body's geometry is spliced
+    // into the enclosing accumulator.
+    treeStack_.emplace_back();
+    const std::uint64_t randsBefore = randsCallCount_;
+    try {
+        evalUserModule(static_cast<const oscad::ModuleDeclaration&>(*userModuleDecl), node, ctx, capturedLet);
+    } catch (...) {
+        treeStack_.pop_back();
+        throw;
+    }
+    std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
+    treeStack_.pop_back();
+    spliceModuleChildren(std::move(children), randsBefore, node);
+}
+
+// The builtin half of evalModularCall, given the resolve function. Also
+// what Op::CallBuiltinModule calls, the compiler having found it already.
+void Evaluator::callBuiltinModule(ResolveFn fn, const std::string& name, const oscad::ModularCall& node,
+                                  EvalContext& ctx) {
     treeStack_.emplace_back();
     const std::uint64_t randsBefore = randsCallCount_;
     CSGParams params;
-    const bool profiled = hasResolveFn && name == "profile_time";
+    const bool profiled = name == "profile_time";
     double profileScriptMs = -1.0;
     try {
-        if (hasResolveFn) {
-            warnUnexpectedBuiltinArgs(*this, node);
-            const auto profileStart = profiled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            params = it->second(*this, node, ctx);
-            if (profiled) {
-                profileScriptMs =
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count();
-            }
-        } else if (!isBuiltin) {
-            evalUserModule(static_cast<const oscad::ModuleDeclaration&>(*userModuleDecl), node, ctx, capturedLet);
-        } else {
-            // Genuinely unknown module name (a typo, or a builtin not in
-            // this port's registry) -- real OpenSCAD issues a WARNING with
-            // TRACE lines and simply produces no geometry for this call,
-            // continuing evaluation of everything else. Mirrors
-            // _eval_builtin's unknown-module fallback exactly (verified
-            // against the Python reference directly).
-            treeStack_.pop_back();
-            std::string msg = "WARNING: Ignoring unknown module '" + name + "'" + locSuffix(&node.position());
-            for (const std::string& line : traceLines(&node.position(), callStack_)) msg += "\n" + line;
-            if (echoFn_) echoFn_(msg);
-            return;
+        warnUnexpectedBuiltinArgs(*this, node);
+        const auto profileStart = profiled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        params = fn(*this, node, ctx);
+        if (profiled) {
+            profileScriptMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count();
         }
     } catch (...) {
         treeStack_.pop_back();
@@ -154,16 +173,9 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
     std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
     treeStack_.pop_back();
 
-    // children() and any user-module call are not themselves geometry --
-    // children() is a call-site substitution, and a user module is just a
-    // named wrapper around whatever geometry statements its body runs.
-    // Splice the resolved subtree directly into the enclosing accumulator
-    // instead of wrapping it in its own node, grouping >1 spliced sibling
-    // under a synthetic (display-only, is_builtin=false) "union" node so
-    // the tree still reads as one shape at this call site. Mirrors
-    // _eval_statement's splice branch exactly.
-    const bool splice = (name == "children" && isBuiltin) || !isBuiltin;
-    if (splice) {
+    // children() is a call-site substitution, not geometry of its own:
+    // its subtree is spliced into the enclosing accumulator.
+    if (name == "children") {
         spliceModuleChildren(std::move(children), randsBefore, node);
         return;
     }

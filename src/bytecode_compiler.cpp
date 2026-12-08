@@ -1846,17 +1846,16 @@ public:
                     emitCsgWrap(call, out);
                     return;
                 }
-                // Neither a user module nor a builtin: possibly a call
-                // through a module value. See Op::CallModuleValue.
-                if (dispatchIt == dispatch.end()) {
-                    out.push_back({Op::CallModuleValue, internNativeStatement(&stmt), 0, &stmt.position()});
+                // Every other builtin -- see Op::CallBuiltinModule.
+                if (dispatchIt != dispatch.end()) {
+                    chunk_.builtinModuleSites.push_back({dispatchIt->second, &call});
+                    out.push_back({Op::CallBuiltinModule, static_cast<int>(chunk_.builtinModuleSites.size()) - 1, 0,
+                                   &stmt.position()});
                     return;
                 }
-                // Every other builtin -- native passthrough, exactly
-                // like echo/assert/etc. below. Never the recursion-depth
-                // risk this compiler targets for THESE (see
-                // NativeStatement's own doc comment, bytecode.hpp).
-                out.push_back({Op::NativeStatement, internNativeStatement(&stmt), 0, &stmt.position()});
+                // Neither a user module nor a builtin: possibly a call
+                // through a module value. See Op::CallModuleValue.
+                out.push_back({Op::CallModuleValue, internNativeStatement(&stmt), 0, &stmt.position()});
                 return;
             }
             case NodeKind::ModularModifierHighlight: {
