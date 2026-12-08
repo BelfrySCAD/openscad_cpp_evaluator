@@ -118,16 +118,12 @@ TEST(ProfileTime, IsAFeature) {
     EXPECT_NE(std::find(msgs.begin(), msgs.end(), "ECHO: 1"), msgs.end());
 }
 
-TEST(ProfileTime, ExpressionFormRunsUnderTheBytecodeVm) {
-    // The compiler has no opcode for it, so a function containing one falls
-    // back to the interpreter; the result must not change.
-    Evaluator::setBytecodeVmEnabledForTesting(true);
+TEST(ProfileTime, ExpressionFormRunsInsideAFunction) {
     std::vector<std::string> msgs;
     {
         auto e = evalSrc("function g(n) = n <= 0 ? 0 : profile_time(\"g\") n + g(n - 1); echo(v = g(4));",
                          [&](const std::string& m) { msgs.push_back(m); });
     }
-    Evaluator::setBytecodeVmEnabledForTesting(std::nullopt);
     EXPECT_EQ(profileLines(msgs).size(), 4u);
     EXPECT_NE(std::find(msgs.begin(), msgs.end(), "ECHO: v = 10"), msgs.end());
 }

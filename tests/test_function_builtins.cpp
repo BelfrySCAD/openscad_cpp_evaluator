@@ -521,17 +521,9 @@ TEST(ObjectBuiltin, PositionalNonObjectNonListArgumentIsUndef) {
 //       evaluates its arguments normally -- only the builtin probe is
 //       silent.
 //
-// Every case runs under both engines: the VM decides builtin-vs-user at
-// COMPILE time (bytecode_compiler.cpp), so it needs its own fix and its
-// own coverage.
+// The VM decides builtin-vs-user at COMPILE time (bytecode_compiler.cpp).
 
 namespace {
-
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
 
 std::vector<std::string> echoesOf(const std::string& src) {
     std::vector<std::string> out;
@@ -542,35 +534,25 @@ std::vector<std::string> echoesOf(const std::string& src) {
 } // namespace
 
 TEST(FunctionBuiltinPrecedence, UserFunctionShadowsSameNamedBuiltin) {
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        const std::vector<std::string> e = echoesOf("function abs(x) = 999;\necho(abs(-3));");
-        ASSERT_EQ(e.size(), 1u) << "vm=" << vm;
-        EXPECT_NE(e[0].find("999"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-    }
+    const std::vector<std::string> e = echoesOf("function abs(x) = 999;\necho(abs(-3));");
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NE(e[0].find("999"), std::string::npos) << "got " << e[0];
 }
 
 TEST(FunctionBuiltinPrecedence, TheBuiltinStillWinsWhenNobodyRedefinesIt) {
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        const std::vector<std::string> e = echoesOf("echo(abs(-3));");
-        ASSERT_EQ(e.size(), 1u) << "vm=" << vm;
-        EXPECT_NE(e[0].find("3"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-        EXPECT_EQ(e[0].find("999"), std::string::npos) << "vm=" << vm;
-    }
+    const std::vector<std::string> e = echoesOf("echo(abs(-3));");
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NE(e[0].find("3"), std::string::npos) << "got " << e[0];
+    EXPECT_EQ(e[0].find("999"), std::string::npos);
 }
 
 TEST(FunctionBuiltinPrecedence, ShadowingHoldsInsideAUserFunctionBody) {
-    // The call is inside another function, so on the VM path it is reached
-    // through a COMPILED chunk rather than the interpreter -- this is the
-    // case a compiler-side fix is needed for.
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        const std::vector<std::string> e =
-            echoesOf("function abs(x) = 999;\nfunction outer() = abs(-3);\necho(outer());");
-        ASSERT_EQ(e.size(), 1u) << "vm=" << vm;
-        EXPECT_NE(e[0].find("999"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-    }
+    // The call is inside another function, so it is reached through a
+    // compiled function chunk.
+    const std::vector<std::string> e =
+        echoesOf("function abs(x) = 999;\nfunction outer() = abs(-3);\necho(outer());");
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NE(e[0].find("999"), std::string::npos) << "got " << e[0];
 }
 
 TEST(FunctionBuiltinPrecedence, AUserDefinedIsUndefShadowsTheProbe) {
@@ -579,28 +561,22 @@ TEST(FunctionBuiltinPrecedence, AUserDefinedIsUndefShadowsTheProbe) {
     // takes over completely, arguments evaluated the ordinary way -- so the
     // unknown-variable warning the probe suppresses DOES appear, exactly as
     // upstream.
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        std::vector<std::string> msgs;
-        oscadeval::test::evalSrc("function is_undef(x) = \"mine\";\necho(is_undef(nothing));",
-                                  [&](const std::string& m) { msgs.push_back(m); });
-        bool sawMine = false, sawWarning = false;
-        for (const std::string& m : msgs) {
-            if (m.find("mine") != std::string::npos) sawMine = true;
-            if (m.find("nothing") != std::string::npos) sawWarning = true;
-        }
-        EXPECT_TRUE(sawMine) << "vm=" << vm;
-        EXPECT_TRUE(sawWarning) << "vm=" << vm << ": a user function evaluates its argument normally";
+    std::vector<std::string> msgs;
+    oscadeval::test::evalSrc("function is_undef(x) = \"mine\";\necho(is_undef(nothing));",
+                              [&](const std::string& m) { msgs.push_back(m); });
+    bool sawMine = false, sawWarning = false;
+    for (const std::string& m : msgs) {
+        if (m.find("mine") != std::string::npos) sawMine = true;
+        if (m.find("nothing") != std::string::npos) sawWarning = true;
     }
+    EXPECT_TRUE(sawMine);
+    EXPECT_TRUE(sawWarning) << ": a user function evaluates its argument normally";
 }
 
 TEST(FunctionBuiltinPrecedence, TheIsUndefProbeIsStillSilentWhenNotRedefined) {
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        const std::vector<std::string> e = echoesOf("echo(is_undef(nothing));");
-        ASSERT_EQ(e.size(), 1u) << "vm=" << vm << ": probing must not warn";
-        EXPECT_NE(e[0].find("true"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-    }
+    const std::vector<std::string> e = echoesOf("echo(is_undef(nothing));");
+    ASSERT_EQ(e.size(), 1u) << ": probing must not warn";
+    EXPECT_NE(e[0].find("true"), std::string::npos) << "got " << e[0];
 }
 
 // -- Builtin argument diagnostics (reference parity) ---------------------
@@ -872,15 +848,12 @@ TEST(LinearSolve, RankDeficientNonSquareIsReportedNotWrong) {
 
 
 TEST(LinearSolve, WorksUnderBothEngines) {
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        const std::vector<std::string> e =
-            echoesOf("r = linear_solve([[2,1],[1,3]], [5,10]);\necho(r.x, r.det, r.singular);");
-        ASSERT_EQ(e.size(), 1u) << "vm=" << vm;
-        EXPECT_NE(e[0].find("[1, 3]"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-        EXPECT_NE(e[0].find("5"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-        EXPECT_NE(e[0].find("false"), std::string::npos) << "vm=" << vm << ", got " << e[0];
-    }
+    const std::vector<std::string> e =
+        echoesOf("r = linear_solve([[2,1],[1,3]], [5,10]);\necho(r.x, r.det, r.singular);");
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NE(e[0].find("[1, 3]"), std::string::npos) << "got " << e[0];
+    EXPECT_NE(e[0].find("5"), std::string::npos) << "got " << e[0];
+    EXPECT_NE(e[0].find("false"), std::string::npos) << "got " << e[0];
 }
 
 

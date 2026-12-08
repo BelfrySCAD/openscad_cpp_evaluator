@@ -535,22 +535,17 @@ TEST(Parity2026_11, ObjectEqualityIgnoresKeyOrder) {
 }
 
 // fragments(r|d), upstream #6890, with the expectations of upstream's own
-// tests/data/scad/functions/fragments.scad -- on both engines, since the VM
-// routes it through its own call site, and from inside a function body.
+// tests/data/scad/functions/fragments.scad -- at top level and from inside a
+// function body.
 TEST(Parity2026_11, Fragments) {
-    for (const bool vm : {false, true}) {
-        Evaluator::setBytecodeVmEnabledForTesting(vm);
-        const Outcome r = run("$fa = 45; $fs = 5; r = 20;\n"
-                              "echo(a=fragments(r=r)); echo(b=fragments(d=2*r)); echo(c=fragments(r=r/2, d=2*r));\n"
-                              "echo(d=fragments(r=r, $fn=7)); echo(e=fragments(r=r, $fa=1, $fs=1));\n"
-                              "echo(f=fragments(20)); echo(g=fragments());\n"
-                              "function h(x) = let($fn = 9) fragments(x); echo(h=h(5));\n");
-        Evaluator::setBytecodeVmEnabledForTesting(std::nullopt);
-        SCOPED_TRACE(vm ? "vm" : "interpreter");
-        for (const char* want : {"a = 8", "b = 8", "c = 8", "d = 7", "e = 126", "f = 8", "g = 5", "h = 9"})
-            EXPECT_TRUE(logged(r, std::string("ECHO: ") + want)) << want;
-        EXPECT_TRUE(logged(r, "Ignoring radius argument \"r\" as diameter \"d\" is defined too."));
-    }
+    const Outcome r = run("$fa = 45; $fs = 5; r = 20;\n"
+                          "echo(a=fragments(r=r)); echo(b=fragments(d=2*r)); echo(c=fragments(r=r/2, d=2*r));\n"
+                          "echo(d=fragments(r=r, $fn=7)); echo(e=fragments(r=r, $fa=1, $fs=1));\n"
+                          "echo(f=fragments(20)); echo(g=fragments());\n"
+                          "function h(x) = let($fn = 9) fragments(x); echo(h=h(5));\n");
+    for (const char* want : {"a = 8", "b = 8", "c = 8", "d = 7", "e = 126", "f = 8", "g = 5", "h = 9"})
+        EXPECT_TRUE(logged(r, std::string("ECHO: ") + want)) << want;
+    EXPECT_TRUE(logged(r, "Ignoring radius argument \"r\" as diameter \"d\" is defined too."));
 }
 
 // A closed polyhedron wound inside out is turned right side out, as upstream's

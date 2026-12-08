@@ -7,20 +7,6 @@
 using namespace oscadeval;
 using namespace oscadeval::test;
 
-namespace {
-// Mirrors test_bytecode_compiler.cpp's/test_tail_calls.cpp's own ScopedVm --
-// the plain OSCAD_BYTECODE_VM env var is cached forever after its first
-// read, so a test whose own correctness depends on the compiled path
-// actually running (see BareModuleRecursionStaysTreeDepthOneRegardlessOf
-// CallDepth, below -- 20,000-deep recursion needs Op::CallModule, not
-// kMaxUserCallDepth=30's native recursion) must force it explicitly.
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
-} // namespace
-
 // -- Tree shape -----------------------------------------------------------
 
 TEST(CsgTree, OneModularCallProducesOneTreeNode) {
@@ -189,7 +175,6 @@ TEST(CsgTree, LinearExtrudeNestsItsChildUnderneath) {
 // caught DURING resolve, at tree-construction time, not by a later walk.
 
 TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
-    ScopedVm vm(true); // 16,000-deep recursion needs the compiled path
     // Splicing collapses every level away -- 16,000 calls deep (just under
     // kMaxModuleCallDepth), but the
     // FINAL tree is still just the one leaf cube. Proves the new guard
@@ -206,7 +191,6 @@ TEST(CsgTree, IncrementalGeometryChainHitsTheDepthGuardCleanlyInsteadOfCrashing)
     // guard (kMaxCsgTreeDepth=2000) and not incidentally passing because
     // interpreted recursion would ALSO throw first, at kMaxUserCallDepth
     // (30) -- a much shallower, unrelated guard.
-    ScopedVm vm(true);
     // Each level adds its own cube(0.1) alongside the recursive call, so
     // the tree grows one level per call -- 5000 is comfortably past
     // kMaxCsgTreeDepth (2000). Before this guard, a script shaped exactly
@@ -232,7 +216,6 @@ TEST(CsgTree, DeepNonTailChainErrorTraceStaysBoundedInsteadOfMegabytes) {
     // this depth of real recursion routine). Checks the marker line
     // appears and the total TRACE-line count stays small regardless of
     // how deep the actual chain was.
-    ScopedVm vm(true);
     try {
         evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(5000);");
         FAIL() << "expected EvalError";

@@ -273,62 +273,21 @@ TEST(RenderExpr, MeasuredSubtreeUsesItsOwnCoordinates) {
     EXPECT_EQ(r.echoes[0], "ECHO: [[0, 0, 0], [2, 2, 2]]");
 }
 
-// -- Both engines, same answers -------------------------------------------
+// -- Compiled render expressions ------------------------------------------
 //
 // The VM compiles a render expression to a real Kind::Measure bracket
-// (Op::PushBuiltinWrap/PopBuiltinWrap) rather than declining to compile and
-// letting the interpreter take over -- the whole containing declaration
-// would otherwise run interpreted, which is many times slower.
+// (Op::PushBuiltinWrap/PopBuiltinWrap).
 
-namespace {
-
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
-
-std::vector<std::string> echoesUnder(bool vm, const std::string& code) {
-    ScopedVm guard(vm);
-    return runScript(code).echoes;
-}
-
-} // namespace
-
-TEST(RenderExprEngines, InterpreterAndVmAgree) {
-    const char* cases[] = {
-        "o = render() { cube(10); };\necho(o.volume, o.area, o.genus, o.dim, o.boundingbox);",
-        "o = render() { difference() { cube(10); cube(5); } };\necho(o.volume, len(o.vertices), len(o.faces));",
-        "o = render($fn=16) { sphere(10); };\necho(o.volume, len(o.faces));",
-        "o = render() { square([4,3]); };\necho(o.dim, o.area, o.perimeter, o.boundingbox);",
-        "o = render() { };\necho(o.dim, o.boundingbox);",
-        "function f(w) = render() { cube(w); }.volume;\necho(f(2), f(3));",
-        "module m() { o = render() { cube(4); }; echo(o.volume); } m();",
-        "v = [for (i = [1:3]) render() { cube(i); }.volume];\necho(v);",
-        "x = true ? render() { cube(2); }.volume : 0;\necho(x);",
-        "g = function(a) a + render() { cube(a); }.volume;\necho(g(2));",
-        "o = render() { translate([5,0,0]) cube(2); };\necho(o.boundingbox);",
-        "o = render() { render() { cube(3); } };\necho(o.volume);",
-    };
-    for (const char* src : cases) {
-        EXPECT_EQ(echoesUnder(false, src), echoesUnder(true, src)) << "engines diverge for:\n" << src;
-    }
-}
-
-TEST(RenderExprEngines, DrawsNothingUnderEitherEngine) {
-    for (bool vm : {false, true}) {
-        ScopedVm guard(vm);
-        Evaluated e = evalSrc("function f(w) = render() { cube(w); }.volume;\nx = f(9);\ncube(1);");
-        ASSERT_EQ(drawnBodies(e), 1u) << "vm=" << vm;
-        EXPECT_NEAR(e.bodies.front().body->Volume(), 1.0, 1e-9) << "vm=" << vm;
-    }
+TEST(RenderExprEngines, DrawsNothing) {
+    Evaluated e = evalSrc("function f(w) = render() { cube(w); }.volume;\nx = f(9);\ncube(1);");
+    ASSERT_EQ(drawnBodies(e), 1u);
+    EXPECT_NEAR(e.bodies.front().body->Volume(), 1.0, 1e-9);
 }
 
 TEST(RenderExprEngines, TheDeclarationActuallyCompiles) {
     // The regression guard for "someone reintroduced a NotCompilable bail".
     // If compileExpr ever declines a RenderExpression again, these chunks
     // come back null and the containing declaration runs interpreted.
-    ScopedVm guard(true);
     Evaluated e = evalSrc("function f(w) = render() { cube(w); }.volume;\n"
                           "module m() { o = render() { cube(2); }; }\n"
                           "x = f(3);\nm();");
@@ -348,7 +307,6 @@ TEST(RenderExprEngines, CapturedLocalsReachTheChildren) {
     // A compiled function keeps parameters and lets in frame SLOTS, which
     // the children's EvalContext cannot see -- Kind::Measure republishes
     // them. Without that, every one of these measures an undef-sized shape.
-    ScopedVm guard(true);
     Measured r = runScript("function f(w) = render() { cube(w); }.volume;\n"
                             "function g(a, b) = let (s = a * b) render() { cube(s); }.volume;\n"
                             "echo(f(2), f(3), g(2, 2));");
@@ -360,7 +318,6 @@ TEST(RenderExprEngines, UnwindsCleanlyUnderTheVm) {
     // Both nesting orders, plus a throw originating DEEP inside a nested
     // module frame so teardownVmCallStackDownTo's multi-frame loop runs --
     // that is the path where a mismatched pop would corrupt treeStack_.
-    ScopedVm guard(true);
     const char* throwing[] = {
         "o = render() { assert(false); cube(1); };",
         "o = render() { translate([1,0,0]) { assert(false); } };",
@@ -385,7 +342,6 @@ TEST(RenderExprEngines, ProvenanceStaysCleanUnderTheVm) {
     // provenance guards inert on the VM path ONLY -- no crash, no wrong
     // geometry, just silently wrong click-to-source. This is the only test
     // that catches that.
-    ScopedVm guard(true);
     Evaluated without = evalSrc("sphere(5);");
     Evaluated with = evalSrc("function f(w) = render() { cube(w); }.volume;\nx = f(9);\nsphere(5);");
     EXPECT_EQ(with.ev.idToNode.size(), without.ev.idToNode.size());

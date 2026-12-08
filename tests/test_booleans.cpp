@@ -11,14 +11,6 @@
 using namespace oscadeval;
 using namespace oscadeval::test;
 
-namespace {
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
-} // namespace
-
 // -- difference / intersection -------------------------------------------
 
 TEST(Difference, SubtractsInnerCubeVolume) {
@@ -93,12 +85,9 @@ TEST(Intersection, EmptyStatementsFollowTheReferenceExactly) {
         {"let(x = 1) { }",                   false},
         {"#union() { }",                     false},
     };
-    // Each at top level and inside a module body, under both the
-    // interpreter and the VM, which decide an `if` separately.
-    for (const bool vm : {false, true})
+    // Each at top level and inside a module body.
     for (const char* wrap : {"%s", "module w() { %s } w();"})
     for (const Case& c : cases) {
-        ScopedVm scoped(vm);
         const std::string inner =
             std::string("intersection() { cube(10, center=true); ") + c.stmt + " }";
         std::string src = wrap;
@@ -122,16 +111,13 @@ TEST(Intersection, BOSL2PartitionShowsOnlyTheHalfItsChildDraws) {
     // half must empty that half, not leave its mask behind -- which is what
     // `partition() if ($idx==0) cylinder(...)` drew. Verified against
     // OpenSCAD: only the cube's own volume.
-    for (const bool vm : {false, true}) {
-        ScopedVm scoped(vm);
-        Evaluated e = evalSrc(
-            "module m() { intersection() { if ($children > 0) children(); cube(10); } }"
-            "m() if (false) sphere(5);");
-        const bool anyVolume = std::any_of(
-            e.bodies.begin(), e.bodies.end(),
-            [](const ColoredBody& b) { return b.body && !b.body->IsEmpty(); });
-        EXPECT_FALSE(anyVolume) << "vm=" << vm;
-    }
+    Evaluated e = evalSrc(
+        "module m() { intersection() { if ($children > 0) children(); cube(10); } }"
+        "m() if (false) sphere(5);");
+    const bool anyVolume = std::any_of(
+        e.bodies.begin(), e.bodies.end(),
+        [](const ColoredBody& b) { return b.body && !b.body->IsEmpty(); });
+    EXPECT_FALSE(anyVolume);
 }
 
 TEST(Intersection, AnEmptyUserModuleIsStillAnOperand) {

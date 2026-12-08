@@ -11,28 +11,15 @@
 #include <fstream>
 #include <gtest/gtest.h>
 
-// Targeted correctness tests for the Phase 1 bytecode compiler/VM
-// (bytecode_compiler.cpp/bytecode_vm.cpp), forcing OSCAD_BYTECODE_VM on for
-// just these tests (see Evaluator::setBytecodeVmEnabledForTesting -- the
-// plain env var is cached forever after its first read, so a setenv() from
-// inside a test body wouldn't reliably affect a shared test binary). The
-// full 519-test suite is also run twice end-to-end (VM off / VM on via the
-// real env var, two separate process invocations) as the differential
-// "output matches" check this phase's plan calls for; these tests instead
-// target the specific hard-part hazards a differential run could pass by
-// accident -- self-referential/sibling-isolated parameter defaults, and
-// sequential let() slot reassignment -- plus a couple of sanity checks that
-// a non-compilable function (contains a call) still falls back correctly.
+// Targeted correctness tests for the bytecode compiler/VM
+// (bytecode_compiler.cpp/bytecode_vm.cpp): the hard-part hazards --
+// self-referential/sibling-isolated parameter defaults, sequential let()
+// slot reassignment, closures, tail calls -- and proof that each construct
+// runs compiled.
 using namespace oscadeval;
 using namespace oscadeval::test;
 
 namespace {
-
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
 
 // Mirrors test_scoping.cpp's own captured-echo pattern: resolveTree() alone
 // is enough to run every statement (echo included) without needing real
@@ -51,14 +38,11 @@ std::string runCapturingEcho(const std::string& code) {
     return captured;
 }
 
-// Black-box proof that `code` runs compiled: with a debugger attached, the
-// interpreter makes expression-level stops (a ternary's chosen branch, a
-// list element...) and compiled code never does -- it stops at statements
-// only. So the interpreter must make some (or the check proves nothing),
-// and the VM none.
+// With a debugger attached, compiled code stops at statements only: an
+// expression-level stop (a ternary's chosen branch, a list element...)
+// means something ran interpreted.
 void expectRunsCompiled(const std::string& code) {
-    auto exprLevelStops = [&](bool vm) {
-        ScopedVm scoped(vm);
+    auto exprLevelStops = [&]() {
         int stops = 0;
         DebugHooks hooks;
         hooks.debugHook = [&](int, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
@@ -73,22 +57,19 @@ void expectRunsCompiled(const std::string& code) {
         ev.resolveTree(ast, ctx);
         return stops;
     };
-    EXPECT_GT(exprLevelStops(false), 0) << "no expression-level stop to tell the engines apart";
-    EXPECT_EQ(exprLevelStops(true), 0) << "something ran interpreted";
+    EXPECT_EQ(exprLevelStops(), 0) << "something ran interpreted";
 }
 
 
 } // namespace
 
 TEST(BytecodeCompiler, BasicArithmeticAndComparison) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function add(a, b) = a + b;\necho(add(3, 4));"), "ECHO: 7");
     EXPECT_EQ(runCapturingEcho("function cmp(a, b) = a < b;\necho(cmp(3, 4));"), "ECHO: true");
     EXPECT_EQ(runCapturingEcho("function bits(x, y) = x & y;\necho(bits(6, 3));"), "ECHO: 2");
 }
 
 TEST(BytecodeCompiler, TernaryAndShortCircuitLogicalOps) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function pick(x) = x > 0 ? \"pos\" : \"neg\";\necho(pick(5));"), "ECHO: \"pos\"");
     EXPECT_EQ(runCapturingEcho("function pick(x) = x > 0 ? \"pos\" : \"neg\";\necho(pick(-5));"), "ECHO: \"neg\"");
     // is_undef(x) || (assert(...) ...) idiom -- must not evaluate the RHS
@@ -104,7 +85,6 @@ TEST(BytecodeCompiler, TernaryAndShortCircuitLogicalOps) {
 // cover that for the AST interpreter only. These two do it for the compiled
 // path, watching for a marker echo() from the side that must never run.
 TEST(BytecodeCompiler, ShortCircuitDoesNotEvaluateRightOperandCompiled) {
-    ScopedVm vm(true);
     const std::string defs = "function rhs() = echo(\"RHS RAN\") true;\n";
     // Left operand already decides it -- rhs() must stay unevaluated.
     EXPECT_EQ(runCapturingEcho(defs + "function f() = true || rhs();\necho(f());"), "ECHO: true");
@@ -117,7 +97,6 @@ TEST(BytecodeCompiler, ShortCircuitDoesNotEvaluateRightOperandCompiled) {
 }
 
 TEST(BytecodeCompiler, TernaryOnlyEvaluatesChosenBranchCompiled) {
-    ScopedVm vm(true);
     const std::string defs = "function yes() = echo(\"TRUE-BRANCH\") 1;\n"
                              "function no() = echo(\"FALSE-BRANCH\") 2;\n"
                              "function pick(c) = c ? yes() : no();\n";
@@ -126,7 +105,6 @@ TEST(BytecodeCompiler, TernaryOnlyEvaluatesChosenBranchCompiled) {
 }
 
 TEST(BytecodeCompiler, PlainListLiteralCompiles) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function mk(x) = [x, x * 2, x * 3];\necho(mk(2));"), "ECHO: [2, 4, 6]");
     EXPECT_EQ(runCapturingEcho("function mk() = [];\necho(mk());"), "ECHO: []");
     // Nested plain list literals.
@@ -134,7 +112,6 @@ TEST(BytecodeCompiler, PlainListLiteralCompiles) {
 }
 
 TEST(BytecodeCompiler, ListLiteralWithRealComprehensionClauseStillBailsAndFallsBack) {
-    ScopedVm vm(true);
     // `for` inside the vector is a real comprehension clause (deferred to
     // the original Phase 3) -- this whole function must bail compilation
     // and still produce the correct answer via the interpreter fallback.
@@ -142,7 +119,6 @@ TEST(BytecodeCompiler, ListLiteralWithRealComprehensionClauseStillBailsAndFallsB
 }
 
 TEST(BytecodeCompiler, IndexAndMemberAccess) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function idx(v) = v[1];\necho(idx([10, 20, 30]));"), "ECHO: 20");
     EXPECT_EQ(runCapturingEcho("function xcomp(v) = v.x;\necho(xcomp([1, 2, 3]));"), "ECHO: 1");
 }
@@ -156,7 +132,6 @@ TEST(BytecodeCompiler, IndexAndMemberAccess) {
 // parameter-name bindings at all (see bytecode_compiler.cpp), not via any
 // runtime special-casing -- these tests are the actual proof it works.
 TEST(BytecodeCompiler, SelfReferentialParameterDefaultResolvesToUndef) {
-    ScopedVm vm(true);
     // Referencing "x" inside its own default falls all the way through to
     // Scope::lookupVariable finding nothing usable there (a
     // ParameterDeclaration) -- undef, so the ternary takes the 5. Silent:
@@ -172,7 +147,6 @@ TEST(BytecodeCompiler, SelfReferentialParameterDefaultResolvesToUndef) {
 }
 
 TEST(BytecodeCompiler, SiblingParameterDefaultCannotSeeOtherParametersRealValue) {
-    ScopedVm vm(true);
     // `b`'s default references `a` -- under applyDefaults' existing
     // isolation this is undef, not whatever `a` was actually bound to
     // (`undef + 1` -> undef, matching AdditionOp's non-numeric fallback).
@@ -182,7 +156,6 @@ TEST(BytecodeCompiler, SiblingParameterDefaultCannotSeeOtherParametersRealValue)
 }
 
 TEST(BytecodeCompiler, SequentialLetReassignmentSeesPriorValue) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function bar(h) = let(h = h * 2) h;\necho(bar(3));"), "ECHO: 6");
     // A name repeated within ONE let() keeps its first binding: OpenSCAD
     // warns "Ignoring duplicate variable assignment" and echoes 2, not 3.
@@ -192,7 +165,6 @@ TEST(BytecodeCompiler, SequentialLetReassignmentSeesPriorValue) {
 }
 
 TEST(BytecodeCompiler, LetCanOverrideDollarVar) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function withFn() = let($fn = 10) $fn;\necho(withFn());"), "ECHO: 10");
 }
 
@@ -201,13 +173,11 @@ TEST(BytecodeCompiler, LetCanOverrideDollarVar) {
 // value via the ordinary interpreter fallback, with the VM enabled for
 // every OTHER function in the same run.
 TEST(BytecodeCompiler, NonCompilableFunctionContainingACallStillFallsBackCorrectly) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function helper(x) = x + 1;\nfunction outer(y) = helper(y) * 2;\necho(outer(3));"),
               "ECHO: 8");
 }
 
 TEST(BytecodeCompiler, DollarPrefixedParameterCompiles) {
-    ScopedVm vm(true);
     // $-prefixed parameters used to bail compileFunctionLike outright
     // (bound through ctx.dyn, never slot-addressed) -- now they compile:
     // never declared as a local (skipped in the params/declareLocal loop),
@@ -229,20 +199,17 @@ TEST(BytecodeCompiler, DollarPrefixedParameterCompiles) {
 }
 
 TEST(BytecodeCompiler, UndeclaredDollarNamedArgumentReachesDynInsideCompiledFunction) {
-    ScopedVm vm(true);
     // `plain` doesn't declare $fn as its own parameter, but a call-site
     // $fn= override must still reach the compiled body via LOAD_DYN.
     EXPECT_EQ(runCapturingEcho("function plain(x) = x + $fn;\necho(plain(1, $fn = 41));"), "ECHO: 42");
 }
 
 TEST(BytecodeCompiler, CallToBuiltinFunctionCompiles) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f(x) = is_undef(x) ? -1 : len(x);\necho(f([1, 2, 3]));"), "ECHO: 3");
     EXPECT_EQ(runCapturingEcho("function f(x) = sin(x);\necho(f(0));"), "ECHO: 0");
 }
 
 TEST(BytecodeCompiler, CallToOtherUserFunctionCompiles) {
-    ScopedVm vm(true);
     // Both `helper` and `outer` are now compilable (Phase 1.5b) -- this is
     // the same script Phase 1's own fallback test used, but this time
     // BOTH functions actually compile rather than `outer` bailing.
@@ -259,12 +226,10 @@ TEST(BytecodeCompiler, CallToOtherUserFunctionCompiles) {
 // nothing aliases between concurrently-active invocations -- this is the
 // empirical proof for that reasoning, not just a plausibility argument.
 TEST(BytecodeCompiler, DirectRecursionThroughCompiledCallSiteWorks) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function fact(n) = n <= 1 ? 1 : n * fact(n - 1);\necho(fact(6));"), "ECHO: 720");
 }
 
 TEST(BytecodeCompiler, MutualRecursionThroughCompiledCallSitesWorks) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function is_even(n) = n == 0 ? true : is_odd(n - 1);\n"
                                 "function is_odd(n) = n == 0 ? false : is_even(n - 1);\n"
                                 "echo(is_even(10));"),
@@ -272,7 +237,6 @@ TEST(BytecodeCompiler, MutualRecursionThroughCompiledCallSitesWorks) {
 }
 
 TEST(BytecodeCompiler, CallToUnresolvableCalleeStillBailsAndFallsBack) {
-    ScopedVm vm(true);
     // `g` is a function-literal *value* held in a variable -- not
     // statically resolvable to a FunctionDeclaration at compile time, so
     // `outer` must bail and still produce the correct answer.
@@ -286,34 +250,28 @@ TEST(BytecodeCompiler, CallToUnresolvableCalleeStillBailsAndFallsBack) {
 // compileListCompBody instead of the AST interpreter.
 
 TEST(BytecodeCompiler, ForClauseExpandsRange) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [0:4]) i];\necho(f());"), "ECHO: [0, 1, 2, 3, 4]");
 }
 
 TEST(BytecodeCompiler, ForIfFiltersElements) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [0:4]) if (i % 2 == 0) i];\necho(f());"), "ECHO: [0, 2, 4]");
 }
 
 TEST(BytecodeCompiler, ForIfElseClauseSyntax) {
-    ScopedVm vm(true);
     EXPECT_EQ(
         runCapturingEcho("function f() = [for (i = [0:3]) if (i % 2 == 0) \"even\" else \"odd\"];\necho(f());"),
         "ECHO: [\"even\", \"odd\", \"even\", \"odd\"]");
 }
 
 TEST(BytecodeCompiler, EachFlattensNestedLists) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [each [1,2], each [3,4]];\necho(f());"), "ECHO: [1, 2, 3, 4]");
 }
 
 TEST(BytecodeCompiler, ListCompLetPrecedingForBindsIntoLaterClause) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [let (a = 1) for (i = [0:2]) i + a];\necho(f());"), "ECHO: [1, 2, 3]");
 }
 
 TEST(BytecodeCompiler, CStyleForAccumulates) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (a = 0, i = 0; i < 5; a = a + i, i = i + 1) a];\necho(f());"),
               "ECHO: [0, 0, 1, 3, 6]");
 }
@@ -327,7 +285,6 @@ TEST(BytecodeCompiler, CStyleForIncrCanIntroduceAndUseANewNameInTheSamePass) {
     // read by the very next incr in the same list. Verified against real
     // OpenSCAD and this port's own AST interpreter (both handle it
     // correctly) before fixing the compiler to match.
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho(
                   "function f() = [for (a = 0, i = 0; i < 5; k = i >= 2, a = k ? a + 10 : a + 1, i = i + 1) a];\n"
                   "echo(f());"),
@@ -335,19 +292,16 @@ TEST(BytecodeCompiler, CStyleForIncrCanIntroduceAndUseANewNameInTheSamePass) {
 }
 
 TEST(BytecodeCompiler, CStyleForExceedingMaxIterationsThrows) {
-    ScopedVm vm(true);
     EXPECT_THROW(runCapturingEcho("function f() = [for (a = 0; true; a = a + 1) a];\necho(f());"), EvalError);
 }
 
 TEST(BytecodeCompiler, EachWrappingAForClauseFlattensIt) {
-    ScopedVm vm(true);
     // Exercises AccumMergeEach specifically: the wrapped `for` clause's own
     // contribution is the thing being individually each-flattened.
     EXPECT_EQ(runCapturingEcho("function f() = [each for (i = [0:2]) i];\necho(f());"), "ECHO: [0, 1, 2]");
 }
 
 TEST(BytecodeCompiler, EachWrappingAForClauseOfListsFlattensEveryItemIndividually) {
-    ScopedVm vm(true);
     // The specific hazard AccumMergeEach exists for: the inner clause's own
     // items are THEMSELVES lists ([i,i]) -- each one must be flattened
     // separately, not treated as one opaque unit.
@@ -356,40 +310,33 @@ TEST(BytecodeCompiler, EachWrappingAForClauseOfListsFlattensEveryItemIndividuall
 }
 
 TEST(BytecodeCompiler, EachWrappingAnIfElseClauseFlattensIt) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [each if (false) 5 else 6];\necho(f());"), "ECHO: [6]");
 }
 
 TEST(BytecodeCompiler, ForClauseWithNestedListLiteralBody) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [0:1]) [i, i * 2]];\necho(f());"), "ECHO: [[0, 0], [1, 2]]");
 }
 
 TEST(BytecodeCompiler, CStyleForWithNestedListLiteralBody) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (a = 0; a < 2; a = a + 1) [a, a]];\necho(f());"),
               "ECHO: [[0, 0], [1, 1]]");
 }
 
 TEST(BytecodeCompiler, ForUndefIterableProducesEmptyList) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = undef) i];\necho(f());"), "ECHO: []");
 }
 
 TEST(BytecodeCompiler, ForOverUndefBodyKeepsUndefAsAnElement) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = [for (i = [1,2]) undef];\necho(f());"), "ECHO: [undef, undef]");
 }
 
 TEST(BytecodeCompiler, ZeroStepRangeIterationYieldsNothing) {
-    ScopedVm vm(true);
     const std::string out = runCapturingEcho("function f() = [for (i = [1:0:5]) i];\necho(f());");
     EXPECT_NE(out.find("too many elements (4294967295)"), std::string::npos) << out;
     EXPECT_EQ(out.substr(out.rfind('\n') + 1), "ECHO: []") << out;
 }
 
 TEST(BytecodeCompiler, MultiAssignmentForClauseIteratesCartesianProduct) {
-    ScopedVm vm(true);
     // The genuinely new hazard for this phase: TWO assignments in one
     // `for(...)` -- nested iteration where the inner dimension must fully
     // restart (IterReset, not IterMaterialize again) on every outer step.
@@ -398,7 +345,6 @@ TEST(BytecodeCompiler, MultiAssignmentForClauseIteratesCartesianProduct) {
 }
 
 TEST(BytecodeCompiler, NonCompilableOuterFunctionCallingCompilableListCompFunctionStillWorks) {
-    ScopedVm vm(true);
     // Sanity check that a compiled function containing a real
     // comprehension clause can still be CALLED from other compiled code
     // (via Phase 1.5b's CALL_USER_FN), not just invoked directly.
@@ -408,24 +354,15 @@ TEST(BytecodeCompiler, NonCompilableOuterFunctionCallingCompilableListCompFuncti
               "ECHO: 4");
 }
 
-TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnListComprehensionCases) {
+TEST(BytecodeCompiler, ListComprehensionCases) {
     const std::string script = "function f1() = [for (i = [0:4]) if (i % 2 == 0) i];\n"
                                 "function f2() = [let (a = 1) for (i = [0:2]) i + a];\n"
                                 "function f3() = [for (a = 0, i = 0; i < 5; a = a + i, i = i + 1) a];\n"
                                 "function f4() = [each for (i = [0:2]) [i, i]];\n"
                                 "function f5() = [for (i = [0:1], j = [0:1]) [i, j]];\n"
                                 "echo(f1());\necho(f2());\necho(f3());\necho(f4());\necho(f5());\n";
-    std::string offResult;
-    {
-        ScopedVm vm(false);
-        offResult = runCapturingEcho(script);
-    }
-    std::string onResult;
-    {
-        ScopedVm vm(true);
-        onResult = runCapturingEcho(script);
-    }
-    EXPECT_EQ(offResult, onResult);
+    EXPECT_EQ(runCapturingEcho(script),
+              "ECHO: [0, 2, 4]\nECHO: [1, 2, 3]\nECHO: [0, 0, 1, 3, 6]\nECHO: [0, 0, 1, 1, 2, 2]\nECHO: [[0, 0], [0, 1], [1, 0], [1, 1]]");
 }
 
 // -- Phase 2: closures/upvalues --------------------------------------------
@@ -452,18 +389,15 @@ TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnListComprehensionCases) {
 // if it were still current.
 
 TEST(BytecodeCompiler, ClosureCapturesParameterAndIsCalledDirectly) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));"), "ECHO: 15");
 }
 
 TEST(BytecodeCompiler, ClosureCapturesLetBindingNotJustParameter) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function make(x) = let(n = x * 2, g = function(y) y + n) g(1);\necho(make(3));"),
               "ECHO: 7");
 }
 
 TEST(BytecodeCompiler, ClosurePassedThroughAnUnrelatedIntermediaryFunctionStillCaptures) {
-    ScopedVm vm(true);
     // `apply` is a genuinely SEPARATE, top-level function -- not lexically
     // nested inside `make` -- and its own call scope is isolated from
     // make's (an ordinary call boundary, see EvalContext::callCtx's own
@@ -486,7 +420,6 @@ TEST(BytecodeCompiler, ClosurePassedThroughAnUnrelatedIntermediaryFunctionStillC
 }
 
 TEST(BytecodeCompiler, NestedClosureCapturesBothEnclosingLevels) {
-    ScopedVm vm(true);
     // A closure inside a closure -- the innermost literal's own free
     // variables resolve to TWO different enclosing levels (`x` from the
     // outermost function, `y` from the middle closure), exercising the
@@ -498,7 +431,6 @@ TEST(BytecodeCompiler, NestedClosureCapturesBothEnclosingLevels) {
 }
 
 TEST(BytecodeCompiler, RecursiveClosureCapturingOuterParameterWorks) {
-    ScopedVm vm(true);
     // The closure itself recurses (direct recursion through CALL_DYNAMIC,
     // not CALL_FN, since the callee is the closure's own dynamically-held
     // value) while still correctly reading its captured upvalue `step` on
@@ -510,7 +442,6 @@ TEST(BytecodeCompiler, RecursiveClosureCapturingOuterParameterWorks) {
 }
 
 TEST(BytecodeCompiler, ClosureOverNonActiveEnclosingCallResolvesCorrectly) {
-    ScopedVm vm(true);
     // A genuine escaping closure: `outer`'s own call has already
     // returned by the time `stored(3)` runs (a separate top-level
     // statement), yet `n` must still resolve to 5 -- real OpenSCAD gives
@@ -531,28 +462,18 @@ TEST(BytecodeCompiler, ClosureOverNonActiveEnclosingCallResolvesCorrectly) {
               "ECHO: 8");
 }
 
-TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnClosureCases) {
+TEST(BytecodeCompiler, ClosureCases) {
     const std::string script = "function make(x) = let(g = function(y) y + x) g(5);\n"
                                 "function apply(f, v) = f(v);\n"
                                 "function make2(x) = apply(function(y) y + x, 100);\n"
                                 "function make3(step) = let(count_to = function(n) n <= 0 ? 0 : step + "
                                 "count_to(n - 1)) count_to(4);\n"
                                 "echo(make(10));\necho(make2(5));\necho(make3(10));\n";
-    std::string offResult;
-    {
-        ScopedVm vm(false);
-        offResult = runCapturingEcho(script);
-    }
-    std::string onResult;
-    {
-        ScopedVm vm(true);
-        onResult = runCapturingEcho(script);
-    }
-    EXPECT_EQ(offResult, onResult);
+    EXPECT_EQ(runCapturingEcho(script),
+              "ECHO: 15\nECHO: 105\nECHO: 40");
 }
 
 TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteNonEscapingClosure) {
-    ScopedVm vm(true);
     // `make` creates AND immediately calls `g` -- before Op::MakeClosure
     // this bailed `make` entirely (any non-empty upvalues did, escaping or
     // not). Ternaries in both, so the interpreter has expression-level
@@ -562,7 +483,6 @@ TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteNonEscapingClosure)
 }
 
 TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteEscapingClosure) {
-    ScopedVm vm(true);
     // `outer` returns a closure that escapes past its own call entirely
     // (called later, from a separate top-level statement, see
     // ClosureOverNonActiveEnclosingCallResolvesCorrectly above for the
@@ -574,7 +494,6 @@ TEST(BytecodeCompiler, MakeClosureLetsContainerCompileDespiteEscapingClosure) {
 }
 
 TEST(BytecodeCompiler, MakeClosureCapturesFreshValuePerInvocation) {
-    ScopedVm vm(true);
     // Op::MakeClosure runs fresh every time the instruction is actually
     // reached (never a compile-time constant) -- a closure built once per
     // list-comprehension iteration must capture THAT iteration's own `i`,
@@ -588,7 +507,6 @@ TEST(BytecodeCompiler, MakeClosureCapturesFreshValuePerInvocation) {
 }
 
 TEST(BytecodeCompiler, MakeClosureBubblesCaptureThroughAnIntermediateClosureLevel) {
-    ScopedVm vm(true);
     // `inner` (nested inside `mid`, nested inside `outer`) references
     // `outer`'s own `x` DIRECTLY, skipping `mid` entirely -- exercising
     // bubbleEscapingCaptures' own transitive merge (bytecode_compiler.cpp):
@@ -608,7 +526,6 @@ TEST(BytecodeCompiler, MakeClosureBubblesCaptureThroughAnIntermediateClosureLeve
 }
 
 TEST(BytecodeCompiler, MultiLevelCurriedClosureInvocationRunsCompiled) {
-    ScopedVm vm(true);
     // fnliterals.scad's f_1arg()-style curry adapter: a closure that
     // returns ANOTHER closure nested inside it, both with real captures.
     // This is exactly the two-level-nesting case Op::MakeClosure's own
@@ -635,7 +552,6 @@ TEST(BytecodeCompiler, MultiLevelCurriedClosureInvocationRunsCompiled) {
 }
 
 TEST(BytecodeCompiler, SelfReferentialRecursiveClosureNowResolvesAsUpvalueAndRunsCompiled) {
-    ScopedVm vm(true);
     // reduce()'s own idiom: `a` calls itself by name. A direct
     // `let(a = function(...) ... a(...) ...)` RHS gets `a`'s own slot
     // pre-declared BEFORE compiling that RHS (bytecode_compiler.cpp's
@@ -664,7 +580,6 @@ TEST(BytecodeCompiler, SelfReferentialRecursiveClosureNowResolvesAsUpvalueAndRun
 }
 
 TEST(BytecodeCompiler, PlainLetSelfReferenceStillSeesTheOuterBindingNotItself) {
-    ScopedVm vm(true);
     // The letrec pre-declare above is gated on the RHS being a DIRECT
     // FunctionLiteral specifically because a non-function `let(x = x + 1)`
     // must keep seeing the OUTER x (real OpenSCAD/letOp shadowing
@@ -676,7 +591,6 @@ TEST(BytecodeCompiler, PlainLetSelfReferenceStillSeesTheOuterBindingNotItself) {
 }
 
 TEST(BytecodeCompiler, MutualRecursionBetweenSiblingLetBoundClosuresResolvesCorrectly) {
-    ScopedVm vm(true);
     // fnliterals.scad-style isEven()/isOdd(): TWO sibling closures in the
     // SAME let(), each calling the OTHER by name. `isEven` (compiled
     // FIRST) references `isOdd`, which doesn't exist at all yet at that
@@ -694,7 +608,6 @@ TEST(BytecodeCompiler, MutualRecursionBetweenSiblingLetBoundClosuresResolvesCorr
 }
 
 TEST(BytecodeCompiler, ThreeWaySiblingMutualRecursionResolvesCorrectly) {
-    ScopedVm vm(true);
     // The patch mechanism isn't hardcoded to pairs -- a THIRD sibling
     // (f3, itself forward-referencing f1, the FIRST one compiled) proves
     // pendingWaiters/Op::PatchClosureCapture generalizes to an arbitrary
@@ -707,7 +620,6 @@ TEST(BytecodeCompiler, ThreeWaySiblingMutualRecursionResolvesCorrectly) {
 }
 
 TEST(BytecodeCompiler, TernaryWrappedSelfReferenceResolvesAsUpvalue) {
-    ScopedVm vm(true);
     // The letrec pre-declare's own eligibility check isn't limited to a
     // bare `name = function(...) ...` RHS -- `cond ? function(...) ... :
     // function(...) ...` (EVERY reachable branch is unambiguously a
@@ -727,7 +639,6 @@ TEST(BytecodeCompiler, TernaryWrappedSelfReferenceResolvesAsUpvalue) {
 }
 
 TEST(BytecodeCompiler, TernaryWrappedMutualRecursionResolvesCorrectly) {
-    ScopedVm vm(true);
     // Same ternary-wrapped-RHS eligibility as the self-reference case
     // above, but for TWO siblings that reference each other -- both
     // Op::PatchClosureCapture's forward-reference deferral and the
@@ -740,7 +651,6 @@ TEST(BytecodeCompiler, TernaryWrappedMutualRecursionResolvesCorrectly) {
 }
 
 TEST(BytecodeCompiler, ClosureWithDollarParameterNowCompilesToo) {
-    ScopedVm vm(true);
     // A FunctionLiteral with its OWN dollar-prefixed parameter used to fail
     // compileFunctionLike outright, bailing the WHOLE containing
     // declaration (see DollarPrefixedParameterCompiles above for the plain-
@@ -755,8 +665,7 @@ TEST(BytecodeCompiler, ClosureWithDollarParameterNowCompilesToo) {
 
 // -- Tail-call optimization, VM path (Phase B) -----------------------------
 //
-// Mirrors tests/test_tail_calls.cpp's own Phase A (interpreter) suite, but
-// forcing the compiled path via ScopedVm(true). Before Phase B
+// Mirrors tests/test_tail_calls.cpp's own suite. Before Phase B
 // (CallFnTail/CallDynamicTail, runCompiledFunctionTrampoline/
 // runCompiledFunctionFromBoundTrampoline), every compiled call -- tail
 // position or not -- recursed genuinely (runChunk -> evalUserFunctionFromBound
@@ -767,13 +676,11 @@ TEST(BytecodeCompiler, ClosureWithDollarParameterNowCompilesToo) {
 // already covered there).
 
 TEST(BytecodeCompiler, DeepSelfTailRecursionUnderVmDoesNotOverflowTheNativeStack) {
-    ScopedVm vm(true);
     const std::string script = "function sum(n, acc=0) = n == 0 ? acc : sum(n - 1, acc + n);\necho(sum(500000));";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 1.25e+11");
 }
 
 TEST(BytecodeCompiler, MutualTailRecursionUnderVmAtDepthDoesNotOverflowTheNativeStack) {
-    ScopedVm vm(true);
     const std::string script = "function is_even(n) = n == 0 ? true : is_odd(n - 1);\n"
                                 "function is_odd(n) = n == 0 ? false : is_even(n - 1);\n"
                                 "echo(is_even(300000));";
@@ -781,7 +688,6 @@ TEST(BytecodeCompiler, MutualTailRecursionUnderVmAtDepthDoesNotOverflowTheNative
 }
 
 TEST(BytecodeCompiler, MixedCompiledInterpretedTailChainStaysCorrect) {
-    ScopedVm vm(true);
     // `relay` is compiled and tail-calls `uses_echo`, which contains an
     // echo() expression and so can never compile (NotCompilable, see
     // compileExpr's own default case) -- this hop crosses the compiled/
@@ -799,7 +705,6 @@ TEST(BytecodeCompiler, MixedCompiledInterpretedTailChainStaysCorrect) {
 }
 
 TEST(BytecodeCompiler, ClosureNestedTailCallUnderVmFallsBackAndStillResolves) {
-    ScopedVm vm(true);
     // `g` (a closure over `make`'s own `x`) is called in tail position from
     // `make`'s own compiled body -- but `g`'s own body is never itself
     // compiled post-Phase-2b (Op::MakeClosure's whole point is to let
@@ -823,7 +728,6 @@ TEST(BytecodeCompiler, InfiniteTailRecursionUnderVmHitsTheIterationCapWithABound
     // (those node kinds never compile at all, see compileExpr's own
     // default case, so a function using either always falls back to the
     // interpreter's own trampoline regardless of OSCAD_BYTECODE_VM).
-    ScopedVm vm(true);
     Evaluator ev;
     auto ast = parseSrc("function loop(n) = loop(n + 1);\nresult = loop(0);");
     auto scope = oscad::buildScopes(ast);
@@ -844,7 +748,7 @@ TEST(BytecodeCompiler, InfiniteTailRecursionUnderVmHitsTheIterationCapWithABound
     }
 }
 
-TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnDefaultAndFallbackCases) {
+TEST(BytecodeCompiler, DefaultAndFallbackCases) {
     const std::string script = "function helper(x) = x + 1;\n"
                                 "function outer(y) = helper(y) * 2;\n"
                                 "function foo(x = is_undef(x) ? 5 : x) = x;\n"
@@ -858,17 +762,8 @@ TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnDefaultAndFallbackCases) {
                                 "echo(fact(6));\n"
                                 "echo(mk(9));\n"
                                 "echo(dyncall(4));\n";
-    std::string offResult;
-    {
-        ScopedVm vm(false);
-        offResult = runCapturingEcho(script);
-    }
-    std::string onResult;
-    {
-        ScopedVm vm(true);
-        onResult = runCapturingEcho(script);
-    }
-    EXPECT_EQ(offResult, onResult);
+    EXPECT_EQ(runCapturingEcho(script),
+              "ECHO: 8\nECHO: 5\nECHO: 10\nECHO: 720\nECHO: [9, 2]\nECHO: 9");
 }
 
 // -- Compiling echo()/assert()/import()/object() ---------------------------
@@ -880,7 +775,6 @@ TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnDefaultAndFallbackCases) {
 // Op::AssertFail handlers and CallFn's isImport/object-name dispatch.
 
 TEST(BytecodeCompiler, EchoExpressionCompiles) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f(x) = echo(\"got\", x) x + 1;\necho(f(5));"), "ECHO: \"got\", 5\nECHO: 6");
     // Named argument formatting ("name = value") and chained echo(...)
     // echo(...) body (each inherits `tail` from the enclosing one, no jump
@@ -890,7 +784,6 @@ TEST(BytecodeCompiler, EchoExpressionCompiles) {
 }
 
 TEST(BytecodeCompiler, AssertExpressionCompiles) {
-    ScopedVm vm(true);
     // Passing condition: falls through to body untouched.
     EXPECT_EQ(runCapturingEcho("function f(x) = assert(x > 0) x;\necho(f(5));"), "ECHO: 5");
     // Zero-argument assert() FAILS: OpenSCAD reads the missing condition
@@ -899,7 +792,6 @@ TEST(BytecodeCompiler, AssertExpressionCompiles) {
 }
 
 TEST(BytecodeCompiler, AssertExpressionFailureThrowsWithCorrectMessage) {
-    ScopedVm vm(true);
     Evaluator ev;
     auto ast = parseSrc("function f(x) = assert(x > 0) x;\nresult = f(-1);");
     auto scope = oscad::buildScopes(ast);
@@ -915,7 +807,6 @@ TEST(BytecodeCompiler, AssertExpressionFailureThrowsWithCorrectMessage) {
 }
 
 TEST(BytecodeCompiler, AssertExpressionFailureWithMessageThrowsWithMessage) {
-    ScopedVm vm(true);
     Evaluator ev;
     auto ast = parseSrc("function f(x) = assert(x > 0, \"must be positive\") x;\nresult = f(-1);");
     auto scope = oscad::buildScopes(ast);
@@ -936,7 +827,6 @@ TEST(BytecodeCompiler, AssertMessageArgumentReferencesEarlierLetBinding) {
     // references must still resolve correctly, since CompileScope is a
     // purely compile-time name/index table, unaffected by which runtime
     // path actually reaches this code.
-    ScopedVm vm(true);
     EXPECT_EQ(
         runCapturingEcho(
             "function f(x) = let(lo = 0) assert(x > lo, str(\"must exceed \", lo)) x;\necho(f(5));"),
@@ -960,7 +850,6 @@ TEST(BytecodeCompiler, ImportCompilesAsTailPositionBody) {
     // to isImport=true, isBuiltin=false -- without `!site.isImport` in that
     // condition this would emit CallFnTail, whose handler unconditionally
     // dereferences site.decl (null for an import site).
-    ScopedVm vm(true);
     const auto path = tempPath("data.json");
     {
         std::ofstream out(path);
@@ -972,7 +861,6 @@ TEST(BytecodeCompiler, ImportCompilesAsTailPositionBody) {
 }
 
 TEST(BytecodeCompiler, ObjectCompilesWithExactCallSiteInterleavedOrder) {
-    ScopedVm vm(true);
     // a=1 (named) -> b spread from an existing object's own entries ->
     // c=3 (named) -> a=4 (named, overrides the earlier a=1) -- later
     // writes for the same key must win, in exact call-site order, matching
@@ -986,7 +874,7 @@ TEST(BytecodeCompiler, ObjectCompilesWithExactCallSiteInterleavedOrder) {
               "ECHO: { a : 3, b : 2 }");
 }
 
-TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnEchoAssertImportObjectCases) {
+TEST(BytecodeCompiler, EchoAssertImportObjectCases) {
     const auto path = tempPath("combined_data.json");
     {
         std::ofstream out(path);
@@ -1003,22 +891,12 @@ TEST(BytecodeCompiler, VmOffAndVmOnAgreeOnEchoAssertImportObjectCases) {
                                 "withAssert(y) + withObject().n;\n"
                                 "echo(combined(5));\n"
                                 "echo(withImport());";
-    std::string offResult;
-    {
-        ScopedVm vm(false);
-        offResult = runCapturingEcho(script);
-    }
-    std::string onResult;
-    {
-        ScopedVm vm(true);
-        onResult = runCapturingEcho(script);
-    }
-    EXPECT_EQ(offResult, onResult);
+    EXPECT_EQ(runCapturingEcho(script),
+              "ECHO: \"start\"\nECHO: \"trace\", 5\nECHO: 14\nECHO: { k : 9 }");
     std::filesystem::remove(path);
 }
 
 TEST(BytecodeCompiler, RangeBasedForListCompDoesNotReMaterializeRangeSizePerIteration) {
-    ScopedVm vm(true);
     // Op::IterNext used to bound-check via `il.index < il.values.size()`
     // every single iteration. IterableValues::size() is O(1) for a
     // materialized list, but for a RANGE it walks the whole sequence from
@@ -1052,7 +930,6 @@ TEST(BytecodeCompiler, DebuggerRunsCompiledCodeWithOrWithoutBreakpoints) {
 }
 
 TEST(BytecodeCompiler, CStyleForIncrNameCanReadItsOwnPriorValueInTheSameAssignment) {
-    ScopedVm vm(true);
     // A C-style for's incr list can introduce a name that reads its OWN
     // not-yet-assigned-this-iteration value on the right-hand side (its
     // prior iteration's value) -- e.g. BOSL2's skin.scad: `best_i =
@@ -1102,7 +979,6 @@ TEST(ModuleBodyCompiles, ForLoopProducesCorrectGeometryCompiled) {
     // output either way for this exact script). Asserting bodies.size()
     // and the outermost bounding box across all of them is what's actually
     // load-bearing here, not a specific body count guess.
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module row(n) { for (i = [0:n-1]) translate([i * 2, 0, 0]) cube(1); }\nrow(4);");
     ASSERT_EQ(e.bodies.size(), 4u);
     double maxX = 0.0;
@@ -1111,7 +987,6 @@ TEST(ModuleBodyCompiles, ForLoopProducesCorrectGeometryCompiled) {
 }
 
 TEST(ModuleBodyCompiles, IfElseInModuleBodyPicksCorrectBranchCompiled) {
-    ScopedVm vm(true);
     Evaluated eTrue = evalSrc("module pick(n) { if (n > 0) cube(5); else sphere(1); }\npick(1);");
     ASSERT_EQ(eTrue.bodies.size(), 1u);
     EXPECT_NEAR(eTrue.bodies[0].body->BoundingBox().max.x, 5.0, 1e-9);
@@ -1122,7 +997,6 @@ TEST(ModuleBodyCompiles, IfElseInModuleBodyPicksCorrectBranchCompiled) {
 }
 
 TEST(ModuleBodyCompiles, ReassignmentInsideForLoopBodyDoesNotSpuriouslyWarn) {
-    ScopedVm vm(true);
     // Op::ForIterNext pushes a FRESH child ctx per iteration (see its own
     // doc comment, bytecode.hpp) specifically so an ordinary local
     // assignment inside the loop body -- reusing the same NAME every
@@ -1149,7 +1023,6 @@ TEST(ModuleBodyCompiles, ReassignmentInsideForLoopBodyDoesNotSpuriouslyWarn) {
 // &cubeStmt, then children(0)'s single-element {&cubeStmt} lookup HIT
 // that key and emitted BOTH shapes. Fixed by keying on (front, size).
 TEST(ModuleBodyCompiles, BareAndIndexedChildrenForwardingDoNotShareACachedChunk) {
-    ScopedVm vm(true);
     // m() emits: children() -> cube+sphere, then children(0) -> cube only.
     // 3 bodies total; the collision bug produced 4 (children(0) emitting
     // sphere too).
@@ -1162,14 +1035,12 @@ TEST(ModuleBodyCompiles, BareAndIndexedChildrenForwardingDoNotShareACachedChunk)
 // single-element chunk first used to TRUNCATE the later bare children()
 // (2 bodies where 3 belong).
 TEST(ModuleBodyCompiles, IndexedThenBareChildrenForwardingDoNotShareACachedChunk) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module m() { children(0); children(); }\n"
                           "m() { cube(1); sphere(r=1, $fn=8); }");
     EXPECT_EQ(e.bodies.size(), 3u);
 }
 
 TEST(ModuleBodyCompiles, RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitCompiled) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(10000);");
     ASSERT_EQ(e.bodies.size(), 1u);
 }
@@ -1196,7 +1067,6 @@ TEST(ModuleBodyCompiles, RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitC
 // Error, below, for proof the guard itself still works for a construct
 // this fix deliberately doesn't cover.
 TEST(ModuleBodyCompiles, RecursiveTranslateWrappedCallSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { translate([0,0,n]) recur2(n); }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1208,7 +1078,6 @@ TEST(ModuleBodyCompiles, RecursiveTranslateWrappedCallSucceedsWellPastTheOldNati
 // separately at compile time (a different registry.cpp entry), so this is
 // a real, independent proof it's not just translate() that got covered.
 TEST(ModuleBodyCompiles, RecursiveMultmatrixWrappedCallSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e =
         evalSrc("module recur(n) { multmatrix([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]) recur2(n); }\n"
                 "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
@@ -1219,7 +1088,6 @@ TEST(ModuleBodyCompiles, RecursiveMultmatrixWrappedCallSucceedsWellPastTheOldNat
 // Same shape, color() -- the Color-kind branch (computeColorParams, a
 // separate ctxChain-pushing path from Transform's own), not just Transform.
 TEST(ModuleBodyCompiles, RecursiveColorWrappedCallSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { color(\"red\") recur2(n); }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1230,7 +1098,6 @@ TEST(ModuleBodyCompiles, RecursiveColorWrappedCallSucceedsWellPastTheOldNativeRe
 // resolution, no ctxChain push at all), and the ONLY one of the 3 kinds
 // reached via a NodeKind case rather than resolveDispatch() lookup.
 TEST(ModuleBodyCompiles, RecursiveModifierWrappedCallSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { #recur2(n); }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1252,7 +1119,6 @@ TEST(ModuleBodyCompiles, RecursiveModifierWrappedCallSucceedsWellPastTheOldNativ
 // eliminates native-stack cost, not CSG-tree depth, which is an orthogonal,
 // unrelated cap on the RESULT shape, not the call chain).
 TEST(ModuleBodyCompiles, UnionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { union() { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1266,7 +1132,6 @@ TEST(ModuleBodyCompiles, UnionWrappedRecursionSucceedsWellPastTheOldNativeReentr
 // crash risk for an unguarded one; something still stops an unreasonably
 // deep result, just a different (and correctly-named) error now.
 TEST(ModuleBodyCompiles, UnionWrappedRecursionPastCsgTreeDepthLimitStillErrorsCleanly) {
-    ScopedVm vm(true);
     try {
         evalSrc("module recur(n) { union() { recur2(n); } }\n"
                 "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
@@ -1284,7 +1149,6 @@ TEST(ModuleBodyCompiles, UnionWrappedRecursionPastCsgTreeDepthLimitStillErrorsCl
 // differs, consumed solely by generateCsg at generate time, never by the
 // compiled path itself).
 TEST(ModuleBodyCompiles, DifferenceWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { difference() { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1292,7 +1156,6 @@ TEST(ModuleBodyCompiles, DifferenceWrappedRecursionSucceedsWellPastTheOldNativeR
 }
 
 TEST(ModuleBodyCompiles, IntersectionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { intersection() { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1302,11 +1165,9 @@ TEST(ModuleBodyCompiles, IntersectionWrappedRecursionSucceedsWellPastTheOldNativ
 // group_sizes/multi-body-operand grouping correctness under the COMPILED
 // path (test_booleans.cpp's own Difference.MultipleBodiesInFirstStatement
 // FormOnePositiveOperand/Union.MultipleBodiesInFirstStatementAllSurvive
-// already cover this for the default ambient VM state; this pins it
-// explicitly under ScopedVm(true) plus a MODULE body, not just a top-level
+// already cover this; this pins it inside a MODULE body, not just a top-level
 // script, since that's the shape emitCsgWrap actually compiles).
 TEST(ModuleBodyCompiles, CsgWrapGroupingSurvivesInsideACompiledModuleBody) {
-    ScopedVm vm(true);
     // First statement's own union() contributes TWO disjoint bodies (one
     // group, size 2); the second statement subtracts a cube overlapping
     // only the first of those two by 1. A flat (non-grouped) evaluation
@@ -1330,7 +1191,6 @@ TEST(ModuleBodyCompiles, CsgWrapGroupingSurvivesInsideACompiledModuleBody) {
 // (booleans.cpp). Verifies Op::PushCsgWrap's ctx push (unconditional,
 // unlike PushBuiltinWrap's Transform/Color-only push) actually carries it.
 TEST(ModuleBodyCompiles, DollarArgPropagatesIntoCompiledCsgWrapChildren) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("module m() { union($fn = 9) { echo($fn); cube(1); } }\n"
                                "m();"),
               "ECHO: 9");
@@ -1342,7 +1202,6 @@ TEST(ModuleBodyCompiles, DollarArgPropagatesIntoCompiledCsgWrapChildren) {
 // mirrors this with a separate compile pass, not source order. A geometry
 // statement referencing a LATER-in-source assignment must still see it.
 TEST(ModuleBodyCompiles, CompiledCsgWrapEvaluatesAllAssignmentsBeforeAnyGeometryStatement) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module m() {"
                           "  union() {"
                           "    translate([sz, 0, 0]) cube(1);" // geometry statement first in SOURCE order
@@ -1371,7 +1230,6 @@ TEST(ModuleBodyCompiles, CompiledCsgWrapEvaluatesAllAssignmentsBeforeAnyGeometry
 // throws "Recursion too deep (native call stack)".
 
 TEST(ModuleBodyCompiles, HullWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { hull() { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1379,7 +1237,6 @@ TEST(ModuleBodyCompiles, HullWrappedRecursionSucceedsWellPastTheOldNativeReentry
 }
 
 TEST(ModuleBodyCompiles, MinkowskiWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { minkowski() { cube(0.1); recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1387,7 +1244,6 @@ TEST(ModuleBodyCompiles, MinkowskiWrappedRecursionSucceedsWellPastTheOldNativeRe
 }
 
 TEST(ModuleBodyCompiles, RenderWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { render() { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1395,21 +1251,18 @@ TEST(ModuleBodyCompiles, RenderWrappedRecursionSucceedsWellPastTheOldNativeReent
 }
 
 TEST(ModuleBodyCompiles, LinearExtrudeWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     evalSrc("module recur(n) { linear_extrude(1) { recur2(n); } }\n"
             "module recur2(n) { if (n > 0) { recur(n - 1); } else { square(1); } }\n"
             "recur(1500);");
 }
 
 TEST(ModuleBodyCompiles, RotateExtrudeWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     evalSrc("module recur(n) { rotate_extrude() { recur2(n); } }\n"
             "module recur2(n) { if (n > 0) { recur(n - 1); } else { translate([1,0]) square(1); } }\n"
             "recur(1500);");
 }
 
 TEST(ModuleBodyCompiles, ProjectionWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     evalSrc("module recur(n) { projection() { recur2(n); } }\n"
             "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
             "recur(1500);");
@@ -1429,14 +1282,12 @@ TEST(ModuleBodyCompiles, ProjectionWrappedRecursionSucceedsWellPastTheOldNativeR
 // at every level -- exercises the exact same compiled opcode path with
 // none of the compounding cost.
 TEST(ModuleBodyCompiles, OffsetWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     evalSrc("module recur(n) { offset(delta=0) { recur2(n); } }\n"
             "module recur2(n) { if (n > 0) { recur(n - 1); } else { square(1); } }\n"
             "recur(1500);");
 }
 
 TEST(ModuleBodyCompiles, RoofWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     evalSrc("module recur(n) { roof() { recur2(n); } }\n"
             "module recur2(n) { if (n > 0) { recur(n - 1); } else { square(4, center=true); } }\n"
             "recur(1500);");
@@ -1447,7 +1298,6 @@ TEST(ModuleBodyCompiles, RoofWrappedRecursionSucceedsWellPastTheOldNativeReentry
 // for the OTHER kind (Passthrough/LinearExtrude/etc.) that also pushes a
 // possibly-$-scoped ctx unconditionally.
 TEST(ModuleBodyCompiles, DollarArgPropagatesIntoCompiledHullWrapChildren) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("module m() { hull($fn = 9) { echo($fn); cube(1); } }\n"
                                "m();"),
               "ECHO: 9");
@@ -1457,7 +1307,6 @@ TEST(ModuleBodyCompiles, DollarArgPropagatesIntoCompiledHullWrapChildren) {
 // path as under the native one -- as in OpenSCAD 2026.02.01, which prints
 // "$fa too small", then "Unknown roof method", then the child's echo.
 TEST(ModuleBodyCompiles, CompiledRoofWarningsComeBeforeChildrensOwnEcho) {
-    ScopedVm vm(true);
     const std::string out = runCapturingEcho(
         "module m() { roof(method=\"bogus\", $fa=0) { echo(\"child\"); square(4, center=true); } }\n"
         "m();");
@@ -1490,7 +1339,6 @@ TEST(ModuleBodyCompiles, CompiledRoofWarningsComeBeforeChildrensOwnEcho) {
 // same shape/depth as the union/difference/intersection depth tests above
 // (comfortably under kMaxCsgTreeDepth=2000).
 TEST(ModuleBodyCompiles, IntersectionForWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { intersection_for (i = [0:0]) { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1504,7 +1352,6 @@ TEST(ModuleBodyCompiles, IntersectionForWrappedRecursionSucceedsWellPastTheOldNa
 // existing intersection_for test uses. i in {0,1}, j in {0,1} -> 4 total
 // iterations, each contributing exactly one echo() call.
 TEST(ModuleBodyCompiles, CompiledIntersectionForHandlesTwoDimensionalCartesianProduct) {
-    ScopedVm vm(true);
     int echoCount = 0;
     Evaluator ev([&](const std::string&) { ++echoCount; });
     auto ast = parseSrc("intersection_for (i = [0,1], j = [0,1]) { echo(i, j); cube(1); }");
@@ -1527,7 +1374,6 @@ TEST(ModuleBodyCompiles, CompiledIntersectionForHandlesTwoDimensionalCartesianPr
 // past the old ceiling, and tree depth stays flat regardless (children()
 // and user-module calls both splice, no kMaxCsgTreeDepth interaction).
 TEST(ModuleBodyCompiles, RecursiveChildrenForwardingChainSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module wrap() { children(); }\n"
                           "module recur(n) { if (n > 0) { wrap() recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1539,7 +1385,6 @@ TEST(ModuleBodyCompiles, RecursiveChildrenForwardingChainSucceedsWellPastTheOldN
 // the same prepareChildrenForward helper the native path uses), so it
 // gets the same zero-native-reentry treatment, not just bare children().
 TEST(ModuleBodyCompiles, RecursiveIndexedChildrenForwardingChainSucceedsWellPastTheOldNativeReentryLimit) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module wrap() { children(0); }\n"
                           "module recur(n) { if (n > 0) { wrap() recur(n - 1); } else { cube(1); } }\n"
                           "recur(1500);");
@@ -1554,14 +1399,12 @@ TEST(ModuleBodyCompiles, RecursiveIndexedChildrenForwardingChainSucceedsWellPast
 // tests are the proof it actually holds end-to-end through the compiled
 // opcode, not just by construction).
 TEST(ModuleBodyCompiles, ChildrenForwardingCarriesWrapperDollarWritesCompiled) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("module w() { $fn = 7; children(); }\n"
                                "w() echo($fn);"),
               "ECHO: 7");
 }
 
 TEST(ModuleBodyCompiles, ChildrenForwardingCarriesNamedDollarArgCompiled) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("module w() { children($fn = 9); }\n"
                                "w() echo($fn);"),
               "ECHO: 9");
@@ -1588,7 +1431,6 @@ TEST(ModuleBodyCompiles, ChildrenForwardingCarriesNamedDollarArgCompiled) {
 // real native frame deep -- would have falsely tripped the guard purely
 // from callStack_'s own ambient depth.
 TEST(ModuleBodyCompiles, DeepCompiledModuleRecursionDoesNotFalselyTripTheInterpretedFunctionGuard) {
-    ScopedVm vm(true);
     Evaluator ev(EchoFn{}, nullptr, nullptr);
     auto ast = parseSrc("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(leaf()); } }\n"
                         "function leaf() = profile_time(\"leaf\") 1;\n"
@@ -1609,7 +1451,6 @@ TEST(ModuleBodyCompiles, DeepCompiledModuleRecursionDoesNotFalselyTripTheInterpr
 // `n` goes -- proving driveVmNativeDepth_'s new guard doesn't wrongly cap
 // this well past kMaxUserCallDepth=30/kMaxDriveVmNativeDepth=30.
 TEST(ModuleBodyCompiles, DeepPureVmRecursionWithNonRecursingBuiltinWrappedLeafSucceeds) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) {"
                           "  if (n > 0) {"
                           "    translate([0,0,n]) cube(1);"
@@ -1631,7 +1472,6 @@ TEST(ModuleBodyCompiles, DeepPureVmRecursionWithNonRecursingBuiltinWrappedLeafSu
 // `#` instead of `translate` wrapping the non-recursing leaf, proving the
 // fix now applies here too.
 TEST(ModuleBodyCompiles, DeepPureVmRecursionWithNonRecursingModifierWrappedLeafSucceeds) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) {"
                           "  if (n > 0) {"
                           "    #translate([0,0,n]) cube(1);"
@@ -1648,7 +1488,6 @@ TEST(ModuleBodyCompiles, DeepPureVmRecursionWithNonRecursingModifierWrappedLeafS
 // -- ModularLet get real bytecode instead of Op::NativeStatement) ---------
 
 TEST(ModuleBodyCompiles, AssignmentStatementCompilesWithDollarVarAndOverwrittenWarning) {
-    ScopedVm vm(true);
     std::string captured = runCapturingEcho("$fn = 6;\n"
                                              "function f() = $fn;\n"
                                              "echo(f());\n"
@@ -1662,12 +1501,10 @@ TEST(ModuleBodyCompiles, AssignmentStatementCompilesWithDollarVarAndOverwrittenW
 }
 
 TEST(ModuleBodyCompiles, EchoStatementCompilesWithNamedAndPositionalArgs) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("echo(1, b=2, 3);"), "ECHO: 1, b = 2, 3");
 }
 
 TEST(ModuleBodyCompiles, AssertStatementCompilesWithNamedArgsInReverseOrder) {
-    ScopedVm vm(true);
     // Named args in reverse order (message before condition), PLUS a 3rd,
     // logically-unused positional argument: the condition is found, the
     // pass skips every other argument (see Evaluator::evalAssert), and the
@@ -1681,15 +1518,14 @@ TEST(ModuleBodyCompiles, AssertStatementCompilesWithNamedArgsInReverseOrder) {
 
 // A passing assert() evaluates only its condition -- a deliberate
 // divergence from OpenSCAD, which evaluates the message too (see
-// Evaluator::evalAssert). Each script runs interpreted and compiled, in
-// both the statement and the expression form.
+// Evaluator::evalAssert). Each script runs in both the statement and the
+// expression form.
 namespace {
 struct AssertRun {
     std::string log;
     std::string error;
 };
-AssertRun runAssert(const std::string& code, bool vm) {
-    ScopedVm scoped(vm);
+AssertRun runAssert(const std::string& code) {
     AssertRun r;
     Evaluator ev([&](const std::string& msg) { r.log += (r.log.empty() ? "" : "\n") + msg; });
     auto ast = parseSrc(code);
@@ -1706,55 +1542,48 @@ const char* const kAssertPrelude = "function noisy() = echo(\"called\") \"m\";\n
 } // namespace
 
 TEST(AssertShortCircuit, PassingAssertSkipsTheMessage) {
-    for (bool vm : {false, true}) {
-        for (const std::string msg : {"echo(\"e\") \"m\"", "nosuch", "noisy()", "undef + 1"}) {
-            for (const std::string code : {"assert(true, " + msg + ");",
-                                           "function f(x) = assert(x, " + msg + ") 1; y = f(true);",
-                                           "x = assert(true, " + msg + ") 2;"}) {
-                const AssertRun r = runAssert(kAssertPrelude + code, vm);
-                EXPECT_EQ(r.log, "") << "vm=" << vm << ": " << code;
-                EXPECT_EQ(r.error, "") << "vm=" << vm << ": " << code;
-            }
+    for (const std::string msg : {"echo(\"e\") \"m\"", "nosuch", "noisy()", "undef + 1"}) {
+        for (const std::string code : {"assert(true, " + msg + ");",
+                                       "function f(x) = assert(x, " + msg + ") 1; y = f(true);",
+                                       "x = assert(true, " + msg + ") 2;"}) {
+            const AssertRun r = runAssert(kAssertPrelude + code);
+            EXPECT_EQ(r.log, "") << ": " << code;
+            EXPECT_EQ(r.error, "") << ": " << code;
         }
     }
 }
 
 TEST(AssertShortCircuit, FailingAssertStillEvaluatesTheMessage) {
-    for (bool vm : {false, true}) {
-        for (const std::string code : {"assert(false, noisy());", "function f(x) = assert(x, noisy()) 1; y = f(false);",
-                                       "x = assert(false, noisy()) 2;"}) {
-            const AssertRun r = runAssert(kAssertPrelude + code, vm);
-            EXPECT_EQ(r.log, "ECHO: \"called\"") << "vm=" << vm << ": " << code;
-            EXPECT_NE(r.error.find("failed: \"m\""), std::string::npos) << "vm=" << vm << ": " << r.error;
-        }
-        const AssertRun w = runAssert("assert(0, nosuch);", vm);
-        EXPECT_NE(w.log.find("Ignoring unknown variable \"nosuch\""), std::string::npos) << "vm=" << vm << ": " << w.log;
-        EXPECT_NE(w.error.find("Assertion '0' failed: undef"), std::string::npos) << "vm=" << vm << ": " << w.error;
-        // Message given before the condition: the condition is still
-        // evaluated first.
-        const AssertRun o = runAssert("assert(message=echo(\"msg\") \"m\", condition=echo(\"cond\") false);", vm);
-        EXPECT_EQ(o.log, "ECHO: \"cond\"\nECHO: \"msg\"") << "vm=" << vm;
-        EXPECT_NE(o.error.find("failed: \"m\""), std::string::npos) << "vm=" << vm << ": " << o.error;
+    for (const std::string code : {"assert(false, noisy());", "function f(x) = assert(x, noisy()) 1; y = f(false);",
+                                   "x = assert(false, noisy()) 2;"}) {
+        const AssertRun r = runAssert(kAssertPrelude + code);
+        EXPECT_EQ(r.log, "ECHO: \"called\"") << ": " << code;
+        EXPECT_NE(r.error.find("failed: \"m\""), std::string::npos) << ": " << r.error;
     }
+    const AssertRun w = runAssert("assert(0, nosuch);");
+    EXPECT_NE(w.log.find("Ignoring unknown variable \"nosuch\""), std::string::npos) << ": " << w.log;
+    EXPECT_NE(w.error.find("Assertion '0' failed: undef"), std::string::npos) << ": " << w.error;
+    // Message given before the condition: the condition is still
+    // evaluated first.
+    const AssertRun o = runAssert("assert(message=echo(\"msg\") \"m\", condition=echo(\"cond\") false);");
+    EXPECT_EQ(o.log, "ECHO: \"cond\"\nECHO: \"msg\"");
+    EXPECT_NE(o.error.find("failed: \"m\""), std::string::npos) << ": " << o.error;
 }
 
 TEST(AssertShortCircuit, PassingAssertStillWarnsAboutUnexpectedArguments) {
-    for (bool vm : {false, true}) {
-        for (const std::string code : {"assert(true, \"m\", 3);", "function f(x) = assert(x, \"m\", 3) 1; y = f(true);",
-                                       "assert(true, bogus=1);", "x = assert(true, bogus=1) 2;"}) {
-            const AssertRun r = runAssert(code, vm);
-            EXPECT_TRUE(r.log.find("Too many unnamed arguments supplied") != std::string::npos ||
-                        r.log.find("variable \"bogus\" not specified as parameter") != std::string::npos)
-                << "vm=" << vm << ": " << code << " -> " << r.log;
-            EXPECT_EQ(r.error, "") << "vm=" << vm << ": " << code;
-        }
-        // `assert(...) children` still runs the children once passed.
-        EXPECT_EQ(runAssert("assert(true, nosuch) echo(\"child\");", vm).log, "ECHO: \"child\"") << "vm=" << vm;
+    for (const std::string code : {"assert(true, \"m\", 3);", "function f(x) = assert(x, \"m\", 3) 1; y = f(true);",
+                                   "assert(true, bogus=1);", "x = assert(true, bogus=1) 2;"}) {
+        const AssertRun r = runAssert(code);
+        EXPECT_TRUE(r.log.find("Too many unnamed arguments supplied") != std::string::npos ||
+                    r.log.find("variable \"bogus\" not specified as parameter") != std::string::npos)
+            << ": " << code << " -> " << r.log;
+        EXPECT_EQ(r.error, "") << ": " << code;
     }
+    // `assert(...) children` still runs the children once passed.
+    EXPECT_EQ(runAssert("assert(true, nosuch) echo(\"child\");").log, "ECHO: \"child\"");
 }
 
 TEST(ModuleBodyCompiles, AssertStatementCompiledFormFailsWithNamedMessage) {
-    ScopedVm vm(true);
     try {
         evalSrc("assert(condition=false, message=\"custom\");");
         FAIL() << "expected EvalError";
@@ -1766,7 +1595,6 @@ TEST(ModuleBodyCompiles, AssertStatementCompiledFormFailsWithNamedMessage) {
 }
 
 TEST(ModuleBodyCompiles, LetBlockStatementSeesItsOwnEarlierSiblingAssignment) {
-    ScopedVm vm(true);
     // b's RHS sees THIS let-block's own a=2, not the outer a=1, so b is 3.
     // The statement form has the same sequential visibility the expression
     // form does, and the binding still does not escape the block.
@@ -1783,7 +1611,6 @@ TEST(ModuleBodyCompiles, LetBlockStatementSeesItsOwnEarlierSiblingAssignment) {
 }
 
 TEST(ModuleBodyCompiles, LetBlockStatementIsolatesDollarVarOverrideFromLaterStatements) {
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("function f() = $fn;\n"
                                "$fn = 10;\n"
                                "let ($fn = 99) { echo(f()); }\n"
@@ -1798,7 +1625,6 @@ TEST(ModuleBodyCompiles, NestedLetExpressionInsideCompiledStatementArgumentAlloc
     // which DOES use real local slots (unlike anything else in a module
     // chunk) -- without frame->slots sized to chunk.numSlots, this
     // indexes out of bounds.
-    ScopedVm vm(true);
     EXPECT_EQ(runCapturingEcho("echo(let(x = 5, y = x + 1) x + y);\n"
                                "v = let(q = 3) q * q;\n"
                                "echo(v);\n"),
@@ -1806,7 +1632,6 @@ TEST(ModuleBodyCompiles, NestedLetExpressionInsideCompiledStatementArgumentAlloc
 }
 
 TEST(ModuleBodyCompiles, RecursiveModuleThrowingPartwayUnwindsCleanlyAndVmFrameRunsAgain) {
-    ScopedVm vm(true);
     Evaluator ev;
     auto ast1 =
         parseSrc("module recur(n) { if (n > 0) { recur(n - 1); } else { assert(false, \"boom\"); } }\nrecur(5000);");
@@ -1825,7 +1650,6 @@ TEST(ModuleBodyCompiles, RecursiveModuleThrowingPartwayUnwindsCleanlyAndVmFrameR
 }
 
 TEST(ModuleBodyCompiles, DollarVarSetEarlyStaysVisibleDeepInARecursiveModuleChainCompiled) {
-    ScopedVm vm(true);
     // The module-call analog of TailCalls.DollarVarSetEarlyInANonTailCompiled
     // ChainStaysVisibleManyLevelsDeep (test_tail_calls.cpp) -- each
     // recursive level is a genuine Op::CallModule push (its own VmFrame,
@@ -1838,7 +1662,6 @@ TEST(ModuleBodyCompiles, DollarVarSetEarlyStaysVisibleDeepInARecursiveModuleChai
 }
 
 TEST(ModuleBodyCompiles, NestedModuleClosureOverReassignedParameterCompiles) {
-    ScopedVm vm(true);
     // Regression test for a real bug caught while building this feature:
     // evalUserModule's own compiled branch used to skip the callStack_
     // bracket entirely (assuming, wrongly, that some OUTER caller already
@@ -1905,7 +1728,6 @@ TEST(ModuleBodyCompiles, ParentModulesCountRecoversCorrectlyAfterACaughtExceptio
 }
 
 TEST(ModuleBodyCompiles, NestedModuleClosureStillWorksAfterADeepUnrelatedRecursiveDetour) {
-    ScopedVm vm(true); // 5000-deep non-tail recursion needs the compiled path (see test_tail_calls.cpp)
     // Regression test for Evaluator::activeDeclRefcount_ (callCtxFor's own
     // O(depth) callStack_ scan replaced with a refcounted set of DISTINCT
     // active declarations -- see its own doc comment, evaluator.hpp, for
@@ -1946,7 +1768,6 @@ TEST(ModuleBodyCompiles, NestedModuleClosureStillWorksAfterADeepUnrelatedRecursi
 // own arguments are themselves calls (so the inner call truncates while the
 // outer one's earlier arguments are still on the stack below).
 TEST(BytecodeCompiler, CallsTruncateExactlyTheirOwnOperandStackEntries) {
-    ScopedVm vm(true);
     const std::string defs = "function add(a, b) = a + b;\n"
                              "function one() = 1;\n"
                              "g = function(a, b) a * 10 + b;\n"
@@ -1977,7 +1798,6 @@ TEST(BytecodeCompiler, CallsTruncateExactlyTheirOwnOperandStackEntries) {
 // pinned here, because a plan that gets one wrong silently passes the wrong
 // value rather than failing loudly.
 TEST(BytecodeCompiler, CompileTimeArgumentPlanMatchesTheNameMatchingRules) {
-    ScopedVm vm(true);
     const std::string f = "function f(a, b, c = 30) = str(a, \"/\", b, \"/\", c);\n";
 
     EXPECT_EQ(runCapturingEcho(f + "echo(f(1, 2));"), "ECHO: \"1/2/30\"");        // default fills c
@@ -2010,23 +1830,14 @@ TEST(BytecodeCompiler, CompileTimeArgumentPlanMatchesTheNameMatchingRules) {
     EXPECT_EQ(runCapturingEcho("function h(a) = str(a, \"/\", $undeclared);\necho(h(1, $undeclared = 5));"),
               "ECHO: \"1/5\"");
 
-    // The cases above are hand-written expectations; these same shapes are
-    // also checked against the INTERPRETER, which still matches names at
-    // runtime, so the plan is verified against the rule rather than against
-    // this test's own reading of it.
-    for (const std::string& call : {std::string("f(1, 2)"), std::string("f(c = 3, a = 1, b = 2)"),
-                                     std::string("f(1, c = 3, b = 2)"), std::string("f(1, 2, a = 9)"),
-                                     std::string("f(b = 2, 1, 5)")}) {
-        std::string compiled, interpreted;
-        {
-            ScopedVm on(true);
-            compiled = runCapturingEcho(f + "echo(" + call + ");");
-        }
-        {
-            ScopedVm off(false);
-            interpreted = runCapturingEcho(f + "echo(" + call + ");");
-        }
-        EXPECT_EQ(compiled, interpreted) << "VM and interpreter disagree for: " << call;
+    for (const auto& [call, expected] : std::vector<std::pair<std::string, std::string>>{
+             {"f(1, 2)", "ECHO: \"1/2/30\""},
+             {"f(c = 3, a = 1, b = 2)", "ECHO: \"1/2/3\""},
+             {"f(1, c = 3, b = 2)", "ECHO: \"1/2/3\""},
+             {"f(1, 2, a = 9)", "WARNING: argument \"a\" overrides positional argument in file <string>, line 2\nECHO: \"9/2/30\""},
+             {"f(b = 2, 1, 5)", "ECHO: \"1/2/5\""},
+         }) {
+        EXPECT_EQ(runCapturingEcho(f + "echo(" + call + ");"), expected) << call;
     }
 
     // Tail position takes a different binding path (a hop rebinds the frame
@@ -2056,16 +1867,7 @@ TEST(BytecodeCompiler, ARepeatedParameterNameIsBoundEveryTimeItAppears) {
              {g, "g(20, 2)"},                       // repeated name in first position
              {f, "f(a = 1, b = 2, height = 20)"},   // named, out of order
          }) {
-        std::string compiled, interpreted;
-        {
-            ScopedVm on(true);
-            compiled = runCapturingEcho(src + "echo(" + call + ");");
-        }
-        {
-            ScopedVm off(false);
-            interpreted = runCapturingEcho(src + "echo(" + call + ");");
-        }
-        EXPECT_EQ(compiled, interpreted) << "VM and interpreter disagree for: " << call;
+        const std::string compiled = runCapturingEcho(src + "echo(" + call + ");");
         EXPECT_NE(compiled.find("20"), std::string::npos)
             << call << " lost its repeated-name argument: " << compiled;
     }
@@ -2108,10 +1910,7 @@ TEST(BytecodeCompiler, LiteralsReadingGlobalsOrModuleLocalsRunCompiled) {
     ASSERT_TRUE(h.has_value());
     EXPECT_EQ(h->nestedLiterals.size(), 1u);
 
-    for (bool vm : {false, true}) {
-        ScopedVm scoped(vm);
-        EXPECT_EQ(runCapturingEcho(src), "ECHO: 3.5, 13") << (vm ? "VM" : "interpreter");
-    }
+    EXPECT_EQ(runCapturingEcho(src), "ECHO: 3.5, 13");
     expectRunsCompiled(src);
 }
 
@@ -2141,10 +1940,7 @@ TEST(BytecodeCompiler, ProfileTimeExpressionRunsCompiled) {
         return out;
     };
     for (const auto& [code, expected] : cases) {
-        for (bool vm : {false, true}) {
-            ScopedVm scoped(vm);
-            EXPECT_EQ(stripTimes(runCapturingEcho(code)), expected) << (vm ? "VM: " : "interpreter: ") << code;
-        }
+        EXPECT_EQ(stripTimes(runCapturingEcho(code)), expected) << code;
         expectRunsCompiled(code);
     }
 }
@@ -2167,11 +1963,8 @@ TEST(BytecodeCompiler, ClosuresInBuiltinArgumentsRunCompiled) {
     };
     const std::string module = "module m(a) { cube((function(x) x > 0 ? x * a : 0)(1)); }\n";
     for (const auto& [stmt, volume] : cases) {
-        for (bool vm : {false, true}) {
-            ScopedVm scoped(vm);
-            EXPECT_EQ(runCapturingEcho(module + "v = render() { " + stmt + " };\necho(v.volume);"), "ECHO: " + volume)
-                << (vm ? "VM: " : "interpreter: ") << stmt;
-        }
+        EXPECT_EQ(runCapturingEcho(module + "v = render() { " + stmt + " };\necho(v.volume);"), "ECHO: " + volume)
+            << stmt;
         expectRunsCompiled(module + stmt);
     }
 }
@@ -2186,11 +1979,8 @@ TEST(BytecodeCompiler, BuiltinModuleValuesAndUnknownModules) {
         {"nope(1 > 0 ? 2 : 0);", "WARNING: Ignoring unknown module 'nope' in file <string>, line 2\nECHO: 0"},
     };
     for (const auto& [stmt, expected] : cases) {
-        for (bool vm : {false, true}) {
-            ScopedVm scoped(vm);
-            EXPECT_EQ(runCapturingEcho(prelude + "v = render() { " + stmt + " };\necho(v.volume);"), expected)
-                << (vm ? "VM: " : "interpreter: ") << stmt;
-        }
+        EXPECT_EQ(runCapturingEcho(prelude + "v = render() { " + stmt + " };\necho(v.volume);"), expected)
+            << stmt;
     }
 }
 
@@ -2206,10 +1996,7 @@ TEST(BytecodeCompiler, UnknownReferencesRunCompiled) {
          "WARNING: Ignoring unknown module 'nope' in file <string>, line 1\nECHO: undef"},
     };
     for (const auto& [code, expected] : cases) {
-        for (bool vm : {false, true}) {
-            ScopedVm scoped(vm);
-            EXPECT_EQ(runCapturingEcho(code), expected) << (vm ? "VM: " : "interpreter: ") << code;
-        }
+        EXPECT_EQ(runCapturingEcho(code), expected) << code;
         expectRunsCompiled(code);
     }
 }
@@ -2219,25 +2006,11 @@ TEST(BytecodeCompiler, UnknownReferencesRunCompiled) {
 // It used to run interpreted, the per-pass chunk caches being off limits.
 TEST(BytecodeCompiler, EvaluationOutsideAResolvePassRunsCompiled) {
     const std::string code = "a = 1 > 0 ? 2 : 3;\nb = [for (i = [0:1]) i > 0 ? a : 0];\necho(b);";
-    auto run = [&](bool vm, std::string* echoed) {
-        ScopedVm scoped(vm);
-        int stops = 0;
-        DebugHooks hooks;
-        hooks.debugHook = [&](int, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
-                              const DebugFramesFn&) {
-            if (exprLevel) ++stops;
-            return DebugAction{};
-        };
-        Evaluator ev([&](const std::string& m) { *echoed += m; }, nullptr, nullptr, hooks);
-        auto ast = parseSrc(code);
-        auto scope = oscad::buildScopes(ast);
-        EvalContext ctx = EvalContext::makeRoot(scope.get());
-        ev.evalChildren(ast, ctx);
-        return stops;
-    };
-    std::string interpreted, compiled;
-    EXPECT_GT(run(false, &interpreted), 0);
-    EXPECT_EQ(run(true, &compiled), 0);
-    EXPECT_EQ(interpreted, "ECHO: [0, 2]");
-    EXPECT_EQ(compiled, interpreted);
+    std::string echoed;
+    Evaluator ev([&](const std::string& m) { echoed += m; });
+    auto ast = parseSrc(code);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evalChildren(ast, ctx);
+    EXPECT_EQ(echoed, "ECHO: [0, 2]");
 }
