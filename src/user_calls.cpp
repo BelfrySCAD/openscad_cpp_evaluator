@@ -351,7 +351,7 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
             dc.childrenCallerCtx = childCtx.childrenCallerCtx;
             defaultCtx = std::move(dc);
         }
-        Value v = evalExpr(*param->defaultValue, *defaultCtx);
+        Value v = evalExprMaybeCompiled(*param->defaultValue, *defaultCtx);
         if (isDyn) {
             childCtx.dyn->set(pname, std::move(v));
         } else {

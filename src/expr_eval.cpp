@@ -185,7 +185,7 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
             return Value{};
         }
     }
-    return evalExpr(*static_cast<const oscad::Assignment*>(decl)->expr, ctx);
+    return evalExprMaybeCompiled(*static_cast<const oscad::Assignment*>(decl)->expr, ctx);
 }
 
 std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, const std::string& name) {

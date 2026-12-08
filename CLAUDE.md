@@ -2111,8 +2111,14 @@ each case under both engines.
   `resolveCsg`, `warnUnexpectedBuiltinArgs`) read `ev.callName(node)`, never
   `node.name`. A literal's call-stack frame takes the name it was called
   through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
-- **Compiled code:** the compiler finds no module of that name, so the call is
-  a `NativeStatement` and reaches the same fallback. `module NAME` compiles
+- **Compiled code:** the compiler finds no module of that name, so the call
+  is an `Op::CallModuleValue`. When the variable holds a user module or literal
+  (and no module of that name exists at run time) it runs as `Op::CallModule`
+  does, pushing a VM frame, so **recursion through a module value is as deep
+  as through a named one**. As a `NativeStatement` each hop was a native call,
+  capped at `kMaxUserCallDepth` (30). A builtin module value, or an unknown
+  name, falls back to `evalStatement` exactly as `NativeStatement` did.
+  `RecursesAsDeepAsANamedModuleOnTheVm` guards it. `module NAME` compiles
   to a `PushConst`. A literal compiles to `Op::MakeModuleClosure`: its trail
   is a child of the defining `ctx.let_` (where module bodies keep their
   variables) plus **every local the compiler can see there**, the frame's
