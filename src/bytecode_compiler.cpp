@@ -315,6 +315,31 @@ public:
         return scopeTable_ ? scopeTable_->get(node) : nullptr;
     }
 
+    // True unless every Op::LoadFree in `chunk` names a file-level global as
+    // seen from `litScope` (the literal's own scope), and no closure made
+    // inside it captures its defining let either -- that one would open its
+    // capture from this literal's ctx.let_, which would then no longer hold
+    // the defining scope.
+    bool freeNamesNeedDefiningLet(const CompiledChunk& chunk, const oscad::Scope* litScope) const {
+        for (const auto& site : chunk.closureSites)
+            if (site.captureDefiningLet) return true;
+        auto needs = [&](const std::vector<Instruction>& code) {
+            for (const Instruction& ins : code) {
+                if (ins.op != Op::LoadFree) continue;
+                const oscad::ASTNode* decl =
+                    litScope ? litScope->lookupVariable(chunk.names[static_cast<size_t>(ins.a)]) : nullptr;
+                if (!decl || decl->kind() != oscad::NodeKind::Assignment) return true;
+                const oscad::Scope* declScope = scopeOf(*decl);
+                if (!declScope || declScope->parent() != nullptr) return true;
+            }
+            return false;
+        };
+        if (needs(chunk.bodyCode)) return true;
+        for (const auto& d : chunk.defaultCode)
+            if (needs(d)) return true;
+        return false;
+    }
+
     int nextSlot() const { return nextSlot_; }
     int nextIterList() const { return nextIterList_; }
 
@@ -560,11 +585,20 @@ public:
                 // own capturedLet snapshot whenever it's invoked -- the same
                 // snapshot `effectiveCaptures` describes below.
                 // Must be read BEFORE literalChunk is moved from below.
-                const bool needsDefiningLet = containsLoadFree(literalChunk);
+                // A free name that is a file-level global does not need the
+                // defining let: evalIdentifier reads globals from the file's
+                // own once-evaluated values (fileGlobal), whatever the ctx.
+                // So only a free name declared somewhere else (a module's
+                // parameter or variable) forces the capture -- and with it
+                // the interpreter, see above. BOSL2's `function(x)
+                // lookup(x, [[taper+_EPSILON, 1], ...])` reads a let-local
+                // and a global, and used to run interpreted for that.
+                const bool hasLoadFree = containsLoadFree(literalChunk);
+                const bool needsDefiningLet = hasLoadFree && freeNamesNeedDefiningLet(literalChunk, scopeOf(n));
                 if (effectiveCaptures.empty() || !needsDefiningLet) {
                     chunk_.nestedLiterals.emplace_back(&n, std::move(literalChunk));
                 }
-                if (effectiveCaptures.empty() && !needsDefiningLet) {
+                if (effectiveCaptures.empty() && !hasLoadFree) {
                     // Closes over nothing at all, even transitively -- a
                     // single frozen constant works for every invocation, no
                     // per-call snapshot needed.
@@ -1812,8 +1846,13 @@ public:
                     emitCsgWrap(call, out);
                     return;
                 }
-                // Every other builtin, or a name that didn't resolve to a
-                // user module statically -- native passthrough, exactly
+                // Neither a user module nor a builtin: possibly a call
+                // through a module value. See Op::CallModuleValue.
+                if (dispatchIt == dispatch.end()) {
+                    out.push_back({Op::CallModuleValue, internNativeStatement(&stmt), 0, &stmt.position()});
+                    return;
+                }
+                // Every other builtin -- native passthrough, exactly
                 // like echo/assert/etc. below. Never the recursion-depth
                 // risk this compiler targets for THESE (see
                 // NativeStatement's own doc comment, bytecode.hpp).

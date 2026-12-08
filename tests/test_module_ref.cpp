@@ -173,3 +173,14 @@ TEST(ModuleLiteral, CapturesSlotLocalsOnTheVm) {
                    "echo(v.volume);"),
               std::vector<std::string>{"ECHO: 217"});
 }
+
+// Recursion through a module value is as deep on the VM as through a named
+// module (Op::CallModuleValue): it used to stop at kMaxUserCallDepth (30),
+// every hop a native call. The interpreter still caps both alike.
+TEST(ModuleRef, RecursesAsDeepAsANamedModuleOnTheVm) {
+    ScopedVm vm(true);
+    EXPECT_EQ(outputOf("m = module(self, n) { if (n > 0) self(self, n - 1); else echo(parent_module(0)); };\n"
+                       "module via(n) { r = module via; if (n > 0) r(n - 1); else echo(\"ref\"); }\n"
+                       "m(m, 2000); via(2000);"),
+              (std::vector<std::string>{"ECHO: \"self\"", "ECHO: \"ref\""}));
+}

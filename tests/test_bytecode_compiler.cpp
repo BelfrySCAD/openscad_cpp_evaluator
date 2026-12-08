@@ -2286,3 +2286,29 @@ TEST(BytecodeCompiler, SlotsKeepTheirSourceNames) {
     EXPECT_EQ(named, (std::vector<std::string>{"a", "b", "c", "i"}));
     EXPECT_LE(chunk->slotNames.size(), static_cast<size_t>(chunk->numSlots));
 }
+
+// A literal that captures a local AND reads a file-level global is
+// registered to run compiled: the global comes from fileGlobal, not the
+// defining let, so it needs no capture of that let (BOSL2's tex_taper
+// lookup literal, skin.scad). One reading a module's parameter still does,
+// so it stays interpreted when called.
+TEST(BytecodeCompiler, LiteralReadingOnlyGlobalsRunsCompiled) {
+    auto ast = parseSrc("E = 0.5;\n"
+                        "function g(y) = let(j = y) function(x) x + j + E;\n"
+                        "module m(k) { function h(y) = let(j = y) function(x) x + j + k; }");
+    auto scope = oscad::buildScopes(ast);
+    auto fn = [](const oscad::ASTNode& n) -> const oscad::FunctionDeclaration& { return static_cast<const oscad::FunctionDeclaration&>(n); };
+    const auto g = tryCompileFunction(fn(*ast[1]), scope->rootTable());
+    ASSERT_TRUE(g.has_value());
+    EXPECT_EQ(g->nestedLiterals.size(), 1u);
+    const auto& m = static_cast<const oscad::ModuleDeclaration&>(*ast[2]);
+    const auto h = tryCompileFunction(fn(*m.children[0]), scope->rootTable());
+    ASSERT_TRUE(h.has_value());
+    EXPECT_EQ(h->nestedLiterals.size(), 0u);
+
+    ScopedVm vm(true);
+    EXPECT_EQ(runCapturingEcho("E = 0.5;\nfunction g(y) = let(j = y) function(x) x + j + E;\n"
+                               "module m(k) { function h(y) = let(j = y) function(x) x + j + k; echo(g(1)(2), h(1)(2)); }\n"
+                               "m(10);"),
+              "ECHO: 3.5, 13");
+}
