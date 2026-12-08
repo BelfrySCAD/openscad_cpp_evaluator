@@ -37,15 +37,10 @@ std::optional<CompiledChunk> tryCompileFunction(const oscad::FunctionDeclaration
 // expression still gets a real compile-time slot, exactly as it would
 // inside a function body.
 //
-// Refuses to compile (returns nullopt) if the expression creates any
-// closure that captures something (chunk.closureSites non-empty after
-// compileFunctionLike returns) -- with no enclosing chain and no self
-// declaration for this bare wrapper, such a closure's own upvalue
-// resolution would target a CallStackFrame that will never exist (this
-// path pushes none), which is silently WRONG (stale/undef) rather than a
-// safe fallback. Not a hypothetical carve-out: it's the one shape this
-// wrapper cannot support correctly, so it's excluded rather than risked.
-// `scope` is the expression's own lexical scope (Expression::scope(),
+// A closure made here takes its captures from this chunk's own slots
+// (selfDecl is null, and so is every capture's targetDecl), and once
+// called finds them by name in its captured trail -- no enclosing call
+// frame is needed. `scope` is the expression's own lexical scope (Expression::scope(),
 // always set by buildScope() regardless of node kind) -- needed to resolve
 // any callee inside it statically, the same way a function body's call
 // sites are.
@@ -73,8 +68,6 @@ std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& ex
 //   evalAssignment's own "was assigned on line N but overwritten" warning
 //   would otherwise silently stop firing for a reassignment inside a
 //   compiled batch; safer to fall back than to lose it silently.
-// - any closure that captures something (same hazard, same reasoning, as
-//   tryCompileStatementExpr's own doc comment above).
 // - a $-prefixed assignment nested inside a let()/list-comprehension-let
 //   clause ANYWHERE in this run (post-compile: any Op::StoreDyn in the
 //   resulting bodyCode) -- runCompiledAssignmentBlock runs directly against

@@ -2177,14 +2177,6 @@ std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& ex
     static const std::vector<std::unique_ptr<oscad::ParameterDeclaration>> kNoParams;
     CompiledChunk chunk;
     if (!compileFunctionLike(chunk, scope, nullptr, scopeTable, {}, kNoParams, expr, coverage)) return std::nullopt;
-    // See this function's own doc comment (bytecode_compiler.hpp) for why a
-    // captures-having nested closure can't be supported by this bare
-    // wrapper -- selfDecl is nullptr and enclosing is empty above, so its
-    // own upvalue(s) would target a CallStackFrame this path never pushes.
-    // A zero-capture closure never reaches closureSites at all (see the
-    // FunctionLiteral case's own PushConst early-return, above) so it's
-    // unaffected by this check.
-    if (!chunk.closureSites.empty()) return std::nullopt;
     return chunk;
 }
 
@@ -2230,10 +2222,6 @@ std::optional<CompiledChunk> tryCompileAssignmentBlock(const std::vector<const o
     chunk.numSlots = compiler.nextSlot();
     chunk.numIterLists = compiler.nextIterList();
 
-    // See this function's own doc comment for why: runCompiledAssignmentBlock
-    // (bytecode_vm.cpp) runs directly against the caller's own ctx, with no
-    // scope of its own for a nested let()'s dyn write to be contained by.
-    if (!chunk.closureSites.empty()) return std::nullopt;
     // Every StoreDyn this loop itself emitted above is accounted for by
     // topLevelDollarAssignments; any MORE than that in the compiled body
     // can only have come from a nested let()/list-comprehension-let clause
