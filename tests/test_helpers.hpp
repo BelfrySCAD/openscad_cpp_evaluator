@@ -4,9 +4,21 @@
 
 #include "openscad_cpp_parser/api.hpp"
 
+#include <filesystem>
+#include <gtest/gtest.h>
+
 // Shared helpers for the evaluator test suite, mirroring
 // openscad_cpp_parser/tests/test_helpers.hpp's own parseSrc/exprSrc pattern.
 namespace oscadeval::test {
+
+// A file in the temp directory, its name prefixed with the running test's:
+// ctest runs each test in its own process, in parallel, and two tests (or
+// one helper several tests share) writing the same name raced.
+inline std::filesystem::path tempPath(const std::string& name) {
+    const ::testing::TestInfo* t = ::testing::UnitTest::GetInstance()->current_test_info();
+    const std::string prefix = t ? std::string(t->test_suite_name()) + "." + t->name() + "_" : "";
+    return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + prefix + name);
+}
 
 inline std::vector<std::unique_ptr<oscad::ASTNode>> parseSrc(const std::string& code) {
     return oscad::getASTFromString(code);

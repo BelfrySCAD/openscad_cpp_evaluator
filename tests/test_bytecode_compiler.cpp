@@ -77,9 +77,6 @@ int countDebugHookStops(const std::string& code, std::optional<std::unordered_ma
     return stops;
 }
 
-std::filesystem::path tempPath(const std::string& name) {
-    return std::filesystem::temp_directory_path() / ("oscad_bytecode_compiler_test_" + name);
-}
 
 } // namespace
 

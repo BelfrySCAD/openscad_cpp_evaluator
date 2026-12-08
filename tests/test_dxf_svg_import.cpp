@@ -14,7 +14,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) { return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name); }
 
 void writeFile(const std::filesystem::path& path, const std::string& content) {
     std::ofstream out(path);
@@ -179,13 +178,8 @@ struct DxfRun {
     std::vector<std::string> log;
 };
 
-DxfRun importDxf(const std::string& dxf, const std::string& args = "", const std::string& name = "") {
-    // Named after the test by default: ctest runs each test in its own
-    // process, in parallel, and one shared name let them overwrite each
-    // other's file.
-    const auto path =
-        tempPath(name.empty() ? std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()) + ".dxf"
-                              : name);
+DxfRun importDxf(const std::string& dxf, const std::string& args = "", const std::string& name = "case.dxf") {
+    const auto path = tempPath(name);
     writeFile(path, dxf);
     DxfRun run;
     Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"" + args + ");",
