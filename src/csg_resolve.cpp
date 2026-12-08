@@ -94,12 +94,6 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
     // callName), which the resolvers read in place of the call's.
     std::shared_ptr<TrailView<Value>> capturedLet;
     ClosurePtr moduleValue;
-    struct PopCallName {
-        std::vector<std::pair<const oscad::ModularCall*, std::string>>* v = nullptr;
-        ~PopCallName() {
-            if (v) v->pop_back();
-        }
-    } popCallName;
     if (isBuiltin && it == dispatch.end()) {
         const Value v = evalIdentifier(node.name->name, &node.position(), ctx, /*warnIfUndef=*/false);
         if (const ClosurePtr* m = std::get_if<ClosurePtr>(&v); m && *m && (*m)->isModule()) moduleValue = *m;
@@ -109,29 +103,15 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
         isBuiltin = false;
         capturedLet = capturedLetTrail(*moduleValue);
     } else if (moduleValue) {
-        callNameOverrides_.emplace_back(&node, moduleValue->builtinModule);
-        popCallName.v = &callNameOverrides_;
-        it = dispatch.find(moduleValue->builtinModule);
+        callBuiltinModuleValue(moduleValue->builtinModule, node, ctx);
+        return;
     }
-    // moduleValue keeps the builtin's name alive for this whole call.
-    const std::string& name =
-        moduleValue && !moduleValue->builtinModule.empty() ? moduleValue->builtinModule : node.name->name;
-    const bool hasResolveFn = (it != dispatch.end());
-
-    if (hasResolveFn) {
-        callBuiltinModule(it->second, name, node, ctx);
+    if (it != dispatch.end()) {
+        callBuiltinModule(it->second, node.name->name, node, ctx);
         return;
     }
     if (isBuiltin) {
-        // Genuinely unknown module name (a typo, or a builtin not in
-        // this port's registry) -- real OpenSCAD issues a WARNING with
-        // TRACE lines and simply produces no geometry for this call,
-        // continuing evaluation of everything else. Mirrors
-        // _eval_builtin's unknown-module fallback exactly (verified
-        // against the Python reference directly).
-        std::string msg = "WARNING: Ignoring unknown module '" + name + "'" + locSuffix(&node.position());
-        for (const std::string& line : traceLines(&node.position(), callStack_)) msg += "\n" + line;
-        if (echoFn_) echoFn_(msg);
+        warnUnknownModule(node.name->name, node);
         return;
     }
     // A user module is not itself geometry: its body's geometry is spliced
@@ -147,6 +127,33 @@ void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx
     std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
     treeStack_.pop_back();
     spliceModuleChildren(std::move(children), randsBefore, node);
+}
+
+void Evaluator::callBuiltinModuleValue(const std::string& builtin, const oscad::ModularCall& node, EvalContext& ctx) {
+    const auto& dispatch = resolveDispatch();
+    auto it = dispatch.find(builtin);
+    if (it == dispatch.end()) {
+        warnUnknownModule(builtin, node);
+        return;
+    }
+    callNameOverrides_.emplace_back(&node, builtin);
+    struct PopCallName {
+        std::vector<std::pair<const oscad::ModularCall*, std::string>>& v;
+        ~PopCallName() { v.pop_back(); }
+    } popCallName{callNameOverrides_};
+    callBuiltinModule(it->second, builtin, node, ctx);
+}
+
+void Evaluator::warnUnknownModule(const std::string& name, const oscad::ModularCall& node) {
+    // Genuinely unknown module name (a typo, or a builtin not in
+    // this port's registry) -- real OpenSCAD issues a WARNING with
+    // TRACE lines and simply produces no geometry for this call,
+    // continuing evaluation of everything else. Mirrors
+    // _eval_builtin's unknown-module fallback exactly (verified
+    // against the Python reference directly).
+    std::string msg = "WARNING: Ignoring unknown module '" + name + "'" + locSuffix(&node.position());
+    for (const std::string& line : traceLines(&node.position(), callStack_)) msg += "\n" + line;
+    if (echoFn_) echoFn_(msg);
 }
 
 // The builtin half of evalModularCall, given the resolve function. Also

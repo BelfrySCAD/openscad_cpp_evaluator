@@ -1347,6 +1347,12 @@ public:
     // A call to the builtin module `name` whose resolve function is `fn`:
     // evalModularCall's builtin half, and Op::CallBuiltinModule's handler.
     void callBuiltinModule(ResolveFn fn, const std::string& name, const oscad::ModularCall& node, EvalContext& ctx);
+    // `m();` where m holds the builtin module `builtin` (`m = module cube;`):
+    // runs it under its own name, which the resolvers read in place of the
+    // call's (callName). Shared by evalModularCall and Op::CallModuleValue.
+    void callBuiltinModuleValue(const std::string& builtin, const oscad::ModularCall& node, EvalContext& ctx);
+    // The warning, with TRACE lines, for a call naming no module at all.
+    void warnUnknownModule(const std::string& name, const oscad::ModularCall& node);
 private:
     Value evalUserFunction(const std::string& name, const oscad::FunctionDeclaration& decl,
                             const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
