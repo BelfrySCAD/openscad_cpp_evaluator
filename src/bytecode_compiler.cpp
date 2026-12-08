@@ -162,9 +162,9 @@ void bubbleEscapingCaptures(const CompiledChunk::ClosureSite& site, const oscad:
 // level deeper than the last (confirmed empirically: an O(n) list
 // reduce() degrading to O(n^2) once compiled, before the letrec pre-
 // declare existed), since nothing about that repeated fresh-derivation
-// ever re-roots the trail. Excluding a LoadFree-containing chunk from
-// registration leaves it running interpreted exactly as before --
-// correct, if not optimized.
+// ever re-roots the trail. Literals are registered regardless now: the
+// names that still compile to LoadFree are globals and module locals,
+// plain bound values that are never re-derived.
 bool containsLoadFree(const std::vector<Instruction>& code) {
     for (const Instruction& ins : code) {
         if (ins.op == Op::LoadFree) return true;
@@ -616,46 +616,25 @@ public:
                 for (const auto& nestedSite : literalChunk.closureSites) {
                     bubbleEscapingCaptures(nestedSite, &n, effectiveCaptures);
                 }
-                // Registered (Evaluator::lookupCompiledLiteralChunk finds
-                // this by node pointer whenever the closure is later
-                // invoked, whether that's a plain PushConst-created value
-                // below or a MakeClosure-snapshotted one) whenever it's
-                // actually safe to run compiled: always for a zero-capture
-                // literal (a single frozen constant, unaffected by anything
-                // below), and for a captures-having one only when its own
-                // body contains no Op::LoadFree -- see containsLoadFree's
-                // own doc comment, above, for why a LoadFree-containing
-                // captures-having closure must still be left interpreted:
-                // its own capturedLet-chaining, once registered, degrades
-                // an O(n) reduction into O(n^2). (The reduce()/
-                // accumulate()/while() idiom itself -- a closure directly
-                // assigned via `let` that calls itself by name -- no longer
-                // hits this: see the LetOp case's own letrec pre-declare,
-                // below, which lets that specific self-reference resolve as
-                // a real upvalue instead of falling through to LoadFree.)
-                // Everything else (Op::LoadUpvalue/Op::MakeClosure inside a
-                // REGISTERED captures-having chunk) is no longer assumed to
-                // resolve only against a still-live creator frame (see
-                // those opcodes' own runtime fallback, bytecode_vm.cpp):
-                // when the live-call-stack walk misses (the creator's frame
-                // is gone -- a genuinely escaped closure), they fall back to
-                // `ctx.let_`, which callCtxFor roots at this exact closure's
-                // own capturedLet snapshot whenever it's invoked -- the same
-                // snapshot `effectiveCaptures` describes below.
+                // Always registered: Evaluator::lookupCompiledLiteralChunk
+                // finds it by node pointer whenever the closure is called,
+                // whether a PushConst constant or a MakeClosure snapshot.
+                // Op::LoadUpvalue/MakeClosure inside it fall back to
+                // `ctx.let_` when the creator's frame is gone (an escaped
+                // closure), and callCtxFor roots that at the closure's own
+                // captured trail. A literal with free names that are not
+                // file-level globals (a module's parameter or variable)
+                // also captures the defining let, so they resolve where it
+                // was written (needsDefiningLet). Globals need not: they are
+                // read from the file's once-evaluated values (fileGlobal).
+                // Such literals once stayed interpreted, for the O(n^2)
+                // chaining containsLoadFree describes; module locals do not
+                // cause it (measured: a recursive closure over a module
+                // parameter scales exactly as over a global).
                 // Must be read BEFORE literalChunk is moved from below.
-                // A free name that is a file-level global does not need the
-                // defining let: evalIdentifier reads globals from the file's
-                // own once-evaluated values (fileGlobal), whatever the ctx.
-                // So only a free name declared somewhere else (a module's
-                // parameter or variable) forces the capture -- and with it
-                // the interpreter, see above. BOSL2's `function(x)
-                // lookup(x, [[taper+_EPSILON, 1], ...])` reads a let-local
-                // and a global, and used to run interpreted for that.
                 const bool hasLoadFree = containsLoadFree(literalChunk);
                 const bool needsDefiningLet = hasLoadFree && freeNamesNeedDefiningLet(literalChunk, scopeOf(n));
-                if (effectiveCaptures.empty() || !needsDefiningLet) {
-                    chunk_.nestedLiterals.emplace_back(&n, std::move(literalChunk));
-                }
+                chunk_.nestedLiterals.emplace_back(&n, std::move(literalChunk));
                 if (effectiveCaptures.empty() && !hasLoadFree) {
                     // Closes over nothing at all, even transitively -- a
                     // single frozen constant works for every invocation, no

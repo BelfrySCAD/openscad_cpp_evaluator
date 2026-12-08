@@ -2085,15 +2085,19 @@ TEST(BytecodeCompiler, SlotsKeepTheirSourceNames) {
     EXPECT_LE(chunk->slotNames.size(), static_cast<size_t>(chunk->numSlots));
 }
 
-// A literal that captures a local AND reads a file-level global is
-// registered to run compiled: the global comes from fileGlobal, not the
-// defining let, so it needs no capture of that let (BOSL2's tex_taper
-// lookup literal, skin.scad). One reading a module's parameter still does,
-// so it stays interpreted when called.
-TEST(BytecodeCompiler, LiteralReadingOnlyGlobalsRunsCompiled) {
-    auto ast = parseSrc("E = 0.5;\n"
-                        "function g(y) = let(j = y) function(x) x + j + E;\n"
-                        "module m(k) { function h(y) = let(j = y) function(x) x + j + k; }");
+// A literal that captures a local and reads a file-level global (BOSL2's
+// tex_taper lookup literal, skin.scad) or a module's parameter is
+// registered to run compiled. The module-parameter one used to stay
+// interpreted, for fear of the O(n^2) capture chaining containsLoadFree
+// describes; that came from let-bound names looked up by name, which are
+// slots now, and a module's local is a plain value in the captured trail.
+TEST(BytecodeCompiler, LiteralsReadingGlobalsOrModuleLocalsRunCompiled) {
+    const std::string src = "E = 0.5;\n"
+                            "function g(y) = let(j = y) function(x) x > 0 ? x + j + E : 0;\n"
+                            "module m(k) { function h(y) = let(j = y) function(x) x > 0 ? x + j + k : 0; "
+                            "echo(g(1)(2), h(1)(2)); }\n"
+                            "m(10);";
+    auto ast = parseSrc(src);
     auto scope = oscad::buildScopes(ast);
     auto fn = [](const oscad::ASTNode& n) -> const oscad::FunctionDeclaration& { return static_cast<const oscad::FunctionDeclaration&>(n); };
     const auto g = tryCompileFunction(fn(*ast[1]), scope->rootTable());
@@ -2102,13 +2106,13 @@ TEST(BytecodeCompiler, LiteralReadingOnlyGlobalsRunsCompiled) {
     const auto& m = static_cast<const oscad::ModuleDeclaration&>(*ast[2]);
     const auto h = tryCompileFunction(fn(*m.children[0]), scope->rootTable());
     ASSERT_TRUE(h.has_value());
-    EXPECT_EQ(h->nestedLiterals.size(), 0u);
+    EXPECT_EQ(h->nestedLiterals.size(), 1u);
 
-    ScopedVm vm(true);
-    EXPECT_EQ(runCapturingEcho("E = 0.5;\nfunction g(y) = let(j = y) function(x) x + j + E;\n"
-                               "module m(k) { function h(y) = let(j = y) function(x) x + j + k; echo(g(1)(2), h(1)(2)); }\n"
-                               "m(10);"),
-              "ECHO: 3.5, 13");
+    for (bool vm : {false, true}) {
+        ScopedVm scoped(vm);
+        EXPECT_EQ(runCapturingEcho(src), "ECHO: 3.5, 13") << (vm ? "VM" : "interpreter");
+    }
+    expectRunsCompiled(src);
 }
 
 // `profile_time(label) expr` compiles: it yields expr's value and prints
