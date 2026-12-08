@@ -22,7 +22,7 @@ Value asExpr(const std::string& code, Evaluator& ev) {
     const oscad::Expression* expr = exprSrc(code, ast);
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
-    return ev.evalExpr(*expr, ctx);
+    return ev.evalExprMaybeCompiled(*expr, ctx);
 }
 
 double asNum(const Value& v) { return std::get<double>(v); }
