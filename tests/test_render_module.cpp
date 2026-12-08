@@ -30,12 +30,6 @@ std::vector<std::string> only(const std::vector<std::string>& lines, const std::
     return out;
 }
 
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
-
 } // namespace
 
 TEST(RenderModule, MatchesRenderExpression) {
@@ -114,29 +108,4 @@ TEST(RenderModule, WarnsAboutAnUndeclaredArgumentAsAModuleCallDoes) {
 TEST(RenderModule, IsAnnouncedAsAFeature) {
     EXPECT_EQ(only(echoesOf("echo(supported_feature(\"render-module\"));"), "ECHO"),
               std::vector<std::string>{"ECHO: 1"});
-}
-
-TEST(RenderModule, InterpreterAndVmAgree) {
-    const char* cases[] = {
-        "module c(s) cube(s);\necho(render_module(\"c\", 3).volume);",
-        "module c(s) cube(s);\nfunction f(s) = render_module(\"c\", s).volume;\necho(f(2), f(3));",
-        "module c(s) cube(s);\nv = [for (i = [1:3]) render_module(\"c\", i).volume];\necho(v);",
-        "module m(a, b=1) cube([a, b, 1]);\necho(render_module(\"m\", b=3, 2).volume);",
-        "module s() sphere(10);\nfunction n(k) = len(render_module(\"s\", $fn=k).faces);\necho(n(8), n(16));",
-        "module outer() { module inner() cube(2); echo(render_module(\"inner\").volume); }\nouter();",
-        "module c(s) cube(s);\ng = function(a) render_module(\"c\", a).volume;\necho(g(4));",
-    };
-    for (const char* src : cases) {
-        std::vector<std::string> interp, vm;
-        {
-            ScopedVm guard(false);
-            interp = echoesOf(src);
-        }
-        {
-            ScopedVm guard(true);
-            vm = echoesOf(src);
-        }
-        EXPECT_EQ(interp, vm) << "engines diverge for:\n" << src;
-        EXPECT_FALSE(only(interp, "ECHO").empty()) << src;
-    }
 }

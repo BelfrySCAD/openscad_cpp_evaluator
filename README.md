@@ -62,10 +62,6 @@ build/tests/oscad_eval_tests
 build/tests/oscad_eval_tests --gtest_filter='FormatNumber.*'
 ```
 
-The suite runs twice in CI — once with the bytecode VM on (the default) and once with it off
-(`OSCAD_BYTECODE_VM=0`) — so a regression in either the compiled or interpreted expression-eval
-path is caught.
-
 ## CLI
 
 ```

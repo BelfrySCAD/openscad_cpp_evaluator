@@ -1,23 +1,8 @@
-// Tail-call optimization (TCO) tests for the AST-walking interpreter path
-// (evalFunctionBodyTrampoline/simplifyTailStep, src/user_calls.cpp) --
-// mirrors real upstream OpenSCAD's own FunctionCall::evaluate()/
-// simplify_function_body trampoline. See these functions' own doc comments
-// in evaluator.hpp for the full design rationale, including why a
-// closure-nested tail hop deliberately falls back to a real recursive call
-// instead of being trampolined.
-//
-// Every test here explicitly forces the interpreter path via ScopedVm(false)
-// (not the OSCAD_BYTECODE_VM env var, which is cached forever after its
-// first read within a test binary -- see Evaluator::
-// setBytecodeVmEnabledForTesting's own doc comment). Both the interpreter
-// AND the bytecode VM's own call machinery (Phase B) do genuine C++
-// recursion for a NON-tail call (there is no other way to implement one --
-// see NonTailRecursionIsUnaffectedByTheTrampoline, below) -- a sufficiently
-// deep one used to silently overflow the native stack and crash the whole
-// process; evalUserFunctionCore's own depth guard (evaluator.hpp) now turns
-// that into a controlled EvalError well before that point, shared by both
-// paths, exercised by both compiled- and interpreted-path variants of the
-// same test at the bottom of this file.
+// Tail-call optimization (TCO) and call-depth tests. Both the VM's tail
+// hops and its explicit frame stack (see bytecode_vm.cpp's driveVm) keep
+// deep recursion off the native C++ stack; evalUserFunctionCore's own depth
+// guard (evaluator.hpp) turns whatever native recursion remains into a
+// controlled EvalError.
 
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
@@ -31,12 +16,6 @@ using namespace oscadeval;
 using namespace oscadeval::test;
 
 namespace {
-
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
 
 std::string runCapturingEcho(const std::string& code) {
     std::string captured;
@@ -54,7 +33,6 @@ std::string runCapturingEcho(const std::string& code) {
 } // namespace
 
 TEST(TailCalls, DeepSelfTailRecursionDoesNotOverflowTheNativeStack) {
-    ScopedVm vm(false);
     // n*(n+1)/2 via an accumulator-style tail call -- the recursive call
     // IS the ternary's whole false-branch, a genuine tail position. Before
     // this trampoline existed, this depth reliably segfaulted (real C++
@@ -68,7 +46,6 @@ TEST(TailCalls, DeepSelfTailRecursionDoesNotOverflowTheNativeStack) {
 }
 
 TEST(TailCalls, MutualTailRecursionAtDepthDoesNotOverflowTheNativeStack) {
-    ScopedVm vm(false);
     const std::string script = "function is_even(n) = n == 0 ? true : is_odd(n - 1);\n"
                                 "function is_odd(n) = n == 0 ? false : is_even(n - 1);\n"
                                 "echo(is_even(100000));";
@@ -76,7 +53,6 @@ TEST(TailCalls, MutualTailRecursionAtDepthDoesNotOverflowTheNativeStack) {
 }
 
 TEST(TailCalls, ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves) {
-    ScopedVm vm(false);
     // g's own tail call is lexically nested inside make's body -- a
     // closure over `x`. tryTailStepFor must NOT trampoline this hop
     // (callCtxFor's usedChildCtx==true): this port's closure lookup
@@ -94,7 +70,6 @@ TEST(TailCalls, ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves) {
 }
 
 TEST(TailCalls, LetLetLetChainWithinOneTailStepKeepsEveryLevelReadable) {
-    ScopedVm vm(false);
     // Multiple LetOp unwraps within ONE logical call's own tail-position
     // chain, each opening a new (non-isolated) trail level -- regression
     // test for the "reused ctx variable destroys an ancestor level's
@@ -107,7 +82,6 @@ TEST(TailCalls, LetLetLetChainWithinOneTailStepKeepsEveryLevelReadable) {
 }
 
 TEST(TailCalls, DollarVarSetEarlyInATailChainStaysVisibleManyHopsLater) {
-    ScopedVm vm(false);
     // $-vars stay dynamically scoped THROUGH an isolated call (callCtx()'s
     // dyn uses isolate=false, unlike let_'s isolate=true) -- a $fn set via
     // let() before a long tail-recursive chain begins must still resolve
@@ -120,7 +94,6 @@ TEST(TailCalls, DollarVarSetEarlyInATailChainStaysVisibleManyHopsLater) {
 }
 
 TEST(TailCalls, DollarParameterThreadsThroughCompiledTailRecursion) {
-    ScopedVm vm(true);
     // $fn declared as its own PARAMETER (not just read as an ambient dyn
     // var, unlike the test above) rebinds via childCtx.dyn at every tail
     // hop -- compileFunctionLike no longer bails on a $-prefixed parameter
@@ -135,7 +108,6 @@ TEST(TailCalls, DollarParameterThreadsThroughCompiledTailRecursion) {
 }
 
 TEST(TailCalls, NonTailRecursionIsUnaffectedByTheTrampoline) {
-    ScopedVm vm(false);
     // `n * fact(n-1)` is NOT a tail position -- the multiply happens after
     // the recursive call returns -- so this must keep working exactly as
     // it always has, via genuine (bounded-depth) recursion. Matches real
@@ -147,7 +119,6 @@ TEST(TailCalls, NonTailRecursionIsUnaffectedByTheTrampoline) {
 }
 
 TEST(TailCalls, InfiniteTailRecursionHitsTheIterationCapInsteadOfHanging) {
-    ScopedVm vm(false);
     Evaluator ev;
     auto ast = parseSrc("function loop(n) = loop(n + 1);\nresult = loop(0);");
     auto scope = oscad::buildScopes(ast);
@@ -160,7 +131,6 @@ TEST(TailCalls, InfiniteTailRecursionHitsTheIterationCapInsteadOfHanging) {
 }
 
 TEST(TailCalls, InfiniteTailRecursionErrorMentionsTheFunctionName) {
-    ScopedVm vm(false);
     Evaluator ev;
     auto ast = parseSrc("function loop(n) = loop(n + 1);\nresult = loop(0);");
     auto scope = oscad::buildScopes(ast);
@@ -190,7 +160,6 @@ TEST(TailCalls, InfiniteTailRecursionHitsTheCapInBoundedWallTime) {
     // ponytail: generous fixed ceiling, not a strict perf target -- trips
     // only on a real regression (this exact O(N^2) reintroduced), not
     // machine noise; raise if a slower CI runner ever needs it.
-    ScopedVm vm(false);
     Evaluator ev;
     auto ast = parseSrc("function loop(n) = loop(n + 1);\nresult = loop(0);");
     auto scope = oscad::buildScopes(ast);
@@ -203,7 +172,6 @@ TEST(TailCalls, InfiniteTailRecursionHitsTheCapInBoundedWallTime) {
 }
 
 TEST(TailCalls, ErrorThrownDeepInATailChainProducesABoundedTrace) {
-    ScopedVm vm(false);
     Evaluator ev;
     // assert() past n==0 always fails -- the error fires after a real tail
     // chain of several thousand hops. Since the trampoline mutates ONE
@@ -226,7 +194,6 @@ TEST(TailCalls, ErrorThrownDeepInATailChainProducesABoundedTrace) {
 }
 
 TEST(TailCalls, TailRecursiveProfilingCallCountIsAccuratePerSite) {
-    ScopedVm vm(false);
     Evaluator ev(EchoFn{}, nullptr, nullptr, DebugHooks{}, /*profiling=*/true);
     auto ast = parseSrc("function is_even(n) = n == 0 ? true : is_odd(n - 1);\n"
                          "function is_odd(n) = n == 0 ? false : is_even(n - 1);\n"
@@ -254,74 +221,8 @@ TEST(TailCalls, TailRecursiveProfilingCallCountIsAccuratePerSite) {
     EXPECT_EQ(isEvenCalls, 101);
 }
 
-TEST(TailCalls, DebugHookFiresPerHopInsideATailChain) {
-    ScopedVm vm(false);
-    int calls = 0, bodyEntry = 0;
-    DebugHooks hooks;
-    hooks.debugHook = [&](int line, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
-                           const DebugFramesFn&) {
-        ++calls;
-        if (line == 1 && !exprLevel) ++bodyEntry;
-        return DebugAction{};
-    };
-    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
-    auto ast = parseSrc("function f(n, acc=0) = n == 0 ? acc : f(n - 1, acc + 1);\necho(f(500));");
-    auto scope = oscad::buildScopes(ast);
-    EvalContext ctx = EvalContext::makeRoot(scope.get());
-    ev.evaluate(ast, ctx);
-    // Each of the 500 logical hops fires its own ternary stop, chosen-branch
-    // stop and (for the 499 recursive ones) call-site stop, matching the
-    // reference's per-call _check_debug placement -- a tail chain is NOT
-    // debug-invisible just because it runs on the trampoline instead of the
-    // C++ stack. (The reference can't be run as a baseline at this depth:
-    // 500 nested _eval_function_call frames blow Python's recursion limit.)
-    //
-    // The one thing the trampoline still collapses is
-    // evalUserFunctionCore's body-entry stop: pushed once for the whole
-    // chain, since the chain never leaves that single core call. Documented
-    // divergence, not an accident -- restoring it per-hop would mean
-    // abandoning TCO whenever a debugger is attached.
-    EXPECT_GT(calls, 1000);
-    // All statement-level stops on line 1 (the whole function declaration):
-    // 501 ternary stops (n = 500..0) and the single body-entry stop. The
-    // 500 recursive call-site stops still fire -- they are counted in
-    // `calls` above -- but as expression-level, since a call inside a
-    // larger expression is not a statement of its own (see
-    // DebugHooksParity.UserFunctionCallSiteStopsBeforeDescendingIntoTheCallee).
-    EXPECT_EQ(bodyEntry, 501 + 1);
-}
-
-TEST(TailCalls, DeepNonTailRecursionHitsAControlledErrorInsteadOfCrashingInterpreted) {
-    ScopedVm vm(false);
-    // `1 + f(n-1)` is NOT a tail position (the addition happens after the
-    // recursive call returns) -- there is no trampoline for this, ever
-    // (see NonTailRecursionIsUnaffectedByTheTrampoline, above): every
-    // logical call is a real, unavoidable C++ recursive call through
-    // evalUserFunctionCore. Before its own depth guard existed, a script
-    // shaped exactly like this one reliably segfaulted the whole process
-    // (confirmed present in the wild -- a plain, closure-free
-    // FunctionDeclaration, nothing specific to closures/letrec/tail-call
-    // machinery at all). Interpreted-path variant; see the compiled-path
-    // one below. f(500) is comfortably past kMaxUserCallDepth (30, see its
-    // own doc comment, evaluator.hpp) -- the actual native recursion never
-    // gets anywhere near 500, since the guard fires at 30 regardless of
-    // what depth the script asks for.
-    Evaluator ev;
-    auto ast = parseSrc("function f(n) = n <= 0 ? 0 : 1 + f(n - 1);\nresult = f(500);");
-    auto scope = oscad::buildScopes(ast);
-    EvalContext ctx = EvalContext::makeRoot(scope.get());
-    try {
-        ev.resolveTree(ast, ctx);
-        FAIL() << "expected EvalError";
-    } catch (const EvalError& e) {
-        EXPECT_NE(std::string(e.what()).find("Recursion too deep"), std::string::npos);
-        EXPECT_NE(std::string(e.what()).find("'f'"), std::string::npos);
-    }
-}
-
 TEST(TailCalls, DeepNonTailRecursionUnderVmDoesNotHitTheNativeDepthGuard) {
-    ScopedVm vm(true);
-    // Same script as the interpreted test above, but this is exactly the
+    // This is exactly the
     // case the explicit frame-stack VM (see bytecode_vm.cpp's driveVm)
     // exists to fix: a NON-tail call between two compiled chunks
     // (Op::CallFn, via pushBracketedCallFrame) no longer makes a genuine
@@ -342,7 +243,6 @@ TEST(TailCalls, DeepNonTailRecursionUnderVmDoesNotHitTheNativeDepthGuard) {
 }
 
 TEST(TailCalls, DeepNonTailRecursionUnderVmSucceedsWellPastTheOldNativeLimit) {
-    ScopedVm vm(true);
     // 10,000 is two orders of magnitude past the old native-stack-bound
     // kMaxUserCallDepth=50 -- the explicit-stack VM (vmCallStack_, heap-
     // allocated) has no trouble with it.
@@ -351,7 +251,6 @@ TEST(TailCalls, DeepNonTailRecursionUnderVmSucceedsWellPastTheOldNativeLimit) {
 }
 
 TEST(TailCalls, DeepNonTailRecursionThrowingPartwayUnwindsCleanly) {
-    ScopedVm vm(true);
     // An assert() partway down a long NON-tail compiled call chain throws
     // through N pushed, bracketed VmFrames -- driveVm's own outer
     // try/catch (teardownVmCallStackDownTo) must walk vmCallStack_ back
@@ -376,7 +275,6 @@ TEST(TailCalls, DeepNonTailRecursionThrowingPartwayUnwindsCleanly) {
 }
 
 TEST(TailCalls, DollarVarSetEarlyInANonTailCompiledChainStaysVisibleManyLevelsDeep) {
-    ScopedVm vm(true);
     // The ctxChain analog of DollarVarSetEarlyInATailChainStaysVisible
     // ManyHopsLater above, but for a NON-tail chain -- each level is a
     // genuine pushBracketedCallFrame push (its own VmFrame, its own
@@ -387,24 +285,7 @@ TEST(TailCalls, DollarVarSetEarlyInANonTailCompiledChainStaysVisibleManyLevelsDe
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 2077");
 }
 
-TEST(TailCalls, CollatzStepsRecursesFromBothTernaryBranchesInterpreted) {
-    ScopedVm vm(false);
-    // Real-world example exercising tail calls from BOTH ternary branches at
-    // once (the even and odd cases each recurse) -- came up when auditing
-    // for un-trampolined tail positions (see this file's header). Scans
-    // every n < 10000 and takes the longest chain; the known record holder
-    // in that range is n=6171 at 261 steps, calling collatz_steps 10000
-    // times over.
-    const std::string script =
-        "function collatz_steps(n, steps=0) = n == 1 ? steps : "
-        "(n % 2 == 0 ? collatz_steps(n / 2, steps + 1) : collatz_steps(3 * n + 1, steps + 1));\n"
-        "lengths = [for (i = [1:10000]) collatz_steps(i)];\n"
-        "echo(max(lengths));";
-    EXPECT_EQ(runCapturingEcho(script), "ECHO: 261");
-}
-
 TEST(TailCalls, CollatzStepsRecursesFromBothTernaryBranchesCompiled) {
-    ScopedVm vm(true);
     const std::string script =
         "function collatz_steps(n, steps=0) = n == 1 ? steps : "
         "(n % 2 == 0 ? collatz_steps(n / 2, steps + 1) : collatz_steps(3 * n + 1, steps + 1));\n"
@@ -414,7 +295,6 @@ TEST(TailCalls, CollatzStepsRecursesFromBothTernaryBranchesCompiled) {
 }
 
 TEST(TailCalls, ShallowNonTailRecursionStillWorksUnderTheDepthGuard) {
-    ScopedVm vm(true);
     // The guard must not fire for perfectly ordinary, shallow non-tail
     // recursion -- the overwhelmingly common real-world shape (a handful
     // to a few dozen levels, e.g. walking a small nested data structure).
@@ -428,27 +308,21 @@ TEST(TailCalls, ShallowNonTailRecursionStillWorksUnderTheDepthGuard) {
 TEST(TailCalls, AccumulatorListsGrowLinearlyAtEitherEnd) {
     const std::pair<const char*, bool> forms[] = {
         {"concat(acc, [i])", true}, {"[each acc, i]", true}, {"concat([i], acc)", false}, {"[i, each acc]", false}};
-    for (bool useVm : {false, true}) {
-        ScopedVm vm(useVm);
-        for (const auto& [form, appends] : forms) {
-            const std::string script = std::string("function f(i, acc) = i == 200000 ? acc : f(i + 1, ") + form +
-                                       ");\nr = f(0, []);\necho(len(r), r[0], r[199999]);";
-            const auto start = std::chrono::steady_clock::now();
-            EXPECT_EQ(runCapturingEcho(script), appends ? "ECHO: 200000, 0, 199999" : "ECHO: 200000, 199999, 0")
-                << form << (useVm ? " (VM)" : " (interpreter)");
-            const double ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            EXPECT_LT(ms, 15000.0) << form << " took " << ms << "ms -- quadratic again?";
-        }
+    for (const auto& [form, appends] : forms) {
+        const std::string script = std::string("function f(i, acc) = i == 200000 ? acc : f(i + 1, ") + form +
+                                   ");\nr = f(0, []);\necho(len(r), r[0], r[199999]);";
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_EQ(runCapturingEcho(script), appends ? "ECHO: 200000, 0, 199999" : "ECHO: 200000, 199999, 0")
+            << form;
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        EXPECT_LT(ms, 15000.0) << form << " took " << ms << "ms -- quadratic again?";
     }
 }
 
 TEST(TailCalls, ListsPrependedToTheSameListDoNotSeeEachOther) {
-    for (bool useVm : {false, true}) {
-        ScopedVm vm(useVm);
-        const std::string script = "function f(i, acc) = i == 20 ? acc : f(i + 1, [i, each acc]);\n"
-                                   "a = f(0, []);\nb = concat([100], a);\nc = [200, each a];\nd = concat(a, [300]);\n"
-                                   "echo(b[0], c[0], d[0], d[20], len(a), a[0], b[1], c[1]);";
-        EXPECT_EQ(runCapturingEcho(script), "ECHO: 100, 200, 19, 300, 20, 19, 19, 19") << useVm;
-    }
+    const std::string script = "function f(i, acc) = i == 20 ? acc : f(i + 1, [i, each acc]);\n"
+                               "a = f(0, []);\nb = concat([100], a);\nc = [200, each a];\nd = concat(a, [300]);\n"
+                               "echo(b[0], c[0], d[0], d[20], len(a), a[0], b[1], c[1]);";
+    EXPECT_EQ(runCapturingEcho(script), "ECHO: 100, 200, 19, 300, 20, 19, 19, 19");
 }

@@ -9,16 +9,10 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
-#include <set>
 
 namespace oscadeval {
 using namespace test;
 namespace {
-
-struct ScopedVm {
-    explicit ScopedVm(bool on) { Evaluator::setBytecodeVmEnabledForTesting(on); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
 
 CoverageResult cover(const std::string& code, std::vector<std::string>* log = nullptr) {
     auto ast = parseSrc(code);
@@ -135,39 +129,6 @@ TEST(Coverage, ModifiedStatementIsOneStatement) {
     EXPECT_EQ(hits(r, 3, CoverageKind::Statement), 1) << "a disabled statement is still visited";
 }
 
-// The VM and the interpreter must agree on what ran. Compared as sets of
-// (line, column, kind, ran?), not hit counts: the two paths may legitimately
-// checkpoint a hot node a different number of times.
-TEST(Coverage, VmAndInterpreterAgree) {
-    const std::string code =
-        "function f(x) = x > 0 ? (x > 5 ? \"big\" : \"small\") : \"neg\";\n"
-        "function g(v) = is_list(v) && len(v) > 0 && v[0] == 1;\n"
-        "function h(v) = is_undef(v) || v == 0;\n"
-        "function sq(n) = [for (i = [0:n]) if (i % 2 == 0) i * i else let(j = i) -j];\n"
-        "module m(k) { if (k > 1) { cube(k); } else { sphere(k); } for (i = [0:k]) cube(i + 1); }\n"
-        "a = [f(1), f(9), g([1]), g([]), h(undef), sq(4)];\n"
-        "m(2);\n"
-        "echo(a);\n";
-    std::set<std::tuple<int, int, int, bool>> vmSet, interpSet;
-    {
-        ScopedVm vm(true);
-        for (const CoverageSpan& s : cover(code).spans) vmSet.insert({s.line, s.column, (int)s.kind, s.hits > 0});
-    }
-    {
-        ScopedVm vm(false);
-        for (const CoverageSpan& s : cover(code).spans) interpSet.insert({s.line, s.column, (int)s.kind, s.hits > 0});
-    }
-    EXPECT_EQ(vmSet.size(), interpSet.size());
-    for (const auto& t : vmSet) {
-        EXPECT_TRUE(interpSet.count(t)) << "VM covered (" << std::get<0>(t) << ":" << std::get<1>(t) << ", kind "
-                                        << std::get<2>(t) << ", ran=" << std::get<3>(t) << ") but the interpreter disagrees";
-    }
-    for (const auto& t : interpSet) {
-        EXPECT_TRUE(vmSet.count(t)) << "interpreter covered (" << std::get<0>(t) << ":" << std::get<1>(t) << ", kind "
-                                    << std::get<2>(t) << ", ran=" << std::get<3>(t) << ") but the VM disagrees";
-    }
-}
-
 // A tail call hops the frame instead of pushing one, so it never reaches
 // enterUserCall -- where the body hit is recorded. A function reached ONLY
 // in tail position therefore reported its body as never run while its own
@@ -180,19 +141,14 @@ TEST(Coverage, TailCalledBodyIsCounted) {
         "function inner(i) = i == 0 ? \"done\" : inner(i-1);\n"
         "function tail_caller(i) = inner(i);\n"
         "echo(tail_caller(2));\n";
-    for (bool useVm : {true, false}) {
-        ScopedVm vm(useVm);
-        const CoverageResult r = cover(code);
-        std::uint32_t innerBody = 0, arms = 0;
-        for (const CoverageSpan& s : r.spans) {
-            if (s.kind == CoverageKind::Body && s.line == 1) innerBody = s.hits;
-            if (s.kind == CoverageKind::Branch && s.line == 1) arms += s.hits;
-        }
-        EXPECT_GT(innerBody, 0u) << (useVm ? "VM" : "interpreter")
-                                 << ": a body reached only by tail calls still ran";
-        EXPECT_EQ(innerBody, arms) << (useVm ? "VM" : "interpreter")
-                                   << ": every entry takes exactly one arm";
+    const CoverageResult r = cover(code);
+    std::uint32_t innerBody = 0, arms = 0;
+    for (const CoverageSpan& s : r.spans) {
+        if (s.kind == CoverageKind::Body && s.line == 1) innerBody = s.hits;
+        if (s.kind == CoverageKind::Branch && s.line == 1) arms += s.hits;
     }
+    EXPECT_GT(innerBody, 0u) << "a body reached only by tail calls still ran";
+    EXPECT_EQ(innerBody, arms) << "every entry takes exactly one arm";
 }
 
 TEST(Coverage, PerFilePercentages) {

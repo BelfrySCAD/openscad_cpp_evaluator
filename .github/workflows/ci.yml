@@ -66,15 +66,5 @@ jobs:
           echo "building with -j ${JOBS:-<unbounded: MSBuild>}"
           cmake --build build --config Release -j $JOBS
 
-      # Bytecode VM on (the default as of the Phase 5 rollout decision --
-      # see evaluator.hpp's own bytecodeVmEnabled() comment) and off
-      # (OSCAD_BYTECODE_VM=0), so a regression in either the compiled or
-      # the interpreted path fails CI, not just whichever happens to be
-      # default at the time.
-      - name: Test (bytecode VM on, the default)
+      - name: Test
         run: ctest --test-dir build --output-on-failure -C Release
-
-      - name: Test (bytecode VM off)
-        run: ctest --test-dir build --output-on-failure -C Release
-        env:
-          OSCAD_BYTECODE_VM: "0"

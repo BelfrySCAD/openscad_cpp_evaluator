@@ -14,16 +14,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-// Mirrors test_bytecode_compiler.cpp's/test_tail_calls.cpp's own ScopedVm --
-// the plain OSCAD_BYTECODE_VM env var is cached forever after its first
-// read, so forcing it per-test needs this override instead (see
-// Evaluator::setBytecodeVmEnabledForTesting's own doc comment).
-class ScopedVm {
-public:
-    explicit ScopedVm(bool enabled) { Evaluator::setBytecodeVmEnabledForTesting(enabled); }
-    ~ScopedVm() { Evaluator::setBytecodeVmEnabledForTesting(std::nullopt); }
-};
-
 double asNum(const Value& v) { return std::get<double>(v); }
 
 // Runs `code` as a full top-level script (all statements, not just a bare
@@ -84,15 +74,6 @@ TEST(ForLoop, MultipleVariablesProduceCartesianProduct) {
 // saw `i` at all. Pinned under both VM states explicitly (compileForLoop
 // and evalFor had independent copies of the same bug).
 TEST(ForLoop, LaterDimensionRangeCanDependOnEarlierBindingCompiled) {
-    ScopedVm vm(true);
-    std::vector<std::string> echoed;
-    runScript("for (i = [0:2], j = [0:i]) echo(i, j);", [&](const std::string& msg) { echoed.push_back(msg); });
-    EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: 0, 0", "ECHO: 1, 0", "ECHO: 1, 1", "ECHO: 2, 0", "ECHO: 2, 1",
-                                                 "ECHO: 2, 2"}));
-}
-
-TEST(ForLoop, LaterDimensionRangeCanDependOnEarlierBindingInterpreted) {
-    ScopedVm vm(false);
     std::vector<std::string> echoed;
     runScript("for (i = [0:2], j = [0:i]) echo(i, j);", [&](const std::string& msg) { echoed.push_back(msg); });
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: 0, 0", "ECHO: 1, 0", "ECHO: 1, 1", "ECHO: 2, 0", "ECHO: 2, 1",
@@ -163,8 +144,7 @@ TEST(IfElseStatement, PicksCorrectBranch) {
 
 namespace {
 
-void checkBranchIsItsOwnScope(bool useVm) {
-    ScopedVm vm(useVm);
+void checkBranchIsItsOwnScope() {
     std::vector<std::string> echoed;
     runScript("a = 1;\n"
               "if (true) { a = 2; if (true) { a = 3; echo(deep=a); } echo(mid=a); }\n"
@@ -175,8 +155,7 @@ void checkBranchIsItsOwnScope(bool useVm) {
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: deep = 3", "ECHO: mid = 2", "ECHO: outer = 1"}));
 }
 
-void checkBranchDollarVarDoesNotEscape(bool useVm) {
-    ScopedVm vm(useVm);
+void checkBranchDollarVarDoesNotEscape() {
     std::vector<std::string> echoed;
     runScript("$fn = 8;\n"
               "if (true) { $fn = 64; echo(inside=$fn); }\n"
@@ -186,8 +165,7 @@ void checkBranchDollarVarDoesNotEscape(bool useVm) {
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: inside = 64", "ECHO: after = 8"}));
 }
 
-void checkDoubleAssignmentWithinOneBranchStillWarns(bool useVm) {
-    ScopedVm vm(useVm);
+void checkDoubleAssignmentWithinOneBranchStillWarns() {
     std::vector<std::string> messages;
     runScript("if (true) { z = 1; z = 2; echo(z=z); }\n",
               [&](const std::string& msg) { messages.push_back(msg); });
@@ -203,8 +181,7 @@ void checkDoubleAssignmentWithinOneBranchStillWarns(bool useVm) {
     EXPECT_NE(std::find(messages.begin(), messages.end(), "ECHO: z = 2"), messages.end());
 }
 
-void checkShadowingAnOuterNameDoesNotWarn(bool useVm) {
-    ScopedVm vm(useVm);
+void checkShadowingAnOuterNameDoesNotWarn() {
     std::vector<std::string> messages;
     runScript("y = 1;\n"
               "if (true) { y = 99; }\n",
@@ -215,8 +192,7 @@ void checkShadowingAnOuterNameDoesNotWarn(bool useVm) {
     EXPECT_FALSE(warned) << "shadowing an outer name in a branch is not an overwrite";
 }
 
-void checkElseIfBranchIsItsOwnScope(bool useVm) {
-    ScopedVm vm(useVm);
+void checkElseIfBranchIsItsOwnScope() {
     std::vector<std::string> echoed;
     // The shape BOSL2's half_of() has: a module-body assignment, then a
     // reassignment of the same name inside an `else if` branch.
@@ -232,28 +208,20 @@ void checkElseIfBranchIsItsOwnScope(bool useVm) {
 
 } // namespace
 
-TEST(IfBranchScope, BranchIsItsOwnScopeCompiled) { checkBranchIsItsOwnScope(true); }
-TEST(IfBranchScope, BranchIsItsOwnScopeInterpreted) { checkBranchIsItsOwnScope(false); }
+TEST(IfBranchScope, BranchIsItsOwnScopeCompiled) { checkBranchIsItsOwnScope(); }
 
-TEST(IfBranchScope, DollarVarDoesNotEscapeCompiled) { checkBranchDollarVarDoesNotEscape(true); }
-TEST(IfBranchScope, DollarVarDoesNotEscapeInterpreted) { checkBranchDollarVarDoesNotEscape(false); }
+TEST(IfBranchScope, DollarVarDoesNotEscapeCompiled) { checkBranchDollarVarDoesNotEscape(); }
 
 TEST(IfBranchScope, DoubleAssignmentWithinOneBranchStillWarnsCompiled) {
-    checkDoubleAssignmentWithinOneBranchStillWarns(true);
-}
-TEST(IfBranchScope, DoubleAssignmentWithinOneBranchStillWarnsInterpreted) {
-    checkDoubleAssignmentWithinOneBranchStillWarns(false);
+    checkDoubleAssignmentWithinOneBranchStillWarns();
 }
 
-TEST(IfBranchScope, ShadowingAnOuterNameDoesNotWarnCompiled) { checkShadowingAnOuterNameDoesNotWarn(true); }
-TEST(IfBranchScope, ShadowingAnOuterNameDoesNotWarnInterpreted) { checkShadowingAnOuterNameDoesNotWarn(false); }
+TEST(IfBranchScope, ShadowingAnOuterNameDoesNotWarnCompiled) { checkShadowingAnOuterNameDoesNotWarn(); }
 
-TEST(IfBranchScope, ElseIfBranchIsItsOwnScopeCompiled) { checkElseIfBranchIsItsOwnScope(true); }
-TEST(IfBranchScope, ElseIfBranchIsItsOwnScopeInterpreted) { checkElseIfBranchIsItsOwnScope(false); }
+TEST(IfBranchScope, ElseIfBranchIsItsOwnScopeCompiled) { checkElseIfBranchIsItsOwnScope(); }
 
 // A builtin operator's braced child block is its own scope too -- the same
-// OpenSCAD rule as an if-branch, on a different code path (the interpreter
-// gets it from resolveCallArgs' child ctx, the compiled path from an
+// OpenSCAD rule as an if-branch, on a different code path (an
 // Op::OpenLetScope/Op::CloseExprScope bracket inside emitBuiltinWrap /
 // emitCsgWrap). Regression tests for the same class of bug: these writes
 // used to escape into the enclosing scope.
@@ -264,16 +232,14 @@ TEST(IfBranchScope, ElseIfBranchIsItsOwnScopeInterpreted) { checkElseIfBranchIsI
 
 namespace {
 
-void checkOperatorBlockIsItsOwnScope(bool useVm, const std::string& opCall) {
-    ScopedVm vm(useVm);
+void checkOperatorBlockIsItsOwnScope(const std::string& opCall) {
     std::vector<std::string> echoed;
     runScript("a = 1;\n" + opCall + " { a = 99; cube(1); }\n" + "echo(after=a);\n",
               [&](const std::string& msg) { echoed.push_back(msg); });
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: after = 1"})) << "in: " << opCall;
 }
 
-void checkOperatorBlockDollarVarDoesNotEscape(bool useVm) {
-    ScopedVm vm(useVm);
+void checkOperatorBlockDollarVarDoesNotEscape() {
     std::vector<std::string> echoed;
     runScript("$fn = 8;\n"
               "translate([0,0,0]) { $fn = 64; echo(inside=$fn); cube(1); }\n"
@@ -282,8 +248,7 @@ void checkOperatorBlockDollarVarDoesNotEscape(bool useVm) {
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: inside = 64", "ECHO: after = 8"}));
 }
 
-void checkOperatorBlockAssignmentIsVisibleWithinTheBlock(bool useVm) {
-    ScopedVm vm(useVm);
+void checkOperatorBlockAssignmentIsVisibleWithinTheBlock() {
     std::vector<std::string> echoed;
     // Scoping the block must not break the ordinary case: a name assigned
     // in the block is still visible to the rest of it (and, for a CSG
@@ -293,8 +258,7 @@ void checkOperatorBlockAssignmentIsVisibleWithinTheBlock(bool useVm) {
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: seen = 3"}));
 }
 
-void checkBlockAssignmentCannotFeedBackIntoOperatorArguments(bool useVm) {
-    ScopedVm vm(useVm);
+void checkBlockAssignmentCannotFeedBackIntoOperatorArguments() {
     std::vector<std::string> messages;
     // The operator's own arguments are resolved against the OUTER ctx,
     // before the block scope opens -- so this translates by 1, not by 99.
@@ -306,8 +270,7 @@ void checkBlockAssignmentCannotFeedBackIntoOperatorArguments(bool useVm) {
     EXPECT_DOUBLE_EQ(asNum(varValue(r, "d")), 1.0);
 }
 
-void checkUserModuleChildBlockIsItsOwnScope(bool useVm) {
-    ScopedVm vm(useVm);
+void checkUserModuleChildBlockIsItsOwnScope() {
     std::vector<std::string> echoed;
     runScript("c = 1;\n"
               "module wrap() { children(); }\n"
@@ -320,44 +283,30 @@ void checkUserModuleChildBlockIsItsOwnScope(bool useVm) {
 } // namespace
 
 TEST(OperatorBlockScope, TransformBlockIsItsOwnScopeCompiled) {
-    checkOperatorBlockIsItsOwnScope(true, "translate([0,0,0])");
-}
-TEST(OperatorBlockScope, TransformBlockIsItsOwnScopeInterpreted) {
-    checkOperatorBlockIsItsOwnScope(false, "translate([0,0,0])");
+    checkOperatorBlockIsItsOwnScope("translate([0,0,0])");
 }
 
-TEST(OperatorBlockScope, CsgBlockIsItsOwnScopeCompiled) { checkOperatorBlockIsItsOwnScope(true, "union()"); }
-TEST(OperatorBlockScope, CsgBlockIsItsOwnScopeInterpreted) { checkOperatorBlockIsItsOwnScope(false, "union()"); }
+TEST(OperatorBlockScope, CsgBlockIsItsOwnScopeCompiled) { checkOperatorBlockIsItsOwnScope("union()"); }
 
-TEST(OperatorBlockScope, ColorBlockIsItsOwnScopeCompiled) { checkOperatorBlockIsItsOwnScope(true, "color(\"red\")"); }
-TEST(OperatorBlockScope, ColorBlockIsItsOwnScopeInterpreted) { checkOperatorBlockIsItsOwnScope(false, "color(\"red\")"); }
+TEST(OperatorBlockScope, ColorBlockIsItsOwnScopeCompiled) { checkOperatorBlockIsItsOwnScope("color(\"red\")"); }
 
-TEST(OperatorBlockScope, DollarVarDoesNotEscapeCompiled) { checkOperatorBlockDollarVarDoesNotEscape(true); }
-TEST(OperatorBlockScope, DollarVarDoesNotEscapeInterpreted) { checkOperatorBlockDollarVarDoesNotEscape(false); }
+TEST(OperatorBlockScope, DollarVarDoesNotEscapeCompiled) { checkOperatorBlockDollarVarDoesNotEscape(); }
 
 TEST(OperatorBlockScope, AssignmentVisibleWithinTheBlockCompiled) {
-    checkOperatorBlockAssignmentIsVisibleWithinTheBlock(true);
-}
-TEST(OperatorBlockScope, AssignmentVisibleWithinTheBlockInterpreted) {
-    checkOperatorBlockAssignmentIsVisibleWithinTheBlock(false);
+    checkOperatorBlockAssignmentIsVisibleWithinTheBlock();
 }
 
 TEST(OperatorBlockScope, BlockAssignmentCannotFeedBackIntoArgumentsCompiled) {
-    checkBlockAssignmentCannotFeedBackIntoOperatorArguments(true);
-}
-TEST(OperatorBlockScope, BlockAssignmentCannotFeedBackIntoArgumentsInterpreted) {
-    checkBlockAssignmentCannotFeedBackIntoOperatorArguments(false);
+    checkBlockAssignmentCannotFeedBackIntoOperatorArguments();
 }
 
-TEST(OperatorBlockScope, UserModuleChildBlockIsItsOwnScopeCompiled) { checkUserModuleChildBlockIsItsOwnScope(true); }
-TEST(OperatorBlockScope, UserModuleChildBlockIsItsOwnScopeInterpreted) { checkUserModuleChildBlockIsItsOwnScope(false); }
+TEST(OperatorBlockScope, UserModuleChildBlockIsItsOwnScopeCompiled) { checkUserModuleChildBlockIsItsOwnScope(); }
 
 // A function literal declared in a MODULE body captures that body's
 // bindings, including the module's own parameters, and keeps them when it
 // escapes -- passed to another module and called there.
 //
-// The interpreter always did this (it captures ctx.let_ wholesale). The VM
-// tries to snapshot only the names it can resolve, and inside a module body
+// The VM tries to snapshot only the names it can resolve, and inside a module body
 // it can resolve none: module parameters are bound natively into ctx.let_
 // rather than slot-addressed, and a module chunk compiles with no enclosing
 // level. So the literal was frozen as a captureless constant and its free
@@ -367,8 +316,7 @@ TEST(OperatorBlockScope, UserModuleChildBlockIsItsOwnScopeInterpreted) { checkUs
 
 namespace {
 
-void checkEscapingClosureKeepsItsDefiningScope(bool useVm, const std::string& body) {
-    ScopedVm vm(useVm);
+void checkEscapingClosureKeepsItsDefiningScope(const std::string& body) {
     std::vector<std::string> echoed;
     runScript(body, [&](const std::string& msg) { echoed.push_back(msg); });
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: r = 20"})) << "in: " << body;
@@ -377,13 +325,7 @@ void checkEscapingClosureKeepsItsDefiningScope(bool useVm, const std::string& bo
 } // namespace
 
 TEST(EscapingClosure, CapturesModuleParameterCompiled) {
-    checkEscapingClosureKeepsItsDefiningScope(true,
-        "module callee(fn) { echo(r = fn(2)); }\n"
-        "module caller(s=100) { f = function (x) s / 8 * x; callee(f); }\n"
-        "caller(80);\n");
-}
-TEST(EscapingClosure, CapturesModuleParameterInterpreted) {
-    checkEscapingClosureKeepsItsDefiningScope(false,
+    checkEscapingClosureKeepsItsDefiningScope(
         "module callee(fn) { echo(r = fn(2)); }\n"
         "module caller(s=100) { f = function (x) s / 8 * x; callee(f); }\n"
         "caller(80);\n");
@@ -391,13 +333,7 @@ TEST(EscapingClosure, CapturesModuleParameterInterpreted) {
 
 // BOSL2's attachable(override=...) shape: the closure travels inside a list.
 TEST(EscapingClosure, SurvivesInsideAListCompiled) {
-    checkEscapingClosureKeepsItsDefiningScope(true,
-        "module callee(spec) { echo(r = spec[0](2)); }\n"
-        "module caller(s=100) { f = function (x) s / 8 * x; callee([f]); }\n"
-        "caller(80);\n");
-}
-TEST(EscapingClosure, SurvivesInsideAListInterpreted) {
-    checkEscapingClosureKeepsItsDefiningScope(false,
+    checkEscapingClosureKeepsItsDefiningScope(
         "module callee(spec) { echo(r = spec[0](2)); }\n"
         "module caller(s=100) { f = function (x) s / 8 * x; callee([f]); }\n"
         "caller(80);\n");
@@ -407,13 +343,7 @@ TEST(EscapingClosure, SurvivesInsideAListInterpreted) {
 // written next to -- this is what proves it captures rather than merely
 // resolving late.
 TEST(EscapingClosure, IsNotCapturedByTheCallersOwnBindingCompiled) {
-    checkEscapingClosureKeepsItsDefiningScope(true,
-        "module callee(fn, s=999) { echo(r = fn(2)); }\n"
-        "module caller(s=100) { f = function (x) s / 8 * x; callee(f); }\n"
-        "caller(80);\n");
-}
-TEST(EscapingClosure, IsNotCapturedByTheCallersOwnBindingInterpreted) {
-    checkEscapingClosureKeepsItsDefiningScope(false,
+    checkEscapingClosureKeepsItsDefiningScope(
         "module callee(fn, s=999) { echo(r = fn(2)); }\n"
         "module caller(s=100) { f = function (x) s / 8 * x; callee(f); }\n"
         "caller(80);\n");
@@ -421,7 +351,6 @@ TEST(EscapingClosure, IsNotCapturedByTheCallersOwnBindingInterpreted) {
 
 // A literal closing over nothing keeps the cheap frozen-constant path.
 TEST(EscapingClosure, CapturelessLiteralStillWorksCompiled) {
-    ScopedVm vm(true);
     std::vector<std::string> echoed;
     runScript("module callee(fn) { echo(r = fn(4)); }\n"
               "module caller() { callee(function (x) x * 5); }\n"
@@ -444,16 +373,14 @@ TEST(EscapingClosure, CapturelessLiteralStillWorksCompiled) {
 
 namespace {
 
-void checkLetStatementIsSequential(bool useVm) {
-    ScopedVm vm(useVm);
+void checkLetStatementIsSequential() {
     std::vector<std::string> echoed;
     runScript("let (a = 1, b = a + 1) echo(b = b);\n",
               [&](const std::string& msg) { echoed.push_back(msg); });
     EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: b = 2"}));
 }
 
-void checkLetStatementShadowsWithoutEscaping(bool useVm) {
-    ScopedVm vm(useVm);
+void checkLetStatementShadowsWithoutEscaping() {
     std::vector<std::string> echoed;
     // The inner a=2 is what b sees, and it does not survive the block.
     runScript("a = 1;\n"
@@ -464,8 +391,7 @@ void checkLetStatementShadowsWithoutEscaping(bool useVm) {
                                                  "ECHO: after_a = 1"}));
 }
 
-void checkLetStatementChainsSeveralBindings(bool useVm) {
-    ScopedVm vm(useVm);
+void checkLetStatementChainsSeveralBindings() {
     std::vector<std::string> echoed;
     // The isosurface.scad shape: each binding built from the previous.
     runScript("let (a = 2, b = a * 3, c = b + a, d = c * b) echo(d = d);\n",
@@ -475,15 +401,11 @@ void checkLetStatementChainsSeveralBindings(bool useVm) {
 
 } // namespace
 
-TEST(LetStatementScope, IsSequentialCompiled) { checkLetStatementIsSequential(true); }
-TEST(LetStatementScope, IsSequentialInterpreted) { checkLetStatementIsSequential(false); }
+TEST(LetStatementScope, IsSequentialCompiled) { checkLetStatementIsSequential(); }
 
-TEST(LetStatementScope, ShadowsWithoutEscapingCompiled) { checkLetStatementShadowsWithoutEscaping(true); }
-TEST(LetStatementScope, ShadowsWithoutEscapingInterpreted) { checkLetStatementShadowsWithoutEscaping(false); }
+TEST(LetStatementScope, ShadowsWithoutEscapingCompiled) { checkLetStatementShadowsWithoutEscaping(); }
 
-TEST(LetStatementScope, ChainsSeveralBindingsCompiled) { checkLetStatementChainsSeveralBindings(true); }
-TEST(LetStatementScope, ChainsSeveralBindingsInterpreted) { checkLetStatementChainsSeveralBindings(false); }
-
+TEST(LetStatementScope, ChainsSeveralBindingsCompiled) { checkLetStatementChainsSeveralBindings(); }
 
 TEST(LetStatement, BindsVisibleInsideBlockOnly) {
     Evaluated e = evalSrc("let(s=3) cube(s);");
@@ -586,18 +508,6 @@ TEST(ListComprehension, ForClauseExpandsRange) {
 // snappy-reprap's wiring.scad `fillet_path`). Verified against real
 // OpenSCAD.app: `[for (p=[1:3], pt=p*10) pt]` == `[10,20,30]`.
 TEST(ListComprehension, LaterForClauseCanDependOnEarlierBindingCompiled) {
-    ScopedVm vm(true);
-    RunResult r = runScript("x = [for (p = [1:3], pt = p*10) pt];");
-    const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
-    const auto& items = items_list->items;
-    ASSERT_EQ(items.size(), 3u);
-    EXPECT_DOUBLE_EQ(asNum(items[0]), 10.0);
-    EXPECT_DOUBLE_EQ(asNum(items[1]), 20.0);
-    EXPECT_DOUBLE_EQ(asNum(items[2]), 30.0);
-}
-
-TEST(ListComprehension, LaterForClauseCanDependOnEarlierBindingInterpreted) {
-    ScopedVm vm(false);
     RunResult r = runScript("x = [for (p = [1:3], pt = p*10) pt];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -649,32 +559,14 @@ std::string echoesFrom(const std::string& code) {
 
 } // namespace
 
-TEST(ListComprehension, ForIfSkipsBodyWhenConditionFailsInterpreted) {
-    ScopedVm vm(false);
-    EXPECT_EQ(echoesFrom("function mark(i) = echo(str(\"BODY\", i)) i;\n"
-                         "x = [for (i = [0:2]) if (i == 1) mark(i)];"),
-              "ECHO: \"BODY1\"");
-}
-
 TEST(ListComprehension, ForIfSkipsBodyWhenConditionFailsCompiled) {
-    ScopedVm vm(true);
     EXPECT_EQ(echoesFrom("function mark(i) = echo(str(\"BODY\", i)) i;\n"
                          "function mk() = [for (i = [0:2]) if (i == 1) mark(i)];\n"
                          "x = mk();"),
               "ECHO: \"BODY1\"");
 }
 
-TEST(ListComprehension, ForIfElseEvaluatesOnlyTheChosenBranchInterpreted) {
-    ScopedVm vm(false);
-    // One echo per iteration, not two: i=0 takes `yes`, i=1 takes `no`.
-    EXPECT_EQ(echoesFrom("function yes() = echo(\"TRUE-BRANCH\") 1;\n"
-                         "function no() = echo(\"FALSE-BRANCH\") 2;\n"
-                         "x = [for (i = [0:1]) if (i == 0) yes() else no()];"),
-              "ECHO: \"TRUE-BRANCH\"\nECHO: \"FALSE-BRANCH\"");
-}
-
 TEST(ListComprehension, ForIfElseEvaluatesOnlyTheChosenBranchCompiled) {
-    ScopedVm vm(true);
     EXPECT_EQ(echoesFrom("function yes() = echo(\"TRUE-BRANCH\") 1;\n"
                          "function no() = echo(\"FALSE-BRANCH\") 2;\n"
                          "function mk() = [for (i = [0:1]) if (i == 0) yes() else no()];\n"
@@ -1210,32 +1102,9 @@ TEST(UserModule, RecursiveModuleCall) {
     EXPECT_EQ(e.bodies.size(), 3u);
 }
 
-TEST(UserModule, DeepNonTailRecursionHitsAControlledErrorInterpreted) {
-    // Interpreted modules still have no trampoline and no compiled path
-    // (see Op::CallModule/tryCompileModuleBody, Stage 2) -- every logical
-    // recursive call here is still a real, unavoidable C++ recursive call,
-    // so this guard still matters for this path specifically. The
-    // COMPILED path's own version of this exact script now SUCCEEDS
-    // instead -- see BytecodeCompiler.
-    // RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitCompiled
-    // (test_bytecode_compiler.cpp) -- these two together are the
-    // differential proof Stage 2 actually changed something, not a
-    // reversion.
-    ScopedVm vm(false);
-    try {
-        evalSrc("module recur(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\nrecur(500);");
-        FAIL() << "expected EvalError";
-    } catch (const EvalError& e) {
-        const std::string what = e.what();
-        EXPECT_NE(what.find("Recursion too deep"), std::string::npos);
-        EXPECT_NE(what.find("'recur'"), std::string::npos);
-    }
-}
-
 // #554: a module recursing without end used to run to kMaxVmCallStackDepth
 // (a million frames, 3.3 GB); OpenSCAD stops it near 14,000.
 TEST(UserModule, EndlessModuleRecursionStopsAtTheModuleDepthLimit) {
-    ScopedVm vm(true);
     try {
         evalSrc("module m() { m(); }\nm();");
         FAIL() << "expected EvalError";
@@ -1245,7 +1114,6 @@ TEST(UserModule, EndlessModuleRecursionStopsAtTheModuleDepthLimit) {
 }
 
 TEST(UserModule, ModuleRecursionJustUnderTheLimitSucceeds) {
-    ScopedVm vm(true);
     Evaluated e = evalSrc("module recur(n) { if (n>0) recur(n-1); else cube(1); }\n"
                           "recur(" + std::to_string(Evaluator::kMaxModuleCallDepth - 2) + ");");
     EXPECT_EQ(e.bodies.size(), 1u);
@@ -1269,17 +1137,6 @@ std::string cancelledMessage(const std::string& src, std::shared_ptr<std::atomic
 }
 } // namespace
 
-TEST(Cancel, AnArmedFlagStopsASilentScriptCompiledAndInterpreted) {
-    // Prints nothing, so a host's echo callback never gets a chance to stop it.
-    const std::string src = "function f(n) = n <= 0 ? 0 : 1 + f(n - 1);\n"
-                            "x = [for (i = [0:200]) f(20)];\ncube(1);";
-    for (bool useVm : {true, false}) {
-        ScopedVm vm(useVm);
-        EXPECT_EQ(cancelledMessage(src, std::make_shared<std::atomic<bool>>(true)), "Render cancelled") << useVm;
-        EXPECT_EQ(cancelledMessage(src, std::make_shared<std::atomic<bool>>(false)), "") << useVm;
-    }
-}
-
 TEST(Cancel, StopsTheGeneratePass) {
     auto ast = parseSrc("cube(1);\nsphere(1);");
     auto scope = oscad::buildScopes(ast);
@@ -1293,7 +1150,6 @@ TEST(Cancel, StopsTheGeneratePass) {
 }
 
 TEST(Cancel, AnotherThreadStopsARunningExpression) {
-    ScopedVm vm(true);
     // ~minutes of silent work uncancelled; must stop within moments of the request.
     auto flag = std::make_shared<std::atomic<bool>>(false);
     std::thread canceller([flag] {
@@ -1307,24 +1163,6 @@ TEST(Cancel, AnotherThreadStopsARunningExpression) {
     canceller.join();
     EXPECT_EQ(msg, "Render cancelled");
     EXPECT_LT(elapsed, std::chrono::seconds(2));
-}
-
-TEST(Cancel, AnotherThreadStopsARunningScriptCompiledAndInterpreted) {
-    for (bool useVm : {true, false}) {
-        ScopedVm vm(useVm);
-        auto flag = std::make_shared<std::atomic<bool>>(false);
-        std::thread canceller([flag] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            flag->store(true);
-        });
-        const auto t0 = std::chrono::steady_clock::now();
-        const std::string msg = cancelledMessage("module m(n) { if (n > 0) m(n - 1); }\n"
-                                                 "for (i = [0:99999], j = [0:9999]) m(20);", flag);
-        const auto elapsed = std::chrono::steady_clock::now() - t0;
-        canceller.join();
-        EXPECT_EQ(msg, "Render cancelled") << useVm;
-        EXPECT_LT(elapsed, std::chrono::seconds(2)) << useVm;
-    }
 }
 
 TEST(UserModule, DefaultParameterApplied) {
@@ -1443,15 +1281,6 @@ TEST(FunctionBuiltins, ParentModuleAtTopLevelIsUndef) {
 // 2x2 product (4 firings) or an "unknown variable \"i\"" warning would both
 // be wrong.
 TEST(IntersectionFor, LaterDimensionRangeCanDependOnEarlierBindingCompiled) {
-    ScopedVm vm(true);
-    std::vector<std::string> echoed;
-    runScript("intersection_for (i = [0:1], j = [0:i]) { echo(i, j); cube(1); }",
-              [&](const std::string& msg) { echoed.push_back(msg); });
-    EXPECT_EQ(echoed, (std::vector<std::string>{"ECHO: 0, 0", "ECHO: 1, 0", "ECHO: 1, 1"}));
-}
-
-TEST(IntersectionFor, LaterDimensionRangeCanDependOnEarlierBindingInterpreted) {
-    ScopedVm vm(false);
     std::vector<std::string> echoed;
     runScript("intersection_for (i = [0:1], j = [0:i]) { echo(i, j); cube(1); }",
               [&](const std::string& msg) { echoed.push_back(msg); });
@@ -1913,7 +1742,7 @@ TEST(RangeDirection, WarnsWhereTheRangeIsBuiltNotWhereItIsIterated) {
 
 TEST(RangeDirection, EveryRangeBuildingConstructWarns) {
     // Construction is one shared site, but each of these reaches it by its
-    // own route -- the interpreter's literal, the VM's Range op, and the
+    // own route -- a literal, the VM's Range op, and the
     // argument-evaluation path into a builtin.
     {
         const std::vector<std::string> w = warningsFrom("x = [for (i=[3:1]) i];");
@@ -1931,21 +1760,8 @@ TEST(RangeDirection, EveryRangeBuildingConstructWarns) {
         << "returned from a function";
 }
 
-
-
-// `[each acc, ...]` starts from acc itself and appends (ListBuilder), on the
-// VM and the interpreter alike. These pin the cases where it must NOT, or
+// `[each acc, ...]` starts from acc itself and appends (ListBuilder). These pin the cases where it must NOT, or
 // where the result could go wrong if it did.
-namespace {
-std::vector<std::string> echoesWithVm(bool vm, const std::string& code) {
-    Evaluator::setBytecodeVmEnabledForTesting(vm);
-    std::vector<std::string> out;
-    runScript(code, [&](const std::string& msg) { out.push_back(msg); });
-    Evaluator::setBytecodeVmEnabledForTesting(std::nullopt);
-    return out;
-}
-} // namespace
-
 TEST(ListComprehension, EachSeedingKeepsEveryShapeOfEachRight) {
     const std::string code =
         "acc = [1, 2];\n"
@@ -1972,6 +1788,7 @@ TEST(ListComprehension, EachSeedingKeepsEveryShapeOfEachRight) {
         "ECHO: [0, 0, 1, 1]",
         "ECHO: [0, 1, 2, 3, 4]",
     };
-    EXPECT_EQ(echoesWithVm(true, code), expected);
-    EXPECT_EQ(echoesWithVm(false, code), expected);
+    std::vector<std::string> out;
+    runScript(code, [&](const std::string& msg) { out.push_back(msg); });
+    EXPECT_EQ(out, expected);
 }
