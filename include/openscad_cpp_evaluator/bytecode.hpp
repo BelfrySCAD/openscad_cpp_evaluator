@@ -1,5 +1,6 @@
 #pragma once
 
+#include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/function_builtins.hpp"
 #include "openscad_cpp_evaluator/reassign.hpp"
@@ -573,6 +574,14 @@ enum class Op {
     // THESE sit alongside them in the same body.
     NativeStatement,
 
+    // A call to a builtin module found in resolveDispatch() at compile time
+    // (cube(), polygon(), text(), ...) -- every builtin the wraps above do
+    // not cover. a = index into CompiledChunk::builtinModuleSites. Runs
+    // Evaluator::callBuiltinModule with the resolve function the compiler
+    // found, after the same scope-wrapped checkDebug as NativeStatement --
+    // so no evalStatement dispatch and no runtime name lookup.
+    CallBuiltinModule,
+
     // If/if-else's own condition, evaluated NATIVELY (Evaluator::
     // evalExprMaybeCompiled -- gets the SAME expression-level compilation
     // a bare statement-context expression already would, just not folded
@@ -1117,6 +1126,11 @@ struct CompiledChunk {
     // own doc comments, above) -- always empty for a function chunk.
     std::vector<ModuleCallSite> moduleCallSites;
     std::vector<BuiltinWrapSite> builtinWrapSites;
+    struct BuiltinModuleSite {
+        ResolveFn fn = nullptr;
+        const oscad::ModularCall* node = nullptr;
+    };
+    std::vector<BuiltinModuleSite> builtinModuleSites; // see Op::CallBuiltinModule
     std::vector<CsgWrapSite> csgWrapSites;
     std::vector<AssertSite> assertSites;
     std::vector<const oscad::Expression*> nativeExprs;

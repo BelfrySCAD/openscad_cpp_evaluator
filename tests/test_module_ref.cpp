@@ -174,6 +174,24 @@ TEST(ModuleLiteral, CapturesSlotLocalsOnTheVm) {
               std::vector<std::string>{"ECHO: 217"});
 }
 
+// A leaf builtin module call gets its own op, its resolve function found at
+// compile time, instead of handing the statement to the interpreter.
+TEST(ModuleBodyCompiles, BuiltinModuleCallsGetTheirOwnOp) {
+    auto ast = parseSrc("module m(r) { cube(r); polygon([[0, 0], [1, 0], [0, 1]]); text(\"a\"); nope(); }");
+    auto scope = oscad::buildScopes(ast);
+    auto chunk = tryCompileModuleBody(static_cast<const oscad::ModuleDeclaration&>(*ast[0]), scope->rootTable());
+    ASSERT_TRUE(chunk.has_value());
+    int builtin = 0, moduleValue = 0, native = 0;
+    for (const Instruction& ins : chunk->bodyCode) {
+        builtin += ins.op == Op::CallBuiltinModule;
+        moduleValue += ins.op == Op::CallModuleValue;
+        native += ins.op == Op::NativeStatement;
+    }
+    EXPECT_EQ(builtin, 3);
+    EXPECT_EQ(moduleValue, 1); // nope(): perhaps a module value; warned about at runtime if not
+    EXPECT_EQ(native, 0);
+}
+
 // Recursion through a module value is as deep on the VM as through a named
 // module (Op::CallModuleValue): it used to stop at kMaxUserCallDepth (30),
 // every hop a native call. The interpreter still caps both alike.

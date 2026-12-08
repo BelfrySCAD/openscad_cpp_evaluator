@@ -1640,6 +1640,15 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ++f.pc;
                     break;
                 }
+                case Op::CallBuiltinModule: {
+                    const CompiledChunk::BuiltinModuleSite& site =
+                        f.chunk->builtinModuleSites[static_cast<size_t>(ins.a)];
+                    EvalContext childCtx = ctx.withScope(ctx.scopeOf(*site.node) ? ctx.scopeOf(*site.node) : ctx.scope);
+                    ev.checkDebug(*site.node, childCtx);
+                    ev.callBuiltinModule(site.fn, site.node->name->name, *site.node, childCtx);
+                    ++f.pc;
+                    break;
+                }
                 case Op::NativeStatement: {
                     const oscad::ASTNode* stmt = f.chunk->nativeStatements[static_cast<size_t>(ins.a)];
                     EvalContext childCtx = ctx.withScope(ctx.scopeOf(*stmt) ? ctx.scopeOf(*stmt) : ctx.scope);
