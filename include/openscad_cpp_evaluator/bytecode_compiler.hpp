@@ -47,38 +47,6 @@ std::optional<CompiledChunk> tryCompileFunction(const oscad::FunctionDeclaration
 std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& expr, const oscad::Scope* scope,
                                                       const oscad::ScopeTable* scopeTable, bool coverage = false);
 
-// Compiles a run of SIBLING assignment statements sharing one scope --
-// exactly Evaluator::evalChildren's own `assignments` sub-list (stmt_eval.
-// cpp), which OpenSCAD already runs as a self-contained group before any
-// non-assignment statement in the same block. Unlike tryCompileStatementExpr
-// (one independent chunk per leaf expression -- fine for a single
-// assignment, but its own per-call overhead dominated a WHOLE block of
-// them, see this feature's own commit message for the measured regression),
-// this compiles the ENTIRE run as one chunk with one shared CompileScope:
-// each assignment's own name gets a real slot (declared in source order,
-// mirroring LetOp's own sequential-visibility rule -- `y = x + 1;` after
-// `x = 1;` reads `x` via a fast LoadLocal, not a name lookup), and each
-// value is written out via Op::StoreLocalAndLet so code OUTSIDE this batch
-// still sees it the ordinary way (see runCompiledAssignmentBlock's own doc
-// comment, bytecode_vm.hpp, for why `ctx` is used directly, not a scoped
-// child).
-//
-// Refuses to compile (returns nullopt) for any of:
-// - the same plain (non-$) name assigned more than once in this run --
-//   evalAssignment's own "was assigned on line N but overwritten" warning
-//   would otherwise silently stop firing for a reassignment inside a
-//   compiled batch; safer to fall back than to lose it silently.
-// - a $-prefixed assignment nested inside a let()/list-comprehension-let
-//   clause ANYWHERE in this run (post-compile: any Op::StoreDyn in the
-//   resulting bodyCode) -- runCompiledAssignmentBlock runs directly against
-//   the caller's own `ctx`, not a scoped child the way a bare expression
-//   chunk gets (letChildCtx(), see runCompiledExprChunk's own doc comment)
-//   -- there is no scope here for that nested let()'s own dyn write to be
-//   contained by, so it would leak into the caller's ctx.dyn permanently
-//   instead of just for that one assignment's own RHS.
-std::optional<CompiledChunk> tryCompileAssignmentBlock(const std::vector<const oscad::Assignment*>& assigns,
-                                                        const oscad::ScopeTable* scopeTable,
-                                                        const oscad::Scope* scope, bool coverage = false);
 
 // Attempts to compile `decl`'s parameter defaults + STATEMENT-list body
 // (decl.children) to bytecode (Stage 2) -- the module-side analog of

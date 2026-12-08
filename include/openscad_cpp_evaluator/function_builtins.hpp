@@ -86,8 +86,6 @@ Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vect
 // object() is; `$`-named arguments override them for this call only.
 Value builtinFragments(Evaluator& ev, const CallArgs& args, const EvalContext& ctx, const oscad::ASTNode& node);
 
-Value builtinObject(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                     const oscad::ASTNode& node);
 
 // The shared merge core builtinObject wraps: given ALREADY-EVALUATED
 // (name-or-nullopt, Value) pairs in exact call-site order, merges them the

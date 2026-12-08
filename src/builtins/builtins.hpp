@@ -154,13 +154,6 @@ std::string profileLabel(const Value& label, const oscad::Position& pos);
 // evaluates/validates its optional `condition` argument for parity.
 CSGParams resolveBreakpoint(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx);
 
-// intersection_for -- NOT a ModularCall (a distinct NodeKind), so it isn't
-// looked up via resolveDispatch()/name string; Evaluator::
-// evalIntersectionForNode calls resolveIntersectionFor directly. Still
-// registered under "intersection_for" in generateDispatch() since
-// generateTree() dispatches by CSGNode::kind uniformly regardless of the
-// AST node type that produced it.
-CSGParams resolveIntersectionFor(Evaluator& ev, const oscad::ModularIntersectionFor& node, EvalContext& ctx);
 std::vector<ColoredBody> generateIntersectionFor(Evaluator& ev, const CSGParams& params,
                                                   const std::vector<std::unique_ptr<CSGNode>>& children,
                                                   const oscad::ASTNode& node);

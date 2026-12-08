@@ -183,65 +183,6 @@ void bindPlannedArgsIntoFrame(const CompiledChunk& chunk, const CompiledChunk::C
     }
 }
 
-// Same, but for a call site whose arguments are still raw AST (evaluated
-// here against `callerCtx`) -- only ever used by runCompiledFunction's own
-// entry point (a top-level call with raw AST arguments, mirroring
-// evalUserFunction's own bindArgs+bound-loop). The Op::CallFn-family
-// opcodes always have already-EVALUATED arguments by the time they resolve
-// a callee (popped off the caller frame's own operand stack), so they go
-// through buildBoundArgs+bindBoundArgsIntoFrame above instead.
-void bindAstArgsIntoFrame(Evaluator& ev, const CompiledChunk& chunk,
-                          const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& callerCtx,
-                          VmFrame& frame) {
-    EvalContext& ctx = frame.ctxChain.back();
-    size_t positionalIdx = 0;
-    const size_t nparams = chunk.params.size();
-    bool warnedExtra = false;
-    ArgWarningTracker tracker;
-    for (const auto& argPtr : arguments) {
-        if (argPtr->kind() == oscad::NodeKind::NamedArgument) {
-            auto& a = static_cast<const oscad::NamedArgument&>(*argPtr);
-            Value v = ev.evalExpr(*a.expr, callerCtx);
-            const std::string& name = a.name->name;
-            bool matched = false;
-            for (size_t i = 0; i < nparams; ++i) {
-                if (chunk.params[i].name == name) {
-                    if (chunk.params[i].isDyn) {
-                        ctx.dyn->set(name, std::move(v));
-                    } else {
-                        frame.slots[static_cast<size_t>(chunk.params[i].slot)] = std::move(v);
-                    }
-                    frame.bound[i] = true;
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched && !name.empty() && name[0] == '$') {
-                ctx.dyn->set(name, v);
-            }
-            warnNamedArg(ev, tracker.named(name, matched), name, &argPtr->position());
-        } else {
-            auto& a = static_cast<const oscad::PositionalArgument&>(*argPtr);
-            Value v = ev.evalExpr(*a.expr, callerCtx);
-            // The next parameter not already bound, as bindArgs.
-            while (positionalIdx < nparams && frame.bound[positionalIdx]) ++positionalIdx;
-            if (positionalIdx < nparams) {
-                const CompiledChunk::Param& p = chunk.params[positionalIdx];
-                tracker.positional(p.name);
-                if (p.isDyn) {
-                    ctx.dyn->set(p.name, std::move(v));
-                } else {
-                    frame.slots[static_cast<size_t>(p.slot)] = std::move(v);
-                }
-                frame.bound[positionalIdx] = true;
-            } else if (!warnedExtra) {
-                warnTooManyPositionalArgs(ev, &argPtr->position());
-                warnedExtra = true;
-            }
-            ++positionalIdx;
-        }
-    }
-}
 
 Value driveVm(Evaluator& ev, size_t floor);
 
@@ -407,7 +348,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     // now-stale frame.
     // No body-entry stop here (bodyExpr nullptr): the body's first
     // instruction makes it, once the frame is pushed and its slots show.
-    Evaluator::UserCallHandle handle = ev.enterUserCall(name, declNode, nullptr, frame->ctxChain.back(), callPos,
+    Evaluator::UserCallHandle handle = ev.enterUserCall(name, declNode, frame->ctxChain.back(), callPos,
                                                           upvalueParent, /*skipDepthGuard=*/true);
     pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.push_back(std::move(handle));
@@ -459,7 +400,7 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
     // `childCtx` -- see pushBracketedCallFrame's own doc comment, above,
     // for the full dangling-pointer hazard this avoids (same fix, same
     // root cause, module side).
-    Evaluator::UserCallHandle handle = ev.enterUserCall(frameName, decl, /*bodyExpr=*/nullptr,
+    Evaluator::UserCallHandle handle = ev.enterUserCall(frameName, decl,
                                                           frame->ctxChain.back(), callPos,
                                                           /*upvalueParent=*/-1, /*skipDepthGuard=*/true,
                                                           CallStackFrame::Kind::Module);
@@ -1257,20 +1198,11 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     EvalContext childCtx = ev.buildModuleChildCtx(*site.decl, *site.callNode, ctx, std::move(bound));
                     ev.treeStack_.emplace_back();
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    const CompiledChunk* calleeChunk = ev.lookupOrCompileModuleChunk(*site.decl);
-                    if (calleeChunk) {
-                        pushBracketedModuleFrame(ev, *calleeChunk, *site.decl, childCtx, &site.callNode->position(),
-                                                  randsBefore, *site.callNode);
-                        // f.pc deliberately NOT advanced -- resumes when the
-                        // pushed frame completes (see driveVm's own module
-                        // completion branch, above).
-                    } else {
-                        ev.runModuleBodyNative(*site.decl, childCtx, &site.callNode->position());
-                        std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
-                        ev.treeStack_.pop_back();
-                        ev.spliceModuleChildren(std::move(children), randsBefore, *site.callNode);
-                        ++f.pc;
-                    }
+                    pushBracketedModuleFrame(ev, *ev.lookupOrCompileModuleChunk(*site.decl), *site.decl, childCtx,
+                                              &site.callNode->position(), randsBefore, *site.callNode);
+                    // f.pc deliberately NOT advanced -- resumes when the
+                    // pushed frame completes (see driveVm's own module
+                    // completion branch, above).
                     break;
                 }
                 case Op::CallModuleValue: {
@@ -1299,17 +1231,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ev.buildModuleChildCtx(decl, *call, ctx, std::move(bound), capturedLetTrail(*m));
                     ev.treeStack_.emplace_back();
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    const CompiledChunk* calleeChunk = ev.lookupOrCompileModuleChunk(decl);
-                    if (calleeChunk) {
-                        pushBracketedModuleFrame(ev, *calleeChunk, decl, childCtx, &call->position(), randsBefore, *call,
-                                                 frameName);
-                    } else {
-                        ev.runModuleBodyNative(decl, childCtx, &call->position(), frameName);
-                        std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
-                        ev.treeStack_.pop_back();
-                        ev.spliceModuleChildren(std::move(children), randsBefore, *call);
-                        ++f.pc;
-                    }
+                    pushBracketedModuleFrame(ev, *ev.lookupOrCompileModuleChunk(decl), decl, childCtx, &call->position(),
+                                             randsBefore, *call, frameName);
                     break;
                 }
                 case Op::CallChildren: {
@@ -1837,33 +1760,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
 
 } // namespace
 
-Value runCompiledFunction(Evaluator& ev, const CompiledChunk& chunk,
-                          const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& callerCtx,
-                          EvalContext& childCtx) {
-    auto frame = ev.acquireVmFrame();
-    frame->chunk = &chunk;
-    frame->setCode(chunk.bodyCode);
-    frame->pc = 0;
-    frame->slots.assign(static_cast<size_t>(chunk.numSlots), Value{});
-    frame->stack.clear();
-    frame->bound.assign(chunk.params.size(), false);
-    frame->accumStack.clear();
-    frame->iterLists.assign(static_cast<size_t>(chunk.numIterLists), IterList{});
-    frame->ctxChain.clear();
-    frame->ctxChain.push_back(childCtx);
-    frame->tailHopGuard = 0;
-    frame->logicalName.clear();
-    frame->hopEligible = true; // caller's own enterUserCall already made
-                                // callStack_.back() this call -- see
-                                // VmFrame::hopEligible.
-    bindAstArgsIntoFrame(ev, chunk, arguments, callerCtx, *frame);
-    applyCompiledDefaultsToFrame(ev, chunk, *frame);
-    const size_t floor = ev.vmCallStack_.size();
-    pushVmFrame(ev, std::move(frame));
-    ev.vmCallBrackets_.emplace_back(std::nullopt);
-    return driveVm(ev, floor);
-}
-
 Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, const BoundArgs& bound,
                                     EvalContext& childCtx) {
     auto frame = ev.acquireVmFrame();
@@ -1905,17 +1801,6 @@ Value runCompiledExprChunk(Evaluator& ev, const CompiledChunk& chunk, EvalContex
     const size_t floor = ev.vmCallStack_.size();
     pushBareFrame(ev, chunk, chunk.bodyCode, ctx.letChildCtx());
     return driveVm(ev, floor);
-}
-
-void runCompiledAssignmentBlock(Evaluator& ev, const CompiledChunk& chunk, EvalContext& ctx) {
-    const size_t floor = ev.vmCallStack_.size();
-    // `ctx` directly -- Op::StoreLocalAndLet/Op::StoreDyn's own writes must
-    // persist into the caller's own scope; see tryCompileAssignmentBlock's
-    // own doc comment (bytecode_compiler.hpp) for why a nested let()'s own
-    // dyn-scoping hazard doesn't apply here (refused at compile time
-    // instead of needing runtime containment).
-    pushBareFrame(ev, chunk, chunk.bodyCode, ctx);
-    driveVm(ev, floor);
 }
 
 void runCompiledModuleBody(Evaluator& ev, const CompiledChunk& chunk, EvalContext& childCtx) {
