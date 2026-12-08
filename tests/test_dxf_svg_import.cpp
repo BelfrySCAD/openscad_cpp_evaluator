@@ -337,6 +337,29 @@ TEST(SvgImport, APdfNamedSvgErrorsInsteadOfHanging) {
     std::filesystem::remove(path);
 }
 
+// libxml2 rejects a file whose tags do not close, or close the wrong tag, so
+// OpenSCAD imports nothing from it; we imported the rect.
+TEST(SvgImport, UnclosedOrMismatchedTagsAreAParseError) {
+    for (const char* svg : {R"(<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1" height="1"/>)",
+                            R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect width="1" height="1"/></svg>)"}) {
+        const auto path = tempPath("malformed.svg");
+        writeFile(path, svg);
+        const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
+        EXPECT_NE(err.find("ERROR: Error parsing file '" + path.generic_string() + "', import() at line 1"),
+                  std::string::npos) << svg << "\n" << err;
+        std::filesystem::remove(path);
+    }
+}
+
+// A directory named .svg cannot be read: OpenSCAD's words, not ours.
+TEST(SvgImport, UnreadableSvgGetsOpenScadsMessage) {
+    const auto path = tempPath("a_directory.svg");
+    std::filesystem::create_directories(path);
+    const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
+    std::filesystem::remove(path);
+    EXPECT_NE(err.find("ERROR: Error parsing file '"), std::string::npos) << err;
+}
+
 // .pdf used to be handed to the SVG parser (and hung). Nothing reads PDF,
 // so it is refused like any other format import() does not know.
 TEST(SvgImport, PdfIsAnUnsupportedFileType) {
@@ -709,6 +732,28 @@ TEST(DxfDim, MissingDimensionAndMissingFileWarn) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>(
         asExpr("dxf_dim(file=\"definitely_not_here.dxf\", name=\"x\")", ev)));
     EXPECT_NE(last.find("Can't open DXF file"), std::string::npos) << last;
+    std::filesystem::remove(path);
+}
+
+// A group code that is not an integer stops OpenSCAD's reader with a warning,
+// losing the entity it was in (RC1: both dimensions below are not found).
+TEST(DxfDim, IllegalGroupCodeStopsReading) {
+    const auto path = tempPath("dims_illegal.dxf");
+    writeFile(path, "0\nSECTION\n2\nENTITIES\n"
+                    "0\nDIMENSION\n8\ndims\n1\nwidth\n70\n0\n50\n0\n13\n0\n23\n0\n14\n25\n24\n0\n"
+                    "xx\nJUNK\n"
+                    "0\nDIMENSION\n8\ndims\n1\nheight\n70\n0\n50\n90\n13\n0\n23\n0\n14\n0\n24\n40\n"
+                    "0\nENDSEC\n0\nEOF\n");
+    std::vector<std::string> log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    for (const char* name : {"width", "height"}) {
+        log.clear();
+        EXPECT_TRUE(std::holds_alternative<std::monostate>(
+            asExpr("dxf_dim(file=\"" + path.generic_string() + "\", name=\"" + name + "\")", ev)));
+        ASSERT_EQ(log.size(), 2u) << name;
+        EXPECT_EQ(log[0], "WARNING: Illegal ID 'xx' in `" + path.generic_string() + "'");
+        EXPECT_NE(log[1].find(std::string("Can't find dimension '") + name + "'"), std::string::npos) << log[1];
+    }
     std::filesystem::remove(path);
 }
 

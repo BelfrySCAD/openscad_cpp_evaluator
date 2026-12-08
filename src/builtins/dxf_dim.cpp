@@ -5,6 +5,7 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include <cmath>
+#include <charconv>
 #include <fstream>
 #include <optional>
 #include <string>
@@ -50,14 +51,24 @@ double toNumber(const std::string& s) {
 // Every entity in file order, or nothing when the file cannot be opened.
 // Coordinates come back already placed; slots 1, 2 and 6 of a DIMENSION are
 // offsets rather than positions, so they are only scaled.
-std::optional<std::vector<DxfEntity>> readDxf(const std::string& path, const Placement& p) {
+std::optional<std::vector<DxfEntity>> readDxf(Evaluator& ev, const std::string& path, const Placement& p) {
     std::ifstream in(oscad::pathFromUtf8(path));
     if (!in) return std::nullopt;
     std::vector<DxfEntity> entities;
     std::string codeLine, value;
     while (std::getline(in, codeLine) && std::getline(in, value)) {
         value = trim(value);
-        const int code = static_cast<int>(toNumber(trim(codeLine)));
+        codeLine = trim(codeLine);
+        int code = 0;
+        const char* end = codeLine.data() + codeLine.size();
+        const auto [ptr, ec] = std::from_chars(codeLine.data(), end, code);
+        if (codeLine.empty() || ec != std::errc() || ptr != end) {
+            // OpenSCAD's DxfData stops reading here, losing the entity it was
+            // in the middle of, which it only keeps at the next group code 0.
+            ev.emitWarning("WARNING: Illegal ID '" + codeLine + "' in `" + path + "'");
+            if (!entities.empty()) entities.pop_back();
+            break;
+        }
         if (code == 0) {
             entities.push_back(DxfEntity{value});
             continue;
@@ -125,7 +136,7 @@ Value builtinDxfDim(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     const Placement placement = readPlacement(ev, args, node, "dxf_dim");
     const std::string label = fileLabel(file);
 
-    const auto entities = readDxf(resolveFilePath(file, node), placement);
+    const auto entities = readDxf(ev, resolveFilePath(file, node), placement);
     if (!entities) {
         ev.warn("Can't open DXF file '" + label + "'!", &node.position());
         return Value{};
@@ -162,7 +173,7 @@ Value builtinDxfCross(Evaluator& ev, const CallArgs& args, const oscad::ASTNode&
     const Placement placement = readPlacement(ev, args, node, "dxf_cross");
     const std::string label = fileLabel(file);
 
-    const auto entities = readDxf(resolveFilePath(file, node), placement);
+    const auto entities = readDxf(ev, resolveFilePath(file, node), placement);
     if (!entities) {
         ev.warn("Can't open DXF file '" + label + "'!", &node.position());
         return Value{};

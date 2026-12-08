@@ -67,6 +67,7 @@ struct XmlNode {
     std::string tag;
     std::vector<std::pair<std::string, std::string>> attrs;
     std::vector<XmlNode> children;
+    bool closed = true; // false: the file ended, or the wrong tag closed, before this one's end tag
 
     const std::string* findAttr(const std::string& name) const {
         for (const auto& [k, v] : attrs) {
@@ -218,15 +219,24 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
         // Consume children/text until this tag's own closing `</tag>`.
         for (;;) {
             const size_t nextLt = s.find('<', i);
-            if (nextLt == std::string::npos) break;
+            if (nextLt == std::string::npos) {
+                node.closed = false;
+                break;
+            }
             i = nextLt;
             if (s.compare(i, 2, "</") == 0) {
                 const size_t end = s.find('>', i);
+                std::string name = s.substr(i + 2, end == std::string::npos ? std::string::npos : end - i - 2);
+                name.erase(name.find_last_not_of(" \t\r\n") + 1);
+                if (end == std::string::npos || name != node.tag) node.closed = false;
                 i = (end == std::string::npos) ? s.size() : end + 1;
                 break;
             }
             std::optional<XmlNode> child = parseElement(s, i);
-            if (child) node.children.push_back(std::move(*child));
+            if (child) {
+                if (!child->closed) node.closed = false;
+                node.children.push_back(std::move(*child));
+            }
         }
     }
     return node;
@@ -1005,7 +1015,8 @@ std::vector<Contour2d> loadSvgContours(const std::string& path, const SvgFilter&
     std::stringstream buf;
     buf << in.rdbuf();
     std::optional<XmlNode> root = parseXmlRoot(buf.str());
-    if (!root) throw std::runtime_error("'" + path + "' is not a well-formed SVG file");
+    // OpenSCAD's libxml2 rejects the whole file for an unclosed or mismatched tag.
+    if (!root || !root->closed) throw std::runtime_error("'" + path + "' is not a well-formed SVG file");
 
     const bool filtered = filter.id || filter.cls || filter.layer;
     Walk w{disc, filter, {}, {}, false};
