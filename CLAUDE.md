@@ -609,9 +609,10 @@ grep for `ponytail:`.
   bump needs one edit) and `supported_feature("name")` (`featureLevels()` in
   `src/builtins/function_builtins.cpp`, returning a LEVEL so a feature whose semantics change can
   be told from its earlier self; 0 for unknown names and non-string arguments, deliberately
-  silent so probing for a future feature is safe). Both exist because OpenSCAD **silently ignores**
-  unknown arguments -- `children(separate=true)` renders the wrong shape there with no warning --
-  and both read as `undef` in OpenSCAD, so a guard written against them works in both.
+  silent so probing for a future feature is safe). Both exist because OpenSCAD **ignores**
+  unknown arguments -- `children(separate=true)` renders the wrong shape there, with only a
+  `variable "separate" not specified as parameter` warning that does not stop it (2022.08 and
+  2026.11-RC1 both) -- and both read as `undef` in OpenSCAD, so a guard written against them works in both.
 
 - **`levelset(field, bounds, isovalue)`** (`src/builtins/topology.cpp`, feature name `levelset`) —
   a solid (or a section) from an implicit surface. **2D or 3D is decided by `bounds`**, not guessed
@@ -1782,8 +1783,8 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
 - **1-2 section arcs** (short `rotate_extrude` angles at coarse settings): `Revolve` substitutes its own
   default below 3, so these are an extrude warped round Z. The warp inverts the solid for a positive
   angle, hence the mirror-in-Y dance.
-- Kept departure: `$fa`/`$fs` <= 0 fall back to 12/2 rather than upstream's clamp-to-0.01 with a warning.
-- Not ported: `linear_extrude(v=)` (accepted, ignored); DXF import arcs don't read the discretizer.
+- `$fa`/`$fs` <= 0 clamp to 0.01 with a warning, as upstream does.
+- Not ported: DXF import arcs don't read the discretizer.
 
 ## Cancel and the module recursion limit (#554)
 
