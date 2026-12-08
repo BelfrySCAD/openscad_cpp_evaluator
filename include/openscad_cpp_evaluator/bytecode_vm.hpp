@@ -69,7 +69,7 @@ struct PendingCsgWrap {
 };
 
 // One ListCompFor/statement-for assignment's own materialized iteration
-// state -- see Op::IterMaterialize/IterReset/IterNext's own doc comments
+// state -- see Op::IterMaterialize/IterNext's own doc comments
 // (bytecode.hpp). Lives in the header (not bytecode_vm.cpp's own anonymous
 // namespace, where it used to be a purely internal type) because VmFrame,
 // below, now owns one vector of these per frame -- iteration state belongs

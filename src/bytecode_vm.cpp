@@ -611,14 +611,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ++f.pc;
                     break;
                 }
-                case Op::StoreLocalAndLet: {
-                    Value v = std::move(f.stack.back());
-                    f.stack.pop_back();
-                    f.slots[static_cast<size_t>(ins.a)] = v;
-                    ctx.let_->set(f.chunk->names[static_cast<size_t>(ins.b)], std::move(v));
-                    ++f.pc;
-                    break;
-                }
                 case Op::LoadDyn: {
                     const std::string& name = f.chunk->names[static_cast<size_t>(ins.a)];
                     if (const Value* v = ctx.let_->find(name)) {
@@ -839,11 +831,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     });
                     il.index = 0;
                     il.total = il.values.size();
-                    ++f.pc;
-                    break;
-                }
-                case Op::IterReset: {
-                    f.iterLists[static_cast<size_t>(ins.a)].index = 0;
                     ++f.pc;
                     break;
                 }
