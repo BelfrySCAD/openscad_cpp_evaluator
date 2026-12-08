@@ -8,8 +8,8 @@ namespace oscadeval {
 // show_only from CSG merges, filtering to show_only+highlight at the
 // top level) happens elsewhere (booleans.cpp's splitByRole,
 // Evaluator::evaluate()'s top-level filter). `*` (disable) needs no
-// generate function at all: it never gets a CSGNode in the first place
-// (see Evaluator::evalStatement).
+// generate function at all: its child is never evaluated, so it never
+// gets a CSGNode (see compileStatement's ModularModifierDisable case).
 
 std::vector<ColoredBody> generateHighlight(Evaluator&, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>& children,
                                             const oscad::ASTNode&) {

@@ -6,9 +6,8 @@
 //     polyhedron(obj);
 //
 // This is the ONLY implementation of "resolved CSG subtree -> object()".
-// Both engines call measureCsgSubtree: the interpreter from evalRenderExpr
-// (expr_eval.cpp), the VM from Op::PopBuiltinWrap's Kind::Measure branch.
-// Keeping it in one place is what stops the two engines drifting.
+// The VM calls measureCsgSubtree from Op::PopBuiltinWrap's Kind::Measure
+// branch; evalRenderModule below calls it too.
 //
 // Nothing here draws. The caller has already popped the subtree off
 // treeStack_, so it never reaches the drawn tree, and Evaluator::measuring_
@@ -207,8 +206,8 @@ Value emptyMeasurement() {
 } // namespace
 
 
-// render_module("name", args...). evalRenderExpr's three steps -- own
-// frame, resolve into it, measure and discard -- with a user module call in
+// render_module("name", args...). A render() expression's three steps --
+// own frame, resolve into it, measure and discard -- with a user module call in
 // place of a literal child block. The module is looked up from the CALLER's
 // scope, as `name(args...);` written there would be.
 Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,

@@ -56,8 +56,8 @@ same precedence rule as the builtin *modules* in `registry.cpp`: a user-defined 
 **shadows** a same-named builtin, looked up *before* the builtin table. This was backwards until
 0.47.0 — the port copied the old Python evaluator's `_eval_function_call` order, which had it
 wrong; OpenSCAD 2026.02.01 echoes 999 for `function abs(x)=999; abs(-3)` and we echoed 3. Fixing
-it needs **both** resolution sites: `evalFunctionCall` (`user_calls.cpp`) and the compiler's
-call-site resolution (`bytecode_compiler.cpp`), which bakes builtin-vs-user in at compile time,
+it needed **both** resolution sites, the interpreter's `evalFunctionCall` (since deleted) and the
+compiler's call-site resolution (`bytecode_compiler.cpp`), which bakes builtin-vs-user in at compile time,
 plus gating the silent `is_undef` probe on the call actually resolving to the builtin), STL/OBJ/OFF/3MF `import()` in both module (geometry) and expression
 (VNF/JSON) contexts, and 3MF read/write; (Phase 6) `hull()`/`minkowski()` (transparent-splice
 CSG-tree shape like union/difference/intersection, role-split via the shared `splitByRole`),
@@ -370,35 +370,23 @@ draws. The `size * (100/72) / unitsPerEm` scale factor reproduces real OpenSCAD'
 glyphs ~1.39x nominal) deliberately: a decade of models are drawn to it, and OpenSCAD itself chose
 to keep it and add an `em=` parameter rather than fix it.
 
-**Debugger/profiler, Phase 9 (the last phase)**: `checkDebug()` fires at **full parity with the
-reference's `_check_debug` call sites** — the statement checkpoint in `evalChildren`'s `runAll`,
-user-function/function-literal body entry, `breakpoint()`'s resolve, *and* the reference's
-sub-statement sites: if/else branch entry (`evalStatement`), for-loop per-variable bindings and
-per-iteration body entry (`evalFor`), `intersection_for` body entry, statement- and
-expression-form `let()` assignments, expression-form `echo()`/`assert()`, ternary
-condition/chosen-branch, every list-comprehension clause including the C-style `for`
-(`evalListElement`), modifier-wrapped children (`evalModifier`), and user function/function-literal
-call sites (`evalFunctionCall`, plus their duplicates in `simplifyTailStep` so a tail chain isn't
-debug-invisible). Each carries the reference's `expr_level` flag, threaded all the way through
-`DebugHookFn` and the nanobind trampoline. `expr_depth` is *not* tracked (hardcoded 0 through the
-Python surface) — no consumer reads it.
+**Debugger/profiler, Phase 9 (the last phase)**: `checkDebug()` originally fired at **full parity
+with the reference's `_check_debug` call sites**, statement- and expression-level, from the AST
+interpreter. An earlier revision of this file argued the sub-statement sites were unnecessary
+because no REPL steps at that granularity; that was wrong (BelfrySCAD's debugger UI consumes them,
+and a C-style `for` inside a list comprehension once got no check at all, so a breakpoint on it
+never fired). The interpreter has since been deleted (December 2026, #381), and with it the
+expression-level stops.
 
-An earlier revision of this file argued the sub-statement sites were unnecessary because no REPL
-steps at that granularity. That was wrong: BelfrySCAD's debugger UI consumes them, and one case was
-an outright bug — a C-style `for` *inside a list comprehension* got zero debug checks anywhere,
-so a breakpoint set on it never fired. `evalChildren` deliberately skips its own check for `ModularLet` — the reference's
-`_eval_statement_impl` skips it too, pausing on the let's assignments instead. Parity is verified
-test-by-test in `tests/test_debug_hooks.cpp`'s `DebugHooksParity` suite, whose expected
-`(line, expr_level, forced)` sequences were captured by running the Python reference over the same
-sources, not written down from this port's own output. That suite pins the INTERPRETER
-(`recordStops` turns the VM off).
-
-**A debugger runs compiled code too.** The compiler marks the instruction where each statement-level
+**The debugger runs compiled code.** The compiler marks the instruction where each statement-level
 stop begins (`Instruction::stopSite`, chained through `CompiledChunk::stopSites` when several
 nested statements begin at one instruction), and `driveVm` calls `checkDebug` there, per frame, only
 when the line differs from that frame's last stop or the pc did not move forward (a loop came
-round). So the VM's statement stops are the interpreter's, with repeats on one line collapsed, and
-it makes no expr-level stops (both front ends ignore those except for Pause and forced stops).
+round). So the stops are the reference's statement-level ones with repeats on one line collapsed;
+the only expr-level stops left are module-level if/for branch markers, which both front ends ignore
+except for Pause and forced stops. `DebugHooksParity` in `tests/test_debug_hooks.cpp` keeps the
+reference-captured `(line, expr_level, forced)` sequences the VM still matches; the ones that
+recorded interpreter-only expression stops were deleted with it.
 Locals come from the slots: `slotNames` and per-slot live `slotRanges` let `buildDebugFrames`
 overlay them (`overlayVmSlots`) and a debugger edit write back into them (`setVmSlot`);
 `VmFrame::callStackIndex` ties a VM frame to its `callStack_` entry. `DebugHooksVm` in
@@ -417,8 +405,7 @@ breakpoint) unless they happen to coincide. The README's transcript is simplifie
 literal output — confirmed by actually running the real Python CLI, not just reading its source.
 This port's `debug_repl.cpp` reproduces the exact same two-pause behavior, proving the port is
 faithful to real behavior rather than to an idealized transcript. `Evaluator::lastCtx_` (updated
-once, in `evalChildren`'s per-statement loop, plus at user-function/function-literal body entry)
-is `error()`'s only way to reach a locals snapshot for its own `errorBreak` hook call, since `error()`
+in `evalChildren` and at user-call entry, `enterUserCall`) is `error()`'s only way to reach a locals snapshot for its own `errorBreak` hook call, since `error()`
 itself — called from dozens of builtin resolve functions — doesn't take an `EvalContext` parameter;
 mirrors the reference's own `self._last_ctx` fallback, including the same "only as fresh as the last
 statement boundary" caveat. Profiling's `ProfileSiteKey` is a `std::tuple` used as a `std::map` key
@@ -433,12 +420,11 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    result dict in their exact call-site interleaved order (its single `_resolve_args` dict mixes
    int/str keys); `builtinObject` used to apply every positional merge first, then every named
    override, via the shared `CallArgs` (which splits positional/named into two separate containers
-   and can't represent that interleaving). Fixed by giving `builtinObject` its own entry point
-   (`function_builtins.hpp`) that takes the *raw* argument list and evaluates it itself, called
-   directly from `evalFunctionCall` (`user_calls.cpp`) — bypassing `resolveArgs`/`evalBuiltinFunction`
-   entirely for this one builtin, specifically so arguments are evaluated exactly once (resolving
-   into a `CallArgs` first and then re-evaluating from the raw list would double-evaluate every
-   argument expression, corrupting anything with a side effect, e.g. `rands()`) — see
+   and can't represent that interleaving). Fixed by `mergeObjectArgs` (`function_builtins.hpp`),
+   which takes the already-evaluated `(name, value)` pairs in call order: the compiled call site
+   dispatches `object()` to it (`bytecode_vm.cpp`) instead of `evalBuiltinFunction`, so arguments
+   are evaluated exactly once (resolving into a `CallArgs` and then re-evaluating from the raw list
+   would double-evaluate every argument, corrupting anything with a side effect, e.g. `rands()`) — see
    `tests/test_function_builtins.cpp`'s `ObjectBuiltin.ArgumentsEvaluatedExactlyOnce` for the
    regression test that specifically guards this. `PositionalAfterNamedOverridesInCallSiteOrder`/
    `NamedAfterPositionalOverridesInCallSiteOrder` cover the actual interleaving fix.
@@ -775,9 +761,8 @@ grep for `ponytail:`.
   give sibling statements in the same block correct assignment visibility (see the header comment
   before reworking this; it's not an arbitrary choice). **An `if`/`else` branch body is its own
   scope**: assignments (including `$`-var assignments) inside it are visible for the rest of the
-  branch but must not survive the closing brace, so both engines evaluate a taken branch against
-  `childCtx()` — `branchScope()` in `stmt_eval.cpp`, `Op::OpenLetScope`/`Op::CloseExprScope`
-  around each branch on the compiled path. `let_`/`dyn` open a non-isolated child (the branch
+  branch but must not survive the closing brace, so the compiler brackets each branch with
+  `Op::OpenLetScope`/`Op::CloseExprScope`. `let_`/`dyn` open a non-isolated child (the branch
   reads everything outside, writes only inside) while `dynPositions` opens an **isolated** one, so
   shadowing an outer name is not mistaken for reassigning it — two assignments to the same name
   *within* one branch still warn, because they share that fresh level. Getting this wrong is not
@@ -797,7 +782,7 @@ grep for `ponytail:`.
   That was tried: the whole unit suite passed and 130 of ~390 BOSL2 doc examples failed. Scope the
   CHILDREN, not the call. `for`/`let`/`intersection_for` bodies, and a *user* module's child block (evaluated
   through `childrenCallerCtx`), were already correct. `tests/test_control_flow.cpp`'s
-  `IfBranchScope.*` and `OperatorBlockScope.*` pin every case under both engines. One older test
+  `IfBranchScope.*` and `OperatorBlockScope.*` pin every case. One older test
   (`RenderExpr.MeasuredSubtreeUsesItsOwnCoordinates`) had encoded the leak by reading a block's
   variable from outside it, and was corrected.
 - `include/openscad_cpp_evaluator/eval_error.hpp`, `src/eval_error.cpp` — `EvalError` and the
@@ -808,13 +793,12 @@ grep for `ponytail:`.
   supplied` once per call for positional arguments past the last parameter. `$`-prefixed names
   other than `$children` are exempt (`isConfigVariable`, mirroring
   `ContextFrame::is_config_variable` — a `$`-name is a dynamic-scope override, never a parameter).
-  The check has to be repeated at **every** argument-binding path, since there are five and none of
-  them share a choke point: `bindArgs` (interpreter, `user_calls.cpp`),
-  `buildBoundArgs`/`bindAstArgsIntoFrame` (bytecode VM, `bytecode_vm.cpp`), `evalModularCall`
-  (builtin modules, `csg_resolve.cpp`) and the VM's own `Op::PushBuiltinWrap`/`Op::PushCsgWrap`
-  handlers — the transform/color/hull/minkowski/render/extrude/projection/offset/roof/CSG family
-  bypasses `evalModularCall` entirely once compiled, which is exactly the gap
-  `tests/test_unexpected_args.cpp` runs every case twice (VM off and on) to catch. Builtin
+  The check has to be repeated at **every** argument-binding path, since none of them share a
+  choke point: `bindArgs` (user modules, `user_calls.cpp`), `buildBoundArgs` (user functions,
+  `bytecode_vm.cpp`), `callBuiltinModule` (builtin modules, `csg_resolve.cpp`) and the VM's own
+  `Op::PushBuiltinWrap`/`Op::PushCsgWrap` handlers — the transform/color/hull/minkowski/render/
+  extrude/projection/offset/roof/CSG family, which never reach `callBuiltinModule`.
+  `tests/test_unexpected_args.cpp` covers each. Builtin
   parameter names live in `builtinParamNames` (`registry.cpp`): each list is the union of real
   OpenSCAD's own `Parameters::parse` declaration and any extra name this port reads via `getArg`,
   so the port never warns about an argument it goes on to honour — **add to it whenever a builtin
@@ -832,24 +816,28 @@ grep for `ponytail:`.
   than once` / `argument X overrides positional argument`, separate conditions this port's simpler
   positional-matching rule doesn't track.
 - `include/openscad_cpp_evaluator/evaluator.hpp`, `src/expr_eval.cpp`, `src/stmt_eval.cpp`,
-  `src/user_calls.cpp` — the `Evaluator` class. Expression/statement dispatch is a `switch` on
-  `NodeKind` (matches `openscad_cpp_parser`'s own dispatch convention, not a visitor).
+  `src/user_calls.cpp` — the `Evaluator` class. **All script code runs compiled**: the bytecode
+  compiler (`bytecode_compiler.cpp`) turns every expression and statement list into a chunk and
+  `driveVm` (`bytecode_vm.cpp`) runs it. The AST interpreter (`evalExpr`/`evalStatement`) was
+  deleted in December 2026 (#381); a compile the VM cannot do is an internal error
+  (`cannotCompile`), never a fallback. `evalChildren` runs a statement list as one chunk;
+  `evalExprMaybeCompiled` runs one expression (a builtin's argument, a parameter default).
   `user_calls.cpp` holds the function/module call machinery: `bindArgs`, `applyDefaults`,
   `callCtxFor` (the closure-detection rule — walks the live call stack for "is this declaration
   lexically nested inside an already-active call," picking `childCtx()` vs `callCtx()`
   accordingly; read its doc comment before touching it, it's the second-trickiest mechanism in this
-  codebase after the CSG tree stack), `evalUserModule`/`evalUserFunction`/`evalFunctionLiteral`,
-  and `builtinChildren` (children()/children(N), deferred evaluation).
+  codebase after the CSG tree stack), `evalUserFunctionFromBound`/`runUserModuleBody`, and
+  `builtinChildren` (children()/children(N), deferred evaluation).
   **A function literal declared in a MODULE body captures that body's bindings**, its own
   parameters included, and keeps them when it escapes (passed to another module and called there).
-  The interpreter gets this for free — it captures `ctx.let_` wholesale. The VM snapshots only the
+  The VM snapshots only the
   names it can resolve, and inside a module body it can resolve NONE: module parameters are bound
   natively into `ctx.let_` rather than slot-addressed, and a module chunk compiles with no
   enclosing level. So such a literal used to be frozen as a captureless constant whose free names
   resolved against whatever ctx CALLED it — silently `undef`, which is how BOSL2's
   `attachable(override=function(anchor) ...)` broke. `ClosureSite::captureDefiningLet` (set
   whenever the literal's body still contains `Op::LoadFree`) makes `Op::MakeClosure` root the
-  captured trail at the DEFINING `ctx.let_`. Pinned by `EscapingClosure.*` under both engines.
+  captured trail at the DEFINING `ctx.let_`. Pinned by `EscapingClosure.*`.
   **`children(..., separate=true)`** is a BelfrySCAD extension handled *before* any of that, by
   `expandChildStatements`: a block is read with each separating forward replaced by one synthetic
   `children(k)` statement per child it selects (`makeChildrenIndexCall`, owned by
@@ -857,19 +845,20 @@ grep for `ponytail:`.
   feature does follows from their being real statements -- `$children` counts them,
   `children(i)` indexes them, and `union`/`difference`/`intersection` give each its own operand
   group -- with no flag on `CSGNode` and nothing to leak. Called from `buildModuleChildCtx`,
-  `resolveCsg`, `resolveIntersectionFor`, and the VM's `Op::CsgGroupChildren`, which exists
-  because the compiler fixes group boundaries long before `$children` (and so the expansion size)
-  is knowable; it shares `expandSeparatingChildren` with the interpreter so the engines cannot
-  drift. Synthetic calls carry the author's own `Position` and no scope, so they resolve in the
-  evaluating context (`evalChildren`'s `runAll`). `evalFunctionCall`'s
-  precedence order (checked in this exact sequence): `import` (special-cased, its own
-  module/expression-context split) → `isBuiltinFunctionName` (function_builtins.hpp — always wins
-  if true) → user function lookup → function-literal *value* probe → "unknown function" warning.
+  `resolveCsg`, and the VM's `Op::CsgGroupChildren`, which exists because the compiler fixes group
+  boundaries long before `$children` (and so the expansion size) is knowable; both use
+  `expandSeparatingChildren`. Synthetic calls carry the author's own `Position` and no scope, so
+  they resolve in the evaluating context. A function call resolves (at compile time,
+  `bytecode_compiler.cpp`'s `PrimaryCall` case) in this exact sequence: `import` (special-cased,
+  its own module/expression-context split) → user function lookup (a user function shadows a
+  builtin) → `isBuiltinFunctionName` (function_builtins.hpp) → otherwise `Op::CallDynamic`,
+  which at run time tries a function-literal *value* and else warns "unknown function".
 - `include/openscad_cpp_evaluator/{colored_body,csg_node,dispatch}.hpp`, `src/csg_resolve.cpp`,
   `src/csg_generate.cpp` — the two-pass CSG pipeline. `Evaluator::resolveTree()` walks the AST with
   zero Manifold calls, building a persistent `CSGNode` tree via a push/call/pop stack
-  (`Evaluator::evalModularCall`, mirroring the reference's `self._tree_stack` exactly — read its
-  comment before touching the mechanism, it's the trickiest part of this pipeline);
+  (`Evaluator::treeStack_`, mirroring the reference's `self._tree_stack` exactly: pushed by
+  `callBuiltinModule` and the VM's module-call and wrap ops — read their comments before touching
+  the mechanism, it's the trickiest part of this pipeline);
   `Evaluator::generateTree()` then walks that tree bottom-up doing the actual Manifold work,
   consulting `ManifoldCache` (`manifold_cache.hpp`/`.cpp`, Phase 8) first when one is attached: a
   cache hit reuses `CSGNode::bodies` without recursing into that node's children at all (no wasted
@@ -877,7 +866,7 @@ grep for `ponytail:`.
   stores the result keyed by `cacheKey()` — a self-delimiting, length-prefixed string encoding of
   `kind`/`isBuiltin`/canonicalized `params`/recursively-hashed `children` (deliberately excluding
   the AST pointer, so the same script re-parsed into a brand-new AST still hits). `CSGNode::
-  uncacheable` (set during *resolve*, in `evalModularCall`/`buildTreeNode` — a before/after
+  uncacheable` (set during *resolve*, in `callBuiltinModule` and the VM's wrap ops — a before/after
   comparison of `Evaluator::noteRandsCall()`'s counter, propagated to parents via `any(child.
   uncacheable)` and, for a spliced children()/user-module call, explicitly onto every spliced
   sibling if the taint came from the splicing node's own resolve rather than a child's) forces a
@@ -1800,8 +1789,8 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
 
 - **`Evaluator::setCancelFlag(shared_ptr<atomic<bool>>)`** -- bound as `CancelSignal` /
   `Evaluator(cancel_signal=...)`. Once the flag is set, from any thread, evaluate() throws
-  `EvalError("Render cancelled")` at its next check: the top of `checkDebug` (every interpreted
-  statement and loop pass already calls it, hooks or not), `pollCancel()` every 1,024 VM
+  `EvalError("Render cancelled")` at its next check: the top of `checkDebug` (every statement
+  stop calls it, hooks or not), `pollCancel()` every 1,024 VM
   instructions in `driveVm`, and each top-level node in `generateTreeImpl`. A single Manifold op
   already under way still finishes. Sticky, unlike `setFastContinueInterruptFlag`'s test-and-clear.
   A host's echo callback was the only way in before, so a script that printed nothing could not
@@ -1829,16 +1818,12 @@ re-summarised. Bindings: `Evaluator(coverage=True)` → `ev.coverage_result`, a 
 - **branch** — a ternary arm, a comprehension if/else arm, the right operand of `&&`/`||`.
 - **body** — a function, module or function-literal declaration: was it ever entered?
 
-Hits are recorded at deliberate points, once per execution: `evalChildren`'s statement loop
-and `Op::Cover` (emitted per statement by `compileOneStatement`/`tryCompileAssignmentBlock`
-and at every arm, only when the Evaluator was built with coverage — chunks are per-Evaluator)
-on the two paths; `enterUserCall` for bodies; the arm sites in `evalExpr`, the tail
-trampoline (`simplifyTailStep`, which bypasses `evalExpr`'s own TernaryOp case) and the
-comprehension if/else cases. **Not** from `checkDebug`: the debugger checkpoints an if-arm's
-first statement twice and the `if` itself never, so piggybacking on it gave counts that
-differed between the VM and the interpreter. `Coverage.VmAndInterpreterAgree` compares the
-covered set under both and is the test that keeps them honest. The VM stays on under
-coverage (unlike a debug hook). The hit table is indexed by the node's `(treeId, slot)`
+Hits are recorded at deliberate points, once per execution: `Op::Cover` (emitted per
+statement by `compileOneStatement` and at every arm, only when the Evaluator was built with
+coverage — chunks are per-Evaluator), `enterUserCall` for bodies, and a used file's globals
+(`expr_eval.cpp`, which never pass through a statement list). **Not** from `checkDebug`: the
+debugger checkpoints an if-arm's first statement twice and the `if` itself never, so
+piggybacking on it gave wrong counts. The hit table is indexed by the node's `(treeId, slot)`
 numbering, so a hit is an array increment. Used-file globals are in the universe via
 `usedFileGlobals_`; everything else comes from the processed node list with each node's own
 `origin`, so includes and `use`d files report under their own paths. Let-bindings and plain
@@ -1851,8 +1836,8 @@ comprehension elements are not in the vocabulary; hits on them are simply not re
   object-literal expression syntax; only the printing changed.
 - **Object `==`** ignores key order (#7176).
 - **`fragments(r|d)`** (#6890): circle()'s side count under the caller's `$fn`/`$fa`/`$fs`.
-  Needs the call's context, so both engines route it outside `evalBuiltinFunction`
-  (`user_calls.cpp`, and the VM's `CallSite::isFragmentsBuiltin`), as `object()` is.
+  Needs the call's context, so it is routed outside `evalBuiltinFunction`
+  (`CallSite::isFragmentsBuiltin`; `callFunctionRef` for a reference), as `object()` is.
 - **Inside-out closed meshes are flipped** (#7209), in `polyhedron()` and `import()`
   (`flipIfInsideOut`), with a warning so the bad winding is still reported. `render()`'s
   `volume` therefore no longer comes out negative for one.
@@ -1930,8 +1915,7 @@ list has a point (bare numbers) there.
 ### Implementation notes
 
 `Evaluator::measureCsgSubtree` (`src/measure_geometry.cpp`) is the *only*
-implementation of "CSG subtree → `object()`"; both engines call it — the
-interpreter from `evalRenderExpr`, the VM from `Op::PopBuiltinWrap`'s
+implementation of "CSG subtree → `object()`"; the VM calls it from `Op::PopBuiltinWrap`'s
 `Kind::Measure` branch.
 
 **`idToCallChain` is what a picker should actually walk.** `idToNode` names the
@@ -2020,9 +2004,9 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
 `supported_feature("render-module")` guard keeps OpenSCAD from ever running it
 (BelfrySCAD #1188; checked on 2026.11-RC1, silent).
 
-- **Same measurement:** `evalRenderModule` (`measure_geometry.cpp`) follows
-  `evalRenderExpr`'s three steps, with a module call where the literal child block
-  would be, and ends in the same `measureCsgSubtree`.
+- **Same measurement:** `evalRenderModule` (`measure_geometry.cpp`) builds the
+  subtree with a module call where the literal child block would be, and ends in
+  the same `measureCsgSubtree`.
 - **Lookup:** the module is looked up from the call site's scope, as `name();`
   written there would be. In the VM the compiled frame's runtime context does not
   carry the call's block scope, so the call site records the compiler's own
@@ -2032,25 +2016,22 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
   in call order with their names, so a positional argument after a named one takes
   the next unbound parameter as in a real call, and an undeclared one warns the
   same way. `$` arguments reach the module's dynamic scope.
-- **Running the body:** `runUserModuleBody` is `evalUserModule` after binding
-  (compiled body when there is one, native otherwise), shared by both. The module
-  gets no children (`$children` is 0); a wrapper module covers that.
-- **Engines:** the interpreter dispatches it in `evalFunctionCall` next to
-  `object()`, the VM by `CallSite::isRenderModuleBuiltin` in `Op::CallFn`.
+- **Running the body:** `runUserModuleBody` runs the module's compiled body after
+  binding. The module gets no children (`$children` is 0); a wrapper module covers that.
+- **Dispatch:** `CallSite::isRenderModuleBuiltin` in `Op::CallFn`.
 - **Refused, with a warning, returning `undef`:** a first argument that is not a
   string (or is named), no user module of that name (built-in modules are not
   supported yet), or a call outside a resolve pass.
-- Tests in `tests/test_render_module.cpp`, including interpreter/VM agreement.
+- Tests in `tests/test_render_module.cpp`.
 
 ## `function NAME` and `function_ref()`
 
 `function cos` (syntax, BelfrySCAD-only) and `function_ref("cos")` (a plain
 call, portable) make the same value. The syntax form is the parser's
 `FunctionReference` node; like a literal it is only ever the whole of an
-expression, so `(function cos) == c` needs its parentheses. The interpreter
-looks it up from the node's own scope; the compiler resolves it once, at
-compile time, to a `PushConst`, and leaves an unknown name to the interpreter
-(which warns `Ignoring unknown function`). Both forms go through
+expression, so `(function cos) == c` needs its parentheses. The compiler
+resolves it once, at compile time, to a `PushConst` (an unknown name warns
+`Ignoring unknown function`). Both forms go through
 `functionReference()` (`function_builtins.hpp`).
 
 `function_ref("name")` returns the function `name` as a function value: a user
@@ -2065,9 +2046,7 @@ function_ref("cos") : function(x) cos(x)` is silent in OpenSCAD 2026.11-RC1.
   `function NAME`; two references are equal when they name the same function.
 - **Calling one:** every closure call path checks `node` first and sends a
   reference to `Evaluator::callFunctionRef` with the arguments in call order,
-  names kept: the interpreter's `evalFunctionLiteral` (and its tail-call probe,
-  which takes no tail step for a reference), and the VM's `CallDynamic` and
-  `CallDynamicTail`. A user function binds through `bindValueArgs` and runs
+  names kept: the VM's `CallDynamic` and `CallDynamicTail`. A user function binds through `bindValueArgs` and runs
   through `evalUserFunctionFromBound`; a builtin through `evalBuiltinFunction`,
   with `object`, `render_module`, `fragments` and `function_ref` dispatched as
   their direct calls are.
@@ -2076,8 +2055,7 @@ function_ref("cos") : function(x) cos(x)` is silent in OpenSCAD 2026.11-RC1.
   parameter list; wrap it in a literal.
 - **VM:** shares `render_module()`'s call-site flag and lookup scope
   (`CallSite::isRenderModuleBuiltin`, `moduleLookupScope`), for the same reason.
-- `supported_feature("function-ref")` is 1. Tests: `tests/test_function_ref.cpp`,
-  each case run under both engines.
+- `supported_feature("function-ref")` is 1. Tests: `tests/test_function_ref.cpp`.
 
 ## Modules as values: `module NAME`, `module_ref()`, `module(...) { ... }`
 
@@ -2085,8 +2063,7 @@ function_ref("cos") : function(x) cos(x)` is silent in OpenSCAD 2026.11-RC1.
 parses in OpenSCAD) make a reference to a module, user or builtin, found from
 where it is written as a call there would find it. `m = module(s) { cube(s);
 children(); };` is a module literal. BelfrySCAD #1190.
-`supported_feature("module-ref")` is 1. Tests: `tests/test_module_ref.cpp`,
-each case under both engines.
+`supported_feature("module-ref")` is 1. Tests: `tests/test_module_ref.cpp`.
 
 - **Parser:** `ModuleReference` (a name) and `ModuleLiteral`, which owns an
   ordinary **nameless `ModuleDeclaration`** so calling one is calling a module.
@@ -2101,24 +2078,20 @@ each case under both engines.
   `module NAME`. `children` is not referable (it means nothing outside the
   module whose children it forwards).
 - **Calling one:** a module call whose name is **neither a user module nor a
-  builtin** looks the name up as a variable (`evalModularCall`, `csg_resolve.cpp`).
-  Modules always win, so this reaches only calls that used to be `Ignoring
-  unknown module`, and no script that ran before changes. A user module or
-  literal then runs through `evalUserModule` as a named one would, a literal's
-  `capturedLet` passed down to `callCtxFor`. A builtin runs under its own
+  builtin** compiles to `Op::CallModuleValue`, which looks the name up as a
+  variable. Modules always win, so this reaches only calls that used to be
+  `Ignoring unknown module`, and no script that ran before changes. A user
+  module or literal then runs as `Op::CallModule` does, pushing a VM frame (so
+  **recursion through a module value is as deep as through a named one**), a
+  literal's `capturedLet` passed down to `callCtxFor`. A builtin runs under its own
   name: `callName(node)` pushes an override for that call node, and the
   resolvers that switch on the name (`computeTransformParams`, `resolve2d`,
   `resolveCsg`, `warnUnexpectedBuiltinArgs`) read `ev.callName(node)`, never
   `node.name`. A literal's call-stack frame takes the name it was called
   through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
-- **Compiled code:** the compiler finds no module of that name, so the call
-  is an `Op::CallModuleValue`. When the variable holds a user module or literal
-  (and no module of that name exists at run time) it runs as `Op::CallModule`
-  does, pushing a VM frame, so **recursion through a module value is as deep
-  as through a named one**. As a `NativeStatement` each hop was a native call,
-  capped at `kMaxUserCallDepth` (30). A builtin module value, or an unknown
-  name, falls back to `evalStatement` exactly as `NativeStatement` did.
-  `RecursesAsDeepAsANamedModuleOnTheVm` guards it. `module NAME` compiles
+  (`callBuiltinModuleValue`); an unknown name warns `Ignoring unknown module`.
+  `RecursesAsDeepAsANamedModuleOnTheVm` guards the depth.
+- **Compiled code:** `module NAME` compiles
   to a `PushConst`. A literal compiles to `Op::MakeModuleClosure`: its trail
   is a child of the defining `ctx.let_` (where module bodies keep their
   variables) plus **every local the compiler can see there**, the frame's
@@ -2156,10 +2129,9 @@ is evaluated before the clock starts. Times under 1 ms print in microseconds (`f
   profile_time() pays nothing on its hits.
 - **Resolve-only runs** (`evaluate(..., generate=false)`) print `script S ms (no geometry built)`
   at resolve time instead (`generateRequested_`).
-- **Expression form** is interpreter-only: the bytecode compiler has no case for
-  `ProfileTimeOp`, so its `default:` throws `NotCompilable` and the containing function falls back
-  to the interpreter. It is also deliberately absent from `simplifyTailStep` -- the clock must stop
-  after the body, which a tail step would not wait for.
+- **Expression form** compiles to `Op::ProfileTimeStart`/`ProfileTimeEnd` around the body;
+  the body is never a tail position -- the clock must stop after it, which a tail call would not
+  wait for.
 - `PROFILE:` lines go straight to `echoFn_`, not through `emitWarning`, so the ManifoldCache never
   stores or replays them (a replay would print a stale time as if it were current).
 

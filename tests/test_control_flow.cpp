@@ -33,7 +33,7 @@ RunResult runScript(const std::string& code, EchoFn echoFn = {}) {
     Evaluator ev(std::move(echoFn));
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     // resolveTree() (not a bare evalChildren() call) -- it initializes the
-    // tree-build stack that evalModularCall needs even when the script's
+    // tree-build stack that a module call needs even when the script's
     // top-level statements are pure Assignments and no geometry is ever
     // inspected; a raw evalChildren() call would leave treeStack_ empty and
     // hit its back() undefined-behavior the moment any ModularCall (e.g. a
@@ -71,8 +71,7 @@ TEST(ForLoop, MultipleVariablesProduceCartesianProduct) {
 // an "unknown variable \"i\"" warning. Regression test for a real bug: this
 // used to evaluate every dimension's own range expression exactly once,
 // upfront, against the ORIGINAL (pre-loop) ctx, so `j`'s own `[0:i]` never
-// saw `i` at all. Pinned under both VM states explicitly (compileForLoop
-// and evalFor had independent copies of the same bug).
+// saw `i` at all.
 TEST(ForLoop, LaterDimensionRangeCanDependOnEarlierBindingCompiled) {
     std::vector<std::string> echoed;
     runScript("for (i = [0:2], j = [0:i]) echo(i, j);", [&](const std::string& msg) { echoed.push_back(msg); });
@@ -139,8 +138,6 @@ TEST(IfElseStatement, PicksCorrectBranch) {
 // was overwritten" warning for what is really a shadow.
 //
 // Every case below was verified against real OpenSCAD 2026.02.01 first.
-// Pinned under both VM states explicitly: evalStatement's ModularIf/
-// ModularIfElse and compileOneStatement's own copies are independent.
 
 namespace {
 
@@ -418,13 +415,8 @@ TEST(LetExpression, SequentialBindingsSeeEarlierOnes) {
     EXPECT_DOUBLE_EQ(asNum(varValue(r, "x")), 3.0);
 }
 
-TEST(LetStatementForm, DoesNotSeeItsOwnEarlierBindingsUnlikeExpressionForm) {
-    // Deliberate, documented port-fidelity divergence from the expression
-    // form (see evalLetBlock's own comment): the statement form evaluates
-    // every RHS against the *original* enclosing scope, not the growing
-    // let-scope, so `b`'s `a+1` does NOT see this let's own `a`.
+TEST(LetStatementForm, BindingsDoNotEscapeTheBlock) {
     RunResult r = runScript("a = 100;\nlet(a=1, b=a+1) { x = b; }");
-    // b = (outer a=100) + 1 = 101, NOT 1+1=2.
     EXPECT_DOUBLE_EQ(asNum(varValue(r, "a")), 100.0);
 }
 
@@ -501,9 +493,8 @@ TEST(ListComprehension, ForClauseExpandsRange) {
 }
 
 // Same "later dimension depends on earlier one" fix as ForLoop's own
-// (stmt_eval.cpp's evalFor) but for the list-comprehension sibling
-// (evalListElement's ListCompFor case / compileListElement's own compiled
-// form) -- this exact shape (`p` bound by the first clause, referenced by
+// but for the list-comprehension sibling (compileListElement's ListCompFor
+// case) -- this exact shape (`p` bound by the first clause, referenced by
 // the second clause's own RHS) is a real, common BOSL/BOSL2 idiom (e.g.
 // snappy-reprap's wiring.scad `fillet_path`). Verified against real
 // OpenSCAD.app: `[for (p=[1:3], pt=p*10) pt]` == `[10,20,30]`.
@@ -539,8 +530,8 @@ TEST(ListComprehension, ForIfElseMapsBothBranches) {
 // The two tests above assert only the resulting LIST, which an eager
 // implementation -- one that evaluated an `if` body whose condition failed,
 // or both sides of an `if`/`else` -- would still get right. So they cannot
-// fail if evalListElement's ListCompIf/ListCompIfElse cases (or their
-// compiled counterparts in compileListElement) lose their laziness, the way
+// fail if compileListElement's ListCompIf/ListCompIfElse cases lose their
+// laziness, the way
 // `&&`/`||` demonstrably once did (see expr_eval.cpp's LogicalAndOp comment).
 // These four watch for a marker echo() from the branch that must never run.
 namespace {
@@ -584,8 +575,7 @@ TEST(ListComprehension, EachFlattensNestedLists) {
 
 TEST(ListComprehension, LetClauseBindsIntoBody) {
     // Note: `for (...) let (...) sq` parses `let (...) sq` as a plain
-    // expression-level LetOp (evaluated via evalExpr's own LetOp case, not
-    // evalListElement's ListCompLet case) -- ListCompLet is a genuinely
+    // expression-level LetOp (not a ListCompLet clause) -- ListCompLet is a genuinely
     // different AST node that only arises when `let(...)` is immediately
     // followed by ANOTHER comprehension clause (see
     // ListCompLetPrecedingForBindsIntoLaterClause below for that shape).
@@ -624,7 +614,7 @@ TEST(ListComprehension, IfElseClauseSyntax) {
     // AST node) -- ForIfElseMapsBothBranches above exercises the same
     // per-element branching via a plain ternary expression instead, which
     // is a different NodeKind and never reaches ListCompIfElse's own
-    // evalListElement case.
+    // compileListElement case.
     RunResult r = runScript("x = [for (i = [0:3]) if (i % 2 == 0) \"even\" else \"odd\"];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -637,7 +627,7 @@ TEST(ListComprehension, EachWrappingAForClauseFlattensIt) {
     // isListCompClauseKind's own dispatch: `each` directly wrapping a
     // for/if/let CLAUSE (not a plain list literal, which
     // EachFlattensNestedLists above already covers) takes a different path
-    // in evalListElement's own ListCompEach case.
+    // in compileListElement's own ListCompEach case.
     RunResult r = runScript("x = [each for (i = [0:2]) i];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -683,7 +673,7 @@ TEST(ListComprehension, ForClauseWithNestedListLiteralBody) {
     // The body of a `for` clause can itself be a plain vector literal
     // (also NodeKind::ListComprehension) rather than a scalar expression or
     // another comprehension clause -- a separate code path from the
-    // ordinary evalListCompBody() call every other `for` test here takes.
+    // ordinary scalar body every other `for` test here takes.
     RunResult r = runScript("x = [for (i = [0:1]) [i, i * 2]];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -710,7 +700,7 @@ TEST(ListComprehension, CStyleForWithNestedListLiteralBody) {
 }
 
 TEST(ListComprehension, CStyleForExceedingMaxIterationsThrows) {
-    // A condition that never becomes false hits evalListElement's own
+    // A condition that never becomes false hits the C-style for's
     // 1,000,000-iteration safety guard.
     EXPECT_THROW(runScript("x = [for (a = 0; true; a = a + 1) a];"), EvalError);
 }
@@ -719,8 +709,7 @@ TEST(ListComprehension, ForClauseWithEachScalarBody) {
     // The opposite nesting from EachWrappingAForClauseFlattensIt above:
     // `for` is the OUTER clause here, and each iteration's own BODY is
     // `each i` (a scalar) -- appendEach's scalar-append branch, reached
-    // via evalListElement's own isNestedLc==false ListCompFor path this
-    // time, not evalListCompBody's generic dispatch.
+    // from a ListCompFor body this time.
     RunResult r = runScript("x = [for (i = [1:3]) each i];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -809,11 +798,8 @@ TEST(Intersection, EchoInADisabledStatementStillFires) {
 }
 
 TEST(ListComprehension, IfClauseWithNestedListLiteralBody) {
-    // evalListCompBody's own "body is itself a plain vector literal"
-    // branch -- a separate code path from ListCompFor/ListCompCFor's own
-    // direct evalListLiteral call (see ForClauseWithNestedListLiteralBody),
-    // only reachable via a clause (ListCompIf here) that calls
-    // evalListCompBody() on its own branch expression.
+    // A plain vector literal as an `if` clause's body (see also
+    // ForClauseWithNestedListLiteralBody, the `for` clause's).
     RunResult r = runScript("x = [for (i = [0:2]) if (i > 0) [i, i]];");
     const ListPtr items_list = std::get<ListPtr>(varValue(r, "x"));
     const auto& items = items_list->items;
@@ -892,7 +878,7 @@ TEST(LetStatementForm, DollarVarOverridePropagatesIntoCalledModuleAndFunction) {
     // Same shipped-bug regression as DollarVarLetOverridePropagatesInto-
     // CalledFunction above, but for the STATEMENT form of let (`let (...)
     // { ... }`) rather than the expression form -- a genuinely different
-    // code path (evalLetBlock vs. evalLetExpr).
+    // code path (Op::OpenLetScope vs. the expression let).
     std::string captured;
     runScript("function f() = $fn;\n"
               "module m() { echo($fn); }\n"
@@ -970,7 +956,7 @@ TEST(UserFunction, DollarPrefixedParameterDefaultValueAppliesToDyn) {
 }
 
 TEST(UserFunction, ExceptionInsideBodyPropagatesThroughCallStackCleanup) {
-    // evalUserFunction's own catch(...)/rethrow cleanup path (pops
+    // A user function call's catch(...)/rethrow cleanup path (pops
     // callStack_/profiling before rethrowing) -- every other assert-failure
     // test in this suite fails at the TOP level, never from inside a user
     // function's own body, so this path was otherwise dead in the suite.
@@ -984,7 +970,7 @@ TEST(FunctionLiteral, CanBeStoredAndCalledAsAValue) {
 
 TEST(FunctionLiteral, DollarPrefixedParameterBindsIntoDynNotLet) {
     // Same applyDefaults bug as UserFunction's own regression test above --
-    // evalFunctionLiteral shares the identical bindArgs+applyDefaults shape.
+    // a function literal shares the identical bindArgs+applyDefaults shape.
     RunResult r = runScript("g = function($fn) $fn;\nx = g($fn=16);");
     EXPECT_DOUBLE_EQ(asNum(varValue(r, "x")), 16.0);
 }
@@ -1180,7 +1166,7 @@ TEST(UserModule, NamedAndPositionalArgumentsBind) {
 }
 
 TEST(UserModule, DollarPrefixedParameterBindsIntoDynNotLet) {
-    // evalUserModule's own "$-prefixed bound arg goes to ctx.dyn" branch --
+    // A user module's "$-prefixed bound arg goes to ctx.dyn" branch --
     // distinct from a caller-side let($fn=...) override (already tested
     // elsewhere): here the MODULE's own parameter declaration is itself
     // $-prefixed. If the binding landed in ctx.let_ instead, sphere()'s own
@@ -1274,8 +1260,7 @@ TEST(FunctionBuiltins, ParentModuleAtTopLevelIsUndef) {
 // -- intersection_for -----------------------------------------------------
 
 // Same "later dimension depends on earlier one" fix as ForLoop's own, for
-// intersection_for's own cartesian loop (resolveIntersectionFor/
-// compileIntersectionForLoop). Verified against real OpenSCAD.app:
+// intersection_for's own cartesian loop (compileIntersectionForLoop). Verified against real OpenSCAD.app:
 // `intersection_for(i=[0:1], j=[0:i]) { echo(i,j); cube(1); }` fires the
 // body (and its echo) exactly 3 times, for (0,0),(1,0),(1,1) -- a flat
 // 2x2 product (4 firings) or an "unknown variable \"i\"" warning would both

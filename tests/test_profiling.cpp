@@ -194,7 +194,7 @@ TEST(ProfilePaths, SameCalleeUnderTwoCallersGetsSeparateNodes) {
     //
     // The recursion folds onto a child node (see RecursionFoldsOntoASingleNode),
     // and THAT is where the difference in work shows up: 2 recursive calls
-    // under light against 20 under heavy. Exact, identical on both engines.
+    // under light against 20 under heavy. Exact.
     const auto* foldedLight = childNamed(r, *workUnderLight, "work");
     const auto* foldedHeavy = childNamed(r, *workUnderHeavy, "work");
     ASSERT_NE(foldedLight, nullptr);

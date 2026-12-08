@@ -15,11 +15,9 @@ class Scope;
 
 namespace oscadeval {
 
-// Attempts to compile `decl`'s parameter defaults + body to bytecode.
-// Returns nullopt if `decl` uses a construct this compiler doesn't handle
-// yet -- the caller falls back to the ordinary AST interpreter for that
-// whole function, unconditionally correct since nothing about this
-// function's behavior changes based on whether it happened to compile.
+// Compiles `decl`'s parameter defaults + body to bytecode. Returns nullopt
+// for a construct this compiler doesn't handle; the caller then reports an
+// internal error (Evaluator::cannotCompile).
 std::optional<CompiledChunk> tryCompileFunction(const oscad::FunctionDeclaration& decl,
                                                  const oscad::ScopeTable* scopeTable, bool coverage = false);
 
@@ -27,13 +25,10 @@ std::optional<CompiledChunk> tryCompileFunction(const oscad::FunctionDeclaration
 // if/for condition, a module-call or echo()/assert() argument -- rather
 // than a whole function body. No parameters, no enclosing/upvalue chain, no
 // self declaration: every name reference resolves through Op::LoadFree/
-// Op::LoadDyn, the identical ctx.let_/ctx.dyn lookup evalExpr's own
-// Identifier case already does for a statement-level local (a for-loop
-// variable, an assignment-declared name) -- this buys back the AST
-// dispatch overhead compileExpr already saves for functions, not faster
-// variable access (statement-level locals were never slot-addressable to
-// begin with; they're declared by scattered Assignment statements, not a
-// fixed parameter list known in advance). A nested let() inside the
+// Op::LoadDyn, a ctx.let_/ctx.dyn lookup, as for any statement-level local
+// (a for-loop variable, an assignment-declared name): those are declared by
+// scattered Assignment statements, not a fixed parameter list, so they
+// are not slot-addressable. A nested let() inside the
 // expression still gets a real compile-time slot, exactly as it would
 // inside a function body.
 //
@@ -50,9 +45,9 @@ std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& ex
 
 // Attempts to compile `decl`'s parameter defaults + STATEMENT-list body
 // (decl.children) to bytecode (Stage 2) -- the module-side analog of
-// tryCompileFunction. Returns nullopt (falls back to the ordinary
-// interpreter for this whole module) for a construct compileStatementList
-// doesn't handle -- see its own doc comment (bytecode_compiler.cpp) for
+// tryCompileFunction. Returns nullopt (an internal error for the caller)
+// for a construct compileStatementList doesn't handle -- see its own doc
+// comment (bytecode_compiler.cpp) for
 // exactly which statement kinds get real bytecode (assignment/if/for/a
 // resolved user-module call) versus a native passthrough (everything
 // else: echo/assert/let-blocks/modifiers/intersection_for/builtin or
@@ -60,15 +55,15 @@ std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& ex
 // compilation of the WHOLE body the way an unsupported EXPRESSION
 // construct does for tryCompileFunction; only a genuinely unsupported
 // EXPRESSION (inside an if-condition/for-range/argument) can still bail
-// (via tryCompileStatementExpr's own NotCompilable, propagated up).
+// (via the compiler's NotCompilable, propagated up).
 std::optional<CompiledChunk> tryCompileModuleBody(const oscad::ModuleDeclaration& decl,
                                                    const oscad::ScopeTable* scopeTable, bool coverage = false);
 
 // Same compilation (assignment/if/for/resolved-module-call get real
 // bytecode, everything else a native passthrough), but for an ARBITRARY
 // statement list, not just a ModuleDeclaration's own `children` -- the
-// general form behind Evaluator::tryRunCompiledChildren, which every
-// evalChildren() call now tries first (stmt_eval.cpp), including a
+// general form behind Evaluator::lookupOrCompileChildrenListChunk, which
+// every evalChildren() call runs (stmt_eval.cpp), including a
 // builtin module's own children (translate()/union()/etc.'s internal
 // evalChildren call, src/builtins/*.cpp) and a for-loop's/let-block's
 // body. This is what actually reaches the "native passthrough wraps a
@@ -84,7 +79,7 @@ std::optional<CompiledChunk> tryCompileModuleBody(const oscad::ModuleDeclaration
 // frames needed per recursive "wrap-then-recurse" level rather than
 // eliminating them entirely. `scope`: the list's own lexical scope for
 // resolving a call site's callee -- callers pass `children.front()->
-// scope()`, mirroring tryRunCompiledAssignmentBlock's own convention.
+// scope()`.
 std::optional<CompiledChunk> tryCompileChildrenList(const std::vector<const oscad::ASTNode*>& children,
                                                      const oscad::ScopeTable* scopeTable,
                                                      const oscad::Scope* scope, bool coverage = false);

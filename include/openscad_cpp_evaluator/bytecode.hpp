@@ -34,11 +34,7 @@ namespace oscadeval {
 // bindArgs/ctx.let_-based call machinery, not an arbitrary cut).
 //
 // UNARY_OP/BINARY_OP/INDEX/MEMBER dispatch to Evaluator::applyUnaryOp/
-// applyBinaryOp/applyIndexAccess/applyMemberAccess (expr_eval.cpp) -- the
-// exact same functions evalExpr's own AST-walking switch calls -- so neither
-// path can drift from the other; see this project's CLAUDE.md for the
-// "grep for ponytail:" convention this deliberately does NOT need, since
-// there is no divergence here to flag.
+// applyBinaryOp/applyIndexAccess/applyMemberAccess (expr_eval.cpp).
 enum class Op {
     PushConst,      // a = constant pool index
     PushBool,       // a = 0/1
@@ -48,32 +44,20 @@ enum class Op {
     LoadDyn,        // a = name pool index ($-prefixed)
     StoreDyn,       // a = name pool index (pops; also marks dynExplicit)
     WarnDuplicateLet, // a = name pool index (pops; warns, binds nothing -- see Evaluator::warnDuplicateLet)
-    LoadFree,       // a = name pool index -- Evaluator::evalIdentifier fallback (warnIfUndef=true)
+    LoadFree,       // a = name pool index -- Evaluator::evalIdentifier (warnIfUndef=true)
     // Same as LoadFree, but Evaluator::evalIdentifier's warnIfUndef=false --
     // only ever emitted for a PrimaryCall's own callee probe (bytecode_
-    // compiler.cpp's PrimaryCall case), mirroring evalFunctionCall's own
-    // `evalIdentifier(leftId->name, ..., /*warnIfUndef=*/false)` fallback
-    // exactly: probing whether a bare identifier resolves to a callable
+    // compiler.cpp's PrimaryCall case): probing whether a bare identifier
+    // resolves to a callable
     // Closure value shouldn't itself warn "unknown variable" when it
     // doesn't -- Op::CallDynamic's own runtime handler already warns
     // "unknown function" once the probe comes back non-Closure, so using
     // plain LoadFree here doubled that up into two warnings for one
     // genuinely-unknown callee.
     LoadFreeNoWarn, // a = name pool index
-    // a = slot index, b = name pool index (pops). Only emitted for a
-    // compiled ASSIGNMENT BLOCK (Evaluator::tryCompileAssignmentBlock,
-    // user_calls.cpp -- a run of sibling `name = expr;` statements sharing
-    // one scope, exactly what Evaluator::evalChildren already isolates as
-    // its own `assignments` sub-list before any non-assignment statement
-    // runs). Stores into BOTH the slot (so a LATER sibling assignment in
-    // the SAME batch can read this one back via a fast LoadLocal, mirroring
-    // how LetOp's own bindings already work) AND ctx.let_ (so code OUTSIDE
-    // this compiled batch -- a later non-assignment statement, a nested
-    // block, a module call -- still sees it the ordinary way, since this
-    // batch's own slots are invisible once it returns). Plain StoreLocal
-    // alone would lose that outer visibility entirely; plain "store to
-    // let_ only" would lose the fast intra-batch slot reads a batch of
-    // assignments exists to buy back in the first place.
+    // a = slot index, b = name pool index (pops). Stores into BOTH the slot
+    // and ctx.let_. No longer emitted: its only producer, the separately
+    // compiled assignment block, was removed along with the AST interpreter.
     StoreLocalAndLet,
     Range,          // pops step, pops end, pops start (pushed in that order); pushes applyRange(start, end, step)
     Index,          // pops idx, pops obj, pushes applyIndexAccess(obj, idx)
@@ -91,10 +75,8 @@ enum class Op {
     // A single accumulator (a native vector<Value>, not a stack Value) is
     // open for the whole duration of one `[...]` literal that contains any
     // real comprehension clause -- every clause's own contribution (however
-    // deeply chained/nested) targets whichever accumulator is topmost,
-    // mirroring the interpreter's own single `out` reference threaded
-    // through evalListElement/evalListCompBody's recursion. See
-    // bytecode_compiler.cpp's compileListElement for the exact mirroring.
+    // deeply chained/nested) targets whichever accumulator is topmost. See
+    // bytecode_compiler.cpp's compileListElement.
     AccumOpen,       // pushes a new empty accumulator
     AccumAppendOne,  // pops one Value (from the value stack), push_back onto the topmost accumulator
     AccumAppendEach, // pops one Value (from the value stack), "each"-flattens it into the topmost accumulator
@@ -104,9 +86,8 @@ enum class Op {
     // AccumAppendEach): pops the topmost accumulator's own RAW items
     // (without ever wrapping them in a ValueList) and each-flattens EVERY
     // one of them, individually, into the accumulator that's now on top --
-    // mirrors `for (const Value& item : evalListCompBody(inner, ctx))
-    // appendEachInto(out, item)` exactly (a per-item flatten, not "flatten
-    // the whole inner result as one unit", which AccumClose+AccumAppendEach
+    // a per-item flatten, not "flatten the whole inner result as one
+    // unit", which AccumClose+AccumAppendEach
     // would do instead and get wrong for a clause whose own items are
     // themselves lists).
     AccumMergeEach,
@@ -118,8 +99,7 @@ enum class Op {
     // emitDim recursion), so it re-executes once per outer-dimension
     // binding -- required for a later dimension's own RHS to see an
     // earlier one's current value (e.g. `[for (p=[1:N], pt=f(p)) pt]`),
-    // matching evalFor's own doc comment (stmt_eval.cpp) and real
-    // OpenSCAD.app's verified behavior.
+    // matching real OpenSCAD.app's verified behavior.
     IterMaterialize, // pops one Value (the assignment's RHS), expandIterable()s it into iterLists[a], resets its index
     // Resets iterLists[a]'s index to 0 WITHOUT re-materializing. UNREACHABLE
     // as of the materialize-inside-the-nesting fix above: re-materializing
@@ -135,9 +115,8 @@ enum class Op {
                      // next value (at its current index), write it to slots[a], advance the index, fall through;
                      // else jump to c (index is left as-is; the next IterMaterialize for this id will restart it)
 
-    // ListCompCFor's runaway-loop guard, mirroring evalListElement's own
-    // 1,000,000-iteration safety limit exactly (see its own doc comment
-    // there for why the limit exists at all). a = a slot reserved purely
+    // ListCompCFor's runaway-loop guard: a 1,000,000-iteration safety
+    // limit. a = a slot reserved purely
     // as this loop's own iteration counter (never a real local, never
     // resolvable by name), b = the limit. `node` (not `pos`) is used here
     // since Evaluator::error() needs a real ASTNode for its TRACE walk,
@@ -155,17 +134,10 @@ enum class Op {
     // assignments always target a freshly-opened scope of their OWN, never
     // a parent's).
     //
-    // NOTE: as of Op::MakeClosure (below), no CompiledChunk that's ever
-    // actually registered (chunkCache_/literalChunkCache_) has a non-empty
-    // `upvalues` list any more -- a FunctionLiteral with any real capture
-    // need (direct or transitively bubbled up from a nested literal, see
-    // bytecode_compiler.cpp's FunctionLiteral case) is now handled via
-    // Op::MakeClosure instead, and always runs interpreted when invoked
-    // (Evaluator::lookupCompiledLiteralChunk finds no entry for it). This
-    // opcode and Evaluator::findUpvalue/CallStackFrame::upvalueParent are
-    // therefore unreachable dead code today, left in place rather than
-    // removed in the same change that made them unreachable -- deleting
-    // them is a distinct, lower-risk cleanup, not bundled in here.
+    // Emitted inside a function literal's chunk (always registered, see
+    // Evaluator::lookupCompiledLiteralChunk). When no live call matches --
+    // the closure has escaped its creator -- the name is read from
+    // ctx.let_ instead, rooted at the closure's captured trail.
     LoadUpvalue,
 
     // Escaping-closure support. a = index into CompiledChunk::closureSites.
@@ -179,10 +151,8 @@ enum class Op {
     // chunk actually running Op::MakeClosure), and constructs
     // Closure{node, capturedTrail} -- reusing Closure::capturedLet (value.hpp)
     // and callCtxFor's existing capturedLet-rooting (user_calls.cpp)
-    // UNCHANGED: invoking this closure later works through the exact same
-    // machinery any interpreter-created escaping closure always has, no new
-    // invocation-side code needed at all (its own body may itself run
-    // compiled too now, see Evaluator::lookupCompiledLiteralChunk). Replaces
+    // UNCHANGED (its body runs from the chunk
+    // Evaluator::lookupCompiledLiteralChunk finds). Replaces
     // Op::PushConst's frozen `Closure{&n, nullptr}` specifically for a
     // literal whose (transitively merged) capture set is non-empty; a
     // literal that closes over nothing at all -- even transitively -- still
@@ -221,10 +191,9 @@ enum class Op {
     // runtime: pop args, pop callee, in that order). a = index into
     // CompiledChunk::callSites (its `calleeName` is only ever used for the
     // "unknown function" warning here, empty unless the callee was a
-    // plain identifier -- matches evalFunctionCall's own behavior), b =
-    // argument count. If the popped callee doesn't hold a FunctionLiteral
-    // pointer, warns (if calleeName is non-empty) and pushes undef,
-    // exactly like the interpreter's own fallback.
+    // plain identifier), b = argument count. If the popped callee doesn't
+    // hold a FunctionLiteral pointer, warns (if calleeName is non-empty)
+    // and pushes undef.
     CallDynamic,
 
     // -- Tail-call optimization (Phase B) ---------------------------------
@@ -238,9 +207,8 @@ enum class Op {
     // the compiler can't know, so runChunk's handler for these two
     // opcodes checks it dynamically: eligible -> fills the caller-supplied
     // TailCallRequest and returns immediately (short-circuiting runChunk's
-    // own pc loop); not eligible -> falls back to doing exactly what
-    // CallFn/CallDynamic already do (a real recursive call), no different
-    // from today.
+    // own pc loop); not eligible -> does exactly what CallFn/CallDynamic
+    // do (a real recursive call).
     CallFnTail,
     CallDynamicTail,
 
@@ -275,10 +243,9 @@ enum class Op {
     // splicing (or wrapping into a synthetic "union") whatever CSGNodes
     // the callee's body produces into the CURRENT treeStack_ frame -- see
     // Evaluator::spliceModuleChildren's own doc comment (bytecode_vm.cpp)
-    // for why this is always the splice branch, never the "wrap as a
-    // builtin-tagged CSGNode" one evalModularCall's own general form also
-    // has (Op::CallModule only ever targets a resolved USER module, for
-    // which splice is unconditional).
+    // for why this always splices, never wraps as a builtin-tagged CSGNode
+    // (Op::CallModule only ever targets a resolved USER module, for which
+    // splice is unconditional).
     CallModule,
 
     // A module call naming no module or builtin at compile time: it may be a
@@ -313,8 +280,7 @@ enum class Op {
     //
     // a = index into CompiledChunk::builtinWrapSites. Runtime handler:
     // captures ev.randsCallCount() BEFORE any argument resolution
-    // (mirrors Evaluator::buildTreeNode's own ordering exactly -- doing
-    // this AFTER would silently drop uncacheable/ManifoldCache taint
+    // (doing this AFTER would silently drop uncacheable/ManifoldCache taint
     // tracking for a rands() call embedded in the wrapper's own
     // arguments), computes this site's own params for every kind except
     // Modifier (empty, no ctx push) via that kind's own native
@@ -343,8 +309,7 @@ enum class Op {
     // correct if THIS throws); pops
     // the ctx Push made (every kind except Modifier); pops ev.treeStack_
     // to retrieve the children this bracket's own body produced, and
-    // builds the tagged CSGNode exactly like Evaluator::buildTreeNode's
-    // own post-resolveBody() half does
+    // builds the tagged CSGNode
     // (kind/node/isBuiltin=true/children/params/uncacheable/
     // setTreeDepthOrThrow), pushing it onto the new top of treeStack_. a
     // = index into CompiledChunk::builtinWrapSites (same site Push used).
@@ -396,13 +361,12 @@ enum class Op {
     // override still pushes a ctx that's merely a copy, cheap and uniform
     // rather than a special-cased branch); intersection_for (`hasArgs`
     // false -- it isn't a call, has no `.arguments`) skips both entirely,
-    // matching resolveIntersectionFor's own use of its caller's ctx
-    // unchanged (its per-ITERATION child ctxs are a completely separate
+    // using its caller's ctx unchanged (its per-ITERATION child ctxs are a
+    // completely separate
     // concern, handled by the compiled cartesian loop's own Op::
     // ForIterNext, not by this bracket). Either way: pushes a fresh
     // ev.treeStack_ frame (every child statement's/iteration's own
-    // CSGNode(s) land flat in this ONE frame -- mirrors Evaluator::
-    // buildTreeNode/evalModularCall's own single treeStack_.emplace_back()
+    // CSGNode(s) land flat in this ONE frame -- one treeStack_ frame
     // around the whole call, not one per group), and stashes {op,
     // randsBefore, siteIdx, empty groupSizes} onto VmFrame::csgWrapStack (a
     // real per-frame LIFO, same reasoning as builtinWrapStack: nested/
@@ -451,12 +415,10 @@ enum class Op {
     // compiled code, because how many groups it contributes is only known
     // at RUNTIME -- `children([2:$children-1], separate=true)` reads
     // $children, and the compiler emits its group boundaries long before
-    // any of that exists. So this op expands the call (the same
-    // Evaluator::expandSeparatingChildren the interpreter uses, so the two
-    // engines cannot drift) and records one group per expanded statement.
-    //
-    // Not an interpreter bail: the forwarded statements go through
-    // evalChildren, which self-gates and retries its own compiled chunks.
+    // any of that exists. So this op expands the call
+    // (Evaluator::expandSeparatingChildren) and records one group per
+    // expanded statement. The forwarded statements run through
+    // evalChildren, which compiles them as their own chunk.
     CsgGroupChildren,
 
     // Closes the matching Op::PushCsgWrap bracket: pops
@@ -467,13 +429,12 @@ enum class Op {
     // pops ev.treeStack_ to retrieve every group's own CSGNode(s) (flat,
     // exactly like resolveCsg's own `children` result -- group boundaries
     // live only in group_sizes, never in the CSGNode list's own shape), and
-    // builds the tagged CSGNode exactly like Evaluator::buildTreeNode's own
-    // post-resolveBody() half does, with params = {"group_sizes":
+    // builds the tagged CSGNode, with params = {"group_sizes":
     // ValueList(pending.groupSizes)} plus, only when `includeOpParam`,
     // "op": site.op -- byte-for-byte what native resolveCsg returns for
     // union/difference/intersection (generateCsg needs "op" to
-    // disambiguate the ONE function it shares across all 3) and what
-    // native resolveIntersectionFor returns (no "op" key at all --
+    // disambiguate the ONE function it shares across all 3) and, for
+    // intersection_for, no "op" key (
     // generateIntersectionFor is its own dedicated, separately-registered
     // function, never needs one) -- pushing the result onto the new top of
     // treeStack_. a = index into CompiledChunk::csgWrapSites (same site
@@ -497,13 +458,13 @@ enum class Op {
     // childrenCallerCtx -- see Evaluator::buildModuleChildCtx), so they
     // can't compile inline; instead the handler resolves the list at
     // RUNTIME, looks up/compiles its chunk (the same
-    // childrenListChunkCache_ tryRunCompiledChildren uses, via
+    // childrenListChunkCache_ evalChildren uses, via
     // lookupOrCompileChildrenListChunk -- gated on
     // inResolvePass_, the cache is pass-scoped), and pushes it onto
     // vmCallStack_ directly, mirroring Op::CallModule's own zero-native-
     // call push -- but with a THIRD frame shape: splice-owning like a
-    // module frame (ownsModuleSplice=true, mirroring evalModularCall's
-    // own unconditional splice branch for "children"), yet bracketless
+    // module frame (ownsModuleSplice=true: children() always splices),
+    // yet bracketless
     // like a bare frame (children() never gets a callStack_/profiling
     // entry natively either -- only enterUserCall pushes those, and
     // resolveChildren/builtinChildren never call it). driveVm's existing
@@ -517,14 +478,13 @@ enum class Op {
     // whose handler passes the un-wrapped ctx); randsBefore is captured
     // BEFORE argument resolution (rands-in-args taint, same lesson
     // PushBuiltinWrap already encodes); and treeStack_ is pushed LAST,
-    // immediately before the frame push / native fallback (an early-out
-    // or a throw during arg resolution then has nothing to clean up --
-    // the native path's own catch{pop;throw} has no equivalent here, so
-    // the reorder IS the exception-safety mechanism). The not-eligible
-    // fallback reuses the ALREADY-resolved args (never evalStatement,
-    // which would re-resolve them: double rands(), double side effects)
-    // by inlining evalModularCall's own children branch around a native
-    // evalChildren call. a = index into CompiledChunk::nativeStatements
+    // immediately before the frame push / native evalChildren call (an
+    // early-out or a throw during arg resolution then has nothing to clean
+    // up, so the reorder IS the exception-safety mechanism). Outside the
+    // resolve pass (no chunk cache) it runs a native evalChildren call
+    // instead, reusing the ALREADY-resolved args (re-resolving them would
+    // mean double rands(), double side effects).
+    // a = index into CompiledChunk::nativeStatements
     // (the ModularCall node -- arguments, error position, splice node;
     // no separate site table needed).
     CallChildren,
@@ -542,7 +502,7 @@ enum class Op {
     // not cover. a = index into CompiledChunk::builtinModuleSites. Runs
     // Evaluator::callBuiltinModule with the resolve function the compiler
     // found, after the same scope-wrapped checkDebug as NativeStatement --
-    // so no evalStatement dispatch and no runtime name lookup.
+    // so no runtime name lookup.
     CallBuiltinModule,
 
     // If/if-else's own condition, evaluated NATIVELY (Evaluator::
@@ -550,22 +510,19 @@ enum class Op {
     // a bare statement-context expression already would, just not folded
     // into THIS chunk's own instruction stream) rather than compiled
     // inline -- module-body compilation's job is the STATEMENT-level
-    // control flow (so a recursive module call nested inside doesn't hide
-    // behind a native evalStatement call), not re-deriving expression
-    // compilation tryCompileStatementExpr already does. a = index into
+    // control flow, not re-deriving expression compilation
+    // tryCompileStatementExpr already does. a = index into
     // CompiledChunk::nativeExprs, b = jump target on false (mirrors
     // JumpIfFalse's own semantics, just with a native condition source
     // instead of a popped stack Value).
     NativeCondJumpIfFalse,
 
     // The "entering this branch/iteration" expr-level checkDebug marker
-    // ModularIf/ModularIfElse/ModularFor's own interpreted forms each fire
-    // once (see evalStatement's ModularIf/ModularIfElse cases and evalFor,
-    // stmt_eval.cpp) -- a = index into CompiledChunk::nativeStatements
-    // (reusing that same table; the entry here is whichever ASTNode the
-    // interpreter would have passed to checkDebug -- the branch/body's
-    // own first statement, or the ModularIf/For node itself when that
-    // branch/body is empty).
+    // ModularIf/ModularIfElse/ModularFor fire once -- a = index into
+    // CompiledChunk::nativeStatements (reusing that same table; the entry
+    // is the ASTNode passed to checkDebug -- the branch/body's own first
+    // statement, or the ModularIf/For node itself when that branch/body
+    // is empty).
     NativeCheckDebugExprLevel,
 
     // One ModularFor assignment's own RHS range/list expression, evaluated
@@ -577,12 +534,10 @@ enum class Op {
 
     // Statement-for's own per-iteration advance -- the module-body analog
     // of Op::IterNext, but binding into ctx.let_ (a real, dynamically-
-    // discoverable statement-scope variable, exactly like the
-    // interpreter's own per-iteration childCtx.let_->set()) instead of a
+    // discoverable statement-scope variable) instead of a
     // slot, and -- critically -- pushing a FRESH child EvalContext onto
     // f.ctxChain for the upcoming iteration rather than mutating the
-    // current one in place: evalFor derives a brand-new childCtx per
-    // iteration (see stmt_eval.cpp), so an ordinary local assignment made
+    // current one in place, so an ordinary local assignment made
     // inside the loop body doesn't trip evalAssignment's own "was
     // assigned on line N but overwritten" warning on iteration 2 onward,
     // and so a value bound in one iteration never leaks into the next.
@@ -590,8 +545,7 @@ enum class Op {
     // c = jump target on exhaustion (taken WITHOUT pushing a new ctx --
     // mirrors the cartesian loop simply not entering the body once that
     // dimension is exhausted). `node` = the Assignment AST node, for the
-    // matching per-iteration checkDebug call (mirrors evalFor's own
-    // `checkDebug(*node.assignments[depth], childCtx)`). Always paired
+    // matching per-iteration checkDebug call. Always paired
     // with a matching Op::ForIterEnd at the bottom of the SAME dimension's
     // loop body.
     ForIterNext,
@@ -664,9 +618,9 @@ enum class Op {
     // ModularLet's own (statement-form) child scope, ALSO used to bracket
     // an if/else branch body (see ModularIf/ModularIfElse in
     // bytecode_compiler.cpp) -- a branch is its own scope in OpenSCAD and
-    // needs exactly this same child ctx, so one opcode covers both -- mirrors
-    // Evaluator::evalLetBlock's own `ctx.childCtx(nullptr, std::nullopt,
-    // ctx.childrenNodes, ctx.childrenCallerCtx)` call exactly, pushed onto
+    // needs exactly this same child ctx, so one opcode covers both --
+    // `ctx.childCtx(nullptr, std::nullopt, ctx.childrenNodes,
+    // ctx.childrenCallerCtx)`, pushed onto
     // f.ctxChain (Op::CloseExprScope, above, pops it back off once the
     // let-block's own body finishes compiling/running). Every assignment's
     // own RHS is compiled+evaluated BEFORE this runs (while the PARENT ctx
@@ -680,9 +634,8 @@ enum class Op {
     // Op::StoreLetVar -- pops one value and writes it into the CURRENT ctx
     // (by then, the child Op::OpenLetScope just pushed) via the same
     // `$`-prefix branch Op::StoreModuleVar uses, but WITHOUT its
-    // dynPositions "assigned but overwritten" bookkeeping -- evalLetBlock's
-    // own writes never do that check either (a let-block's own child scope
-    // is always fresh, so "reassigning the same name in the same scope"
+    // dynPositions "assigned but overwritten" bookkeeping (a let-block's
+    // own child scope is always fresh, so "reassigning the same name in the same scope"
     // can never happen the way a module-body Assignment's own can). a =
     // name pool index, pos = the Assignment node's own position (unused by
     // the handler itself, kept for consistency/future debugging only).
@@ -690,7 +643,7 @@ enum class Op {
 
     // assert(): the condition is compiled first, then JumpIfFalse to the
     // failure path; the passing path never evaluates any other argument
-    // (see Evaluator::evalAssert). a = index into CompiledChunk::assertSites.
+    // a = index into CompiledChunk::assertSites.
     // AssertPass prints the site's unexpected-argument warnings and runs a
     // statement's chained children; it is emitted only when the site has
     // either. AssertFail pops every non-condition argument (source order)
@@ -730,8 +683,8 @@ struct Instruction {
     // aggregate-init call site stays valid unchanged (c/node/pos all
     // default when trailing members are omitted).
     int c = 0;
-    // Index into CompiledChunk::stopSites when this instruction begins one
-    // of the interpreter's statement-level debug stops, else -1. driveVm
+    // Index into CompiledChunk::stopSites when this instruction begins a
+    // statement-level debug stop, else -1. driveVm
     // stops here when a debugger is attached and the stop's line differs
     // from the frame's last one (or a loop came back round). Fits in the
     // padding after `c`, so it costs no space.
@@ -909,8 +862,7 @@ struct CompiledChunk {
         // rather than slot-addressed, and a module chunk is compiled with no
         // enclosing level, so the compiler can resolve none of them. With
         // this set, Op::MakeClosure roots the captured trail at the DEFINING
-        // ctx.let_ -- which is what the interpreter has always done
-        // unconditionally (see the FunctionLiteral case in expr_eval.cpp).
+        // ctx.let_.
         bool captureDefiningLet = false;
     };
 
@@ -946,9 +898,8 @@ struct CompiledChunk {
     // closed set this covers (see Op::PushBuiltinWrap's own doc comment
     // for the full list and the Windows-crash rationale). Unlike
     // ModuleCallSite, this is NOT "a call" -- see this struct's own `kind`
-    // discriminator and Evaluator::evalModularCall/buildTreeNode/
-    // evalModifier (csg_resolve.cpp): builtins never touch callStack_ or
-    // fire profileEnter/profileExit, native or compiled, so there's no
+    // discriminator: builtins never touch callStack_ or
+    // fire profileEnter/profileExit, so there's no
     // enterUserCall-style bracketing to represent here, just enough to
     // replay the native param-resolution step and rebuild the tagged
     // CSGNode at Pop time.
@@ -1022,9 +973,8 @@ struct CompiledChunk {
     // `hasArgs`/`includeOpParam` are both true for union/difference/
     // intersection, both false for intersection_for: it isn't a call at
     // all (no `.arguments`, so Op::PushCsgWrap's handler must skip
-    // resolveCallArgs/the ctx push entirely -- matches native
-    // resolveIntersectionFor, which uses the SAME ctx its caller passed in
-    // unchanged, never a $-scoped child of its own), and its own
+    // resolveCallArgs/the ctx push entirely -- it uses the SAME ctx its
+    // caller passed in unchanged, never a $-scoped child of its own), and its own
     // CSGParams has no "op" key at all (generateIntersectionFor is a
     // dedicated, separately-registered generate function, unlike
     // generateCsg which needs "op" in params to disambiguate union/
@@ -1132,7 +1082,7 @@ struct CompiledChunk {
     // recursively containing their own nested literals in turn. The
     // top-level caller (Evaluator::lookupOrCompileChunk) flattens this
     // whole tree into Evaluator::literalChunkCache_ after a successful
-    // compile, so Evaluator::evalFunctionLiteral can find a given
+    // compile, so Evaluator::lookupCompiledLiteralChunk can find a given
     // FunctionLiteral node's own precompiled chunk directly by pointer,
     // without needing to search through whatever chunk originally
     // discovered it.

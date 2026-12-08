@@ -136,8 +136,8 @@ TEST(IndexedScopeTrailStorage, PopLevelRemovesItsOwnEntryNotThePhysicallyLastOne
 // (traced from `function make(x,table)=let(table=...) x!=undef?
 // make(table=table)(v=x) : function(v) v!=undef?
 // let(nt=concat(table,[v])) make(table=nt) : table;`), with each C++ scope
-// block standing in for one step of Evaluator::evalFunctionBodyTrampoline's
-// own `chain` vector going out of scope once its owning call returns:
+// block standing in for one tail-call step's EvalContext going out of
+// scope once its owning call returns:
 //   1) M1_CALL (isolated call level for the outer make(10))
 //   2) M1_LET  (its own let(table=...) child level)
 //   3) M2_CALL (a NESTED, non-tail recursive make(table=table) call --

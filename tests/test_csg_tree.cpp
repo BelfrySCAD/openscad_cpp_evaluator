@@ -159,7 +159,7 @@ TEST(CsgTree, LinearExtrudeNestsItsChildUnderneath) {
 // -- CSGNode::treeDepth / Evaluator::kMaxCsgTreeDepth ----------------------
 //
 // A recursive user-module call that wraps only a SINGLE spliced child
-// (evalModularCall's own splice branch collapses it away, no extra
+// (spliceModuleChildren collapses it away, no extra
 // CSGNode) can recurse arbitrarily deep (bounded only by kMaxUserCallDepth/
 // kMaxVmCallStackDepth, the CALL-depth guards) without the resulting TREE
 // ever getting any deeper. A recursive module that instead adds its OWN
@@ -187,10 +187,8 @@ TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
 }
 
 TEST(CsgTree, IncrementalGeometryChainHitsTheDepthGuardCleanlyInsteadOfCrashing) {
-    // Forced compiled specifically so this is unambiguously testing THIS
-    // guard (kMaxCsgTreeDepth=2000) and not incidentally passing because
-    // interpreted recursion would ALSO throw first, at kMaxUserCallDepth
-    // (30) -- a much shallower, unrelated guard.
+    // Compiled module recursion is not capped at kMaxUserCallDepth (30), so
+    // this tests THIS guard (kMaxCsgTreeDepth=2000).
     // Each level adds its own cube(0.1) alongside the recursive call, so
     // the tree grows one level per call -- 5000 is comfortably past
     // kMaxCsgTreeDepth (2000). Before this guard, a script shaped exactly

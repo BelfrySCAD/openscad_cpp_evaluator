@@ -67,9 +67,10 @@ struct CSGNode {
     uint32_t preorder = UINT32_MAX;
 
     // 1 + the deepest child's own treeDepth (1 for a leaf) -- set once,
-    // at construction, by whichever csg_resolve.cpp site finalizes this
-    // node's own `children` (buildTreeNode, evalModularCall's non-splice
-    // tail, spliceModuleChildren's union-wrap branch), which also checks
+    // at construction, by whichever site finalizes this node's own
+    // `children` (callBuiltinModule's non-splice tail,
+    // spliceModuleChildren's union-wrap branch, the VM's builtin/CSG wrap
+    // pops), which also checks
     // it against Evaluator::kMaxCsgTreeDepth right there and throws
     // before an unsafely deep tree can ever exist. See that constant's
     // own doc comment (evaluator.hpp) for why this has to be enforced at

@@ -75,7 +75,7 @@ struct CallStackFrame {
     // upvalueParent links instead reproduces this exactly: apply's own
     // frame has upvalueParent=-1 (it's isolated from make), so the
     // closure's own chain (parent = apply's frame) terminates there
-    // without ever reaching make, matching the interpreter byte-for-byte.
+    // without ever reaching make.
     int upvalueParent = -1;
 
     // The body EvalContext of this active call, set right after the frame is

@@ -12,8 +12,9 @@ namespace oscadeval {
 const CompiledChunk* Evaluator::lookupOrCompileChunk(const oscad::FunctionDeclaration& decl) {
     auto it = chunkCache_.find(&decl);
     if (it == chunkCache_.end()) {
-        it = chunkCache_.emplace(&decl, tryCompileFunction(decl, scopeTable_, coverage_)).first;
-        if (!it->second) cannotCompile(decl);
+        auto chunk = tryCompileFunction(decl, scopeTable_, coverage_);
+        if (!chunk) cannotCompile(decl);
+        it = chunkCache_.emplace(&decl, std::move(chunk)).first;
         warnUndefinedEscapes(*it->second);
         flattenNestedLiterals(*it->second);
     }
@@ -35,8 +36,9 @@ void Evaluator::cannotCompile(const oscad::ASTNode& node) {
 const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDeclaration& decl) {
     auto it = moduleChunkCache_.find(&decl);
     if (it == moduleChunkCache_.end()) {
-        it = moduleChunkCache_.emplace(&decl, tryCompileModuleBody(decl, scopeTable_, coverage_)).first;
-        if (!it->second) cannotCompile(decl);
+        auto chunk = tryCompileModuleBody(decl, scopeTable_, coverage_);
+        if (!chunk) cannotCompile(decl);
+        it = moduleChunkCache_.emplace(&decl, std::move(chunk)).first;
         warnUndefinedEscapes(*it->second);
         flattenNestedLiterals(*it->second);
     }
@@ -118,10 +120,10 @@ void Evaluator::releaseVmFrame(std::unique_ptr<VmFrame> frame) {
     // A REUSED (pooled) frame does NOT get VmFrame's own default member
     // initializers re-applied -- those only fire for a genuinely fresh
     // std::make_unique<VmFrame>() (acquireVmFrame's own empty-pool
-    // fallback). Only pushBracketedModuleFrame ever sets ownsModuleSplice
+    // path). Only pushBracketedModuleFrame ever sets ownsModuleSplice
     // true (and moduleRandsBefore/moduleSpliceCallNode alongside it); no
     // OTHER push site (pushBareFrame, pushBracketedCallFrame,
-    // runCompiledFunction(FromBound), a parameter default's own frame)
+    // runCompiledFunctionFromBound, a parameter default's own frame)
     // ever resets it back to false. Without this, a frame released here
     // after owning a module's own splice, then reacquired later for an
     // ordinary FUNCTION call, keeps ownsModuleSplice=true -- if THAT
@@ -207,9 +209,8 @@ EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, 
                                    std::shared_ptr<const ChildrenNodeList> childrenNodes,
                                    const EvalContext* childrenCallerCtx, bool* usedChildCtx,
                                    const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    // A closure's own captured environment (capturedLet, non-null for
-    // every interpreter-evaluated FunctionLiteral -- see expr_eval.cpp's
-    // own FunctionLiteral case) is always the correct root for this call,
+    // A closure's own captured environment (capturedLet, set by
+    // Op::MakeClosure, bytecode_vm.cpp) is always the correct root for this call,
     // full stop -- checked BEFORE the live-call-stack walk below.
     // callCtxFromCapturedLet roots the new scope at `capturedLet` itself,
     // never at `ctx.let_`, so it's already correct regardless of whether
@@ -263,8 +264,8 @@ std::optional<EvalContext> Evaluator::isolatedCallCtxFor(const oscad::ASTNode& d
                                                           const std::shared_ptr<TrailView<Value>>& capturedLet) {
     // `declNode.scope()`, not `ctx.scope` -- matches every other call-
     // resolution function's own `fnScope = decl.scope() ? decl.scope() :
-    // ctx.scope` pattern (evalUserFunction/evalUserFunctionFromBound/
-    // evalFunctionLiteral/evalFunctionLiteralFromBound). Mismatching here
+    // ctx.scope` pattern (evalUserFunctionFromBound/
+    // evalFunctionLiteralFromBound). Mismatching here
     // was invisible until a captures-having FunctionLiteral's own body
     // could ever actually be trampolined into (Op::MakeClosure's own
     // registration -- bytecode_compiler.cpp's FunctionLiteral case): a
@@ -378,13 +379,10 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
                                   const oscad::Position* callPos, const std::string* name) {
     const std::string& frameName = name ? *name : decl.name->name;
     const CompiledChunk* chunk = lookupOrCompileModuleChunk(decl);
-    // Unlike runModuleBodyNative, this bracket wraps runCompiledModuleBody
-    // instead of evalChildren -- but it's still REQUIRED here, even though
-    // runCompiledModuleBody's own frame is bare (see its own doc comment):
-    // this call site IS the "outer caller" that bare frame assumes already
-    // did the bracketing (mirrors evalUserFunctionCore's own unconditional
-    // enterUserCall wrapping BOTH its compiled and native branches
-    // uniformly). Skipping it here was a real bug caught by
+    // This bracket is REQUIRED even though runCompiledModuleBody's own
+    // frame is bare (see its own doc comment): this call site IS the
+    // "outer caller" that bare frame assumes already did the bracketing.
+    // Skipping it here was a real bug caught by
     // UserModule.NestedModuleSeesReassignedParameterViaClosure hanging --
     // without `decl`'s own CallStackFrame on callStack_, callCtxFor's own
     // span-containment closure search (used by a module declared INSIDE
@@ -831,8 +829,8 @@ const oscad::ASTNode* Evaluator::makeChildrenIndexCall(const oscad::ModularCall&
     // or a click-to-source lands on that line rather than nowhere.
     //
     // No scope is set: every consumer falls back to the evaluating
-    // context's own scope for a node without one (see evalChildren's runAll
-    // in stmt_eval.cpp), which is exactly where this call should resolve.
+    // context's own scope for a node without one, which is exactly where
+    // this call should resolve.
     const oscad::ASTNode* raw = call.get();
     syntheticNodes_.push_back(std::move(call));
     return raw;

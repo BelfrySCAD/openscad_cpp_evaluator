@@ -976,8 +976,8 @@ namespace {
 
 // One id per name evalBuiltinFunction actually handles (NOT the same list
 // as isBuiltinFunctionName -- "object" is deliberately absent here, since
-// evalFunctionCall special-cases it to builtinObject() before this
-// function is ever reached, see function_builtins.hpp). A single hash
+// every call site sends it to mergeObjectArgs before this function is
+// ever reached, see function_builtins.hpp). A single hash
 // lookup into this table replaces what used to be an up-to-~40-way
 // `if (name == "...")` string-compare chain; the switch below then
 // compiles to a jump table instead of sequential comparisons. No branch's

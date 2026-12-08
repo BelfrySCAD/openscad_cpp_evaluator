@@ -449,7 +449,7 @@ std::string assertError(const std::string& src) {
 // assert() passed; a message was always quoted; an undef message vanished.
 // The message is only evaluated on failure -- which OpenSCAD does NOT do: it
 // evaluates every argument, pass or fail. That divergence is deliberate (see
-// Evaluator::evalAssert).
+// compileAssert, bytecode_compiler.cpp).
 TEST(Parity, AssertFollowsUpstream) {
     EXPECT_NE(assertError("assert();").find("Assertion failed"), std::string::npos);
     EXPECT_NE(assertError("function f() = assert() 1; x = f();").find("Assertion failed"), std::string::npos);

@@ -97,7 +97,7 @@ public:
     FontProvider& fontProvider();
 
     // Called by rands() (function_builtins.cpp's evalBuiltinFunction) each
-    // time it actually runs, so buildTreeNode()/evalModularCall() can
+    // time it actually runs, so the VM's module-call handlers can
     // detect "did rands() fire anywhere while resolving this node" via a
     // before/after comparison and mark the node uncacheable -- see
     // CSGNode::uncacheable's doc comment. Public for the same reason
@@ -105,8 +105,7 @@ public:
     // function, not a method.
     void noteRandsCall() { ++randsCallCount_; }
     // Read-only accessor for the same reason: Op::CallModule's own runtime
-    // handler (bytecode_vm.cpp) needs its own "randsBefore" snapshot,
-    // mirroring evalModularCall's own local of the same name.
+    // handler (bytecode_vm.cpp) needs its own "randsBefore" snapshot.
     std::uint64_t randsCallCount() const { return randsCallCount_; }
 
 
@@ -255,9 +254,8 @@ public:
     // about to be discarded. The flag is the caller's to own because the VM
     // holds it across two separate op handlers.
     //
-    // THE only implementation of "CSG subtree -> object()". Both engines call
-    // exactly this -- the interpreter from evalRenderExpr, the VM from
-    // Op::PopBuiltinWrap's Kind::Measure branch.
+    // THE only implementation of "CSG subtree -> object()". Called from
+    // Op::PopBuiltinWrap's Kind::Measure branch and evalRenderModule.
     Value measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, const oscad::ASTNode& node);
 
 
@@ -267,8 +265,7 @@ public:
     // call, so a library that must also load in OpenSCAD can contain it
     // (BelfrySCAD #1188). `args` keeps call order, name first, so binding
     // follows the same positional-after-named rule as a real module call.
-    // Both engines call this: the interpreter from evalFunctionCall, the VM
-    // from Op::CallFn (isRenderModuleBuiltin).
+    // Called from Op::CallFn (isRenderModuleBuiltin) and callFunctionRef.
     // `lookupScope` overrides ctx.scope for finding the module (the VM's).
     Value evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,
                            const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
@@ -276,7 +273,7 @@ public:
     // function_ref("name"): the function `name`, user-defined (found from
     // `lookupScope`, else ctx.scope, as a call there would find it) or
     // builtin, as a function value (BelfrySCAD #1190). A plain function call,
-    // so it parses in OpenSCAD. Both engines call it, as for render_module().
+    // so it parses in OpenSCAD.
     Value evalFunctionRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args, EvalContext& ctx,
                           const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
     // module_ref("name"): the module `name` as a value, found as
@@ -592,8 +589,7 @@ public:
     // The runtime half: the statements `call` expands to. nullopt means the
     // `separate` flag resolved falsey after all, and the caller should run
     // the original statement unchanged. Shared by expandChildStatements
-    // (interpreter) and Op::CsgGroupChildren (VM) so the engines cannot
-    // drift on what expansion means.
+    // and Op::CsgGroupChildren.
     std::optional<std::vector<const oscad::ASTNode*>> expandSeparatingChildren(const oscad::ModularCall& call,
                                                                                EvalContext& ctx);
 
@@ -676,10 +672,8 @@ public:
     // compilation for why that's relied on, not incidental).
     Value evalIdentifier(const std::string& name, const oscad::Position* position, EvalContext& ctx, bool warnIfUndef);
 
-    // Pure Value x Value -> Value implementations shared by evalExpr's own
-    // switch cases and the bytecode VM's generic UNARY_OP/BINARY_OP/INDEX/
-    // MEMBER opcodes (bytecode_vm.cpp) -- moved out of evalExpr verbatim
-    // (no behavior change) so neither copy risks drifting from the other.
+    // Pure Value x Value -> Value implementations behind the bytecode VM's
+    // UNARY_OP/BINARY_OP/INDEX/MEMBER opcodes (bytecode_vm.cpp).
     // `pos` is only consulted by the handful of cases that can warn()
     // (comparisons, bitwise ops).
     Value applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value& b, const oscad::Position& pos);
@@ -697,9 +691,9 @@ public:
     // CALL_FN opcode, bytecode_vm.cpp): `bound` is already fully evaluated
     // (each argument expression was compiled and run against the CALLING
     // chunk's own slots, unlike bindArgs, which evaluates raw AST argument
-    // nodes against a live ctx) -- otherwise mirrors evalUserFunction
-    // exactly (callCtxFor, compiled-vs-interpreted dispatch, the callstack/
-    // profile/debug bracket via the same evalUserFunctionCore both share).
+    // nodes against a live ctx). Builds the call ctx (callCtxFor) and runs
+    // the compiled body inside evalUserFunctionCore's callstack/profile/
+    // debug bracket.
     // Public: bytecode_vm.cpp is a separate translation unit.
     Value evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl, BoundArgs bound,
                                      EvalContext& ctx, const oscad::Position* callPos);
@@ -709,7 +703,7 @@ public:
     // a FunctionLiteral pointer -- the closure-calling case Phase 2 exists
     // for) -- `bound` is matched against `funcNode`'s OWN parameters
     // (discovered now, not at compile time, since the callee wasn't
-    // statically known). Mirrors evalFunctionLiteral exactly otherwise.
+    // statically known).
     Value evalFunctionLiteralFromBound(const Closure& closure, BoundArgs bound, EvalContext& ctx,
                                         const oscad::Position* callPos);
 
@@ -728,9 +722,7 @@ public:
     // code that loops a million times must not call into Python a million
     // times to be told to go on. std::nullopt goes back to calling the hook at every stop, e.g. the
     // instant a step starts or a pause is requested. Cheap to call as often
-    // as the debugger's state changes: it only sets two members. (It used
-    // to also decide which functions could run compiled; compiled code now
-    // stops at the same statements, so nothing runs interpreted for it.)
+    // as the debugger's state changes: it only sets three members.
     void setFastContinueBreakpoints(std::optional<std::unordered_map<std::string, std::set<int>>> breakpoints,
                                      bool hookSkippable = false, std::optional<int> stepDepth = std::nullopt) {
         fastContinueBreakpoints_ = std::move(breakpoints);
@@ -780,7 +772,7 @@ public:
 
     // A host's Cancel button. Set from any thread; the running evaluate()
     // then throws EvalError("Render cancelled") at its next check: every
-    // interpreted statement and loop pass (checkDebug, which all of them
+    // statement and loop pass (checkDebug, which all of them
     // already call), every 1024th VM instruction, and between top-level
     // generate-pass nodes. A single Manifold operation already under way
     // still runs to its end. Before this existed a host could only stop a
@@ -807,10 +799,9 @@ public:
     // (expression-granularity) checkpoint that a stepping debugger should
     // not treat as a statement boundary -- see debug_hooks.hpp's
     // DebugHookFn doc comment for the full list of call sites and the
-    // exprLevel contract. Public: called from evalChildren() (every
-    // ordinary statement), evalUserFunction()/evalFunctionLiteral()
-    // (function body entry), and builtins/control.cpp's
-    // resolveBreakpoint/resolveIntersectionFor (free functions). Mirrors
+    // exprLevel contract. Public: called from the bytecode VM (every
+    // statement, call site and loop pass) and builtins/control.cpp's
+    // resolveBreakpoint (a free function). Mirrors
     // Evaluator._check_debug, including its parameter defaults.
     // `callSite` marks the stop fired just before descending into a user
     // function or function literal. It is a real, steppable stop -- a
@@ -855,8 +846,7 @@ public:
     std::optional<CoverageResult> coverageResult;
 
     bool coverageEnabled() const { return coverage_; }
-    // Called once per statement execution (evalChildren on the interpreter
-    // side, Op::Cover on the compiled side), once per body entry
+    // Called once per statement execution (Op::Cover), once per body entry
     // (enterUserCall), and once per branch arm taken (ternary, comprehension
     // if/else, `&&`/`||` right operand). Deliberately NOT from checkDebug:
     // the debugger's checkpoints double up on an if-arm's first statement
@@ -919,19 +909,12 @@ private:
 public:
     // Sets node.treeDepth from its own (already-finalized) `children`,
     // throwing (kMaxCsgTreeDepth's own doc comment, above, for why) if
-    // it's now too deep. Called by every csg_resolve.cpp site that
-    // finalizes a CSGNode's own `children` -- buildTreeNode,
-    // evalModularCall's non-splice tail, spliceModuleChildren's
-    // union-wrap branch -- right after assigning `children`, before the
-    // node is ever linked into anything a caller could see. Public (not
-    // alongside buildTreeNode/evalModularCall, just above, which stay
-    // private member functions): Op::PopBuiltinWrap's own runtime handler
-    // (bytecode_vm.cpp, a free function, same "needs direct access, no
-    // friend declaration in play" reasoning as treeStack_/randsCallCount()
-    // above) calls this directly, replicating buildTreeNode's own
-    // post-resolveBody() half rather than going through it (the "body"
-    // there already ran as bytecode, not a callback buildTreeNode could
-    // invoke).
+    // it's now too deep. Called by every site that finalizes a CSGNode's
+    // own `children` -- callBuiltinModule, spliceModuleChildren's
+    // union-wrap branch, and the VM's Op::PopBuiltinWrap handlers --
+    // right after assigning `children`, before the node is ever linked
+    // into anything a caller could see. Public: bytecode_vm.cpp's handlers
+    // are free functions.
     void setTreeDepthOrThrow(CSGNode& node, const oscad::ASTNode& errNode);
     // Picks between an isolated call scope (callCtx()) and a closure-
     // capturing one (childCtx()) for entering `decl`'s body: walks the
@@ -1020,14 +1003,11 @@ private:
     // call. Mirrors the reference's _build_frame_locals' all_frame_locals.
     std::vector<DebugFrame> buildDebugFrames(const EvalContext* ctx) const;
 
-    // Shared by evalUserFunction/evalUserFunctionFromBound/
-    // evalFunctionLiteral: the callstack/profile/debug bracket, factored
-    // out so these three entry points (raw-AST-argument vs. already-bound-
-    // value vs. function-literal call sites) can't drift on it.
+    // Shared by evalUserFunctionFromBound/evalFunctionLiteralFromBound:
+    // the callstack/profile/debug bracket.
     // `computeResult` is called with the call already on callStack_/
     // profiling active -- it's just "evaluate the body," binding (which
-    // differs by entry point and compiled-vs-interpreted) already done by
-    // the caller before this runs. `declNode`/`bodyExpr` take a plain
+    // differs by entry point) already done by the caller before this runs. `declNode`/`bodyExpr` take a plain
     // ASTNode/Expression rather than FunctionDeclaration specifically so
     // FunctionLiteral (`.body`/`.position()`, the same shape under
     // different member names) can share this too -- also where
@@ -1051,16 +1031,12 @@ private:
     // often inline) `computeResult()` directly -- no erasure, no
     // allocation, same one-call-site-per-caller shape as before.
     // A synchronous call-and-block wrapper around enterUserCall/
-    // exitUserCallSuccess/exitUserCallException (public, below) -- kept as
-    // the ordinary entry point for the tree-walking interpreter's own
-    // recursive call sites (user_calls.cpp), which genuinely do want "call
-    // and block for the result" semantics. The explicit-frame-stack VM
-    // driver (bytecode_vm.cpp) calls the two halves directly instead,
-    // since ITS whole point is a compiled-to-compiled call must NOT block
-    // a native frame waiting for the callee -- see enterUserCall's own doc
-    // comment for the split rationale. This wrapper's own behavior is
-    // byte-for-byte identical to the pre-split version; the split changed
-    // nothing observable here.
+    // exitUserCallSuccess/exitUserCallException (public, below), for the
+    // native entry points (user_calls.cpp) that do want "call and block
+    // for the result" semantics. The explicit-frame-stack VM driver
+    // (bytecode_vm.cpp) calls the two halves directly instead, since a
+    // compiled-to-compiled call must NOT block a native frame waiting for
+    // the callee -- see enterUserCall's own doc comment.
     template <typename F>
     Value evalUserFunctionCore(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
                                 const oscad::Position* callPos, int upvalueParent, F&& computeResult) {
@@ -1076,8 +1052,9 @@ private:
         return result;
     }
 
-    // evalUserModule after binding: runs the body compiled when it can be,
-    // natively otherwise. Shared with render_module().
+    // Runs a bound module call's compiled body (natively, not as a VM frame
+    // pushed on the caller's stack), inside the call bracket. Used by
+    // render_module().
     // `name`: what the call stack calls it, if not decl's own name (a
     // nameless module literal goes by the name it was called through).
     void runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos,
@@ -1085,18 +1062,14 @@ private:
     // Bracketed public in place: Op::CallModule's own runtime handler and
     // driveVm's module-frame completion branch (bytecode_vm.cpp, a
     // separate translation unit) need buildModuleChildCtx/
-    // runModuleBodyNative/lookupOrCompileModuleChunk/spliceModuleChildren
-    // directly -- the same reason callCtxFor/enterUserCall
-    // were bracketed public for Stage 1's own driver.
+    // lookupOrCompileModuleChunk/spliceModuleChildren directly -- the same
+    // reason callCtxFor/enterUserCall are public.
 public:
-    // The shared setup evalUserModule's own compiled-or-native dispatch AND
-    // Op::CallModule's runtime handler (bytecode_vm.cpp) both need,
-    // factored out so neither duplicates it: resolves the module's own
+    // The setup every user module call needs (Op::CallModule's runtime
+    // handler, render_module()): resolves the module's own
     // child scope, builds childrenNodes, derives childCtx via callCtxFor,
     // sets $children/$parent_modules, binds `bound`'s entries and applies
-    // defaults. Exactly what evalUserModule used to do inline before Stage
-    // 2 split it out -- see this file's own git history for the pre-split
-    // version if a byte-for-byte diff is ever needed.
+    // defaults.
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
                                      EvalContext& ctx, BoundArgs bound,
                                      const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
@@ -1105,9 +1078,9 @@ public:
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
                                      const std::vector<std::unique_ptr<oscad::ASTNode>>& children, EvalContext& ctx,
                                      BoundArgs bound, const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
-    // Compile-attempt cache for module bodies, mirroring chunkCache_
-    // exactly (nullopt = tried, doesn't compile). See tryCompileModuleBody
-    // (bytecode_compiler.hpp).
+    // Compile cache for module bodies, like chunkCache_. A body that does
+    // not compile is an internal error (cannotCompile). See
+    // tryCompileModuleBody (bytecode_compiler.hpp).
     const CompiledChunk* lookupOrCompileModuleChunk(const oscad::ModuleDeclaration& decl);
     // Taints every one of `children` if `randsBefore` differs from the
     // current randsCallCount_, then either wraps >1 sibling into a
@@ -1115,22 +1088,17 @@ public:
     // child directly into treeStack_.back() -- the CALLER's own frame,
     // already exposed at the top of treeStack_ by the time this runs
     // (`children` itself came from popping the CALLEE's own frame, already
-    // done by the caller before this runs -- see each call site). Factored
-    // out of evalModularCall's own post-processing (csg_resolve.cpp) so
-    // Op::CallModule's own frame-completion (bytecode_vm.cpp's driveVm)
-    // can reuse it exactly -- always the splice branch in practice for a
-    // caller that reached here via a resolved user-module call
-    // (evalModularCall's OWN "is this splice or wrap-as-a-tagged-node"
-    // branch already decided `splice` before ever reaching a user module,
-    // so this helper never needs that decision itself).
+    // done by the caller before this runs -- see each call site). Used by
+    // Op::CallModule's frame completion (bytecode_vm.cpp's driveVm), the
+    // VM's module-value call and children() (callBuiltinModule).
     void spliceModuleChildren(std::vector<std::unique_ptr<CSGNode>> children, std::uint64_t randsBefore,
                                const oscad::ASTNode& callNode);
     // A call to the builtin module `name` whose resolve function is `fn`:
-    // evalModularCall's builtin half, and Op::CallBuiltinModule's handler.
+    // Op::CallBuiltinModule's handler, and callBuiltinModuleValue.
     void callBuiltinModule(ResolveFn fn, const std::string& name, const oscad::ModularCall& node, EvalContext& ctx);
     // `m();` where m holds the builtin module `builtin` (`m = module cube;`):
     // runs it under its own name, which the resolvers read in place of the
-    // call's (callName). Shared by evalModularCall and Op::CallModuleValue.
+    // call's (callName). Called by Op::CallModuleValue.
     void callBuiltinModuleValue(const std::string& builtin, const oscad::ModularCall& node, EvalContext& ctx);
     // The warning, with TRACE lines, for a call naming no module at all.
     void warnUnknownModule(const std::string& name, const oscad::ModularCall& node);
@@ -1142,9 +1110,8 @@ private:
     // lazily on first call -- safe under `use <file>`'s AST-node-sharing
     // (see eval_use.hpp's own doc comment): a compiled chunk's slot layout
     // depends only on the declaration's own parameters/body, never on which
-    // combining scope it's evaluated under. nullopt means "tried, doesn't
-    // compile" (see tryCompileFunction) -- cached too, so a function that
-    // uses e.g. echo() isn't re-attempted on every single call.
+    // combining scope it's evaluated under. A declaration that does not
+    // compile is an internal error (cannotCompile).
     std::unordered_map<const oscad::FunctionDeclaration*, std::optional<CompiledChunk>> chunkCache_;
 
     // Same, for module bodies (Stage 2) -- see tryCompileModuleBody
@@ -1192,7 +1159,7 @@ private:
     // resolve.cpp) clears this at the start of every top-level resolveTree()/
     // evaluate() call (bounds staleness to "within one render pass" even
     // when a host reuses one Evaluator across separate, re-parsed renders),
-    // and a direct evalExpr()-family call made outside a resolveTree()/
+    // and a direct evalExprMaybeCompiled()-family call made outside a resolveTree()/
     // evaluate() pass -- exactly the ad-hoc/test-helper shape above -- is
     // made a pass of its own (AdHocPass), emptying the cache on the way in
     // and out.
@@ -1200,20 +1167,13 @@ private:
 
 
     // Whole-CHILDREN-LIST chunks (see tryCompileChildrenList's own doc
-    // comment, bytecode_compiler.hpp, and tryRunCompiledChildren's,
-    // below) -- every evalChildren() call now tries the FULL list it was
-    // given as one chunk first (not just its own assignments sub-list),
-    // including a builtin module's own children (translate()/union()/
-    // etc.'s internal evalChildren call) and a for-loop's/let-block's
-    // body -- so a resolvable module call anywhere in that list gets
-    // Op::CallModule bytecode, and any if/for control flow around it gets
-    // real Jump-based bytecode too, instead of falling through to the
-    // native per-statement loop.
+    // comment, bytecode_compiler.hpp) -- every evalChildren() call runs
+    // the FULL list it was given as one chunk, including a builtin
+    // module's own children (translate()/union()/etc.'s internal
+    // evalChildren call).
     //
     // Keyed by (FIRST element, list SIZE) -- NOT the first element alone,
-    // the original convention borrowed from assignBlockChunkCache_
-    // (where it IS sufficient: a leading-assignment run's first member
-    // uniquely determines the run). Here it wasn't: children()'s
+    // which is not unique: children()'s
     // forwarding produces two DIFFERENT lists sharing a first element --
     // bare `children()` forwards the caller's whole list, `children(0)`
     // a single-element slice of it -- and keying by front alone made
@@ -1224,8 +1184,7 @@ private:
     // (front, size) fully disambiguates every real producer: fixed AST
     // lists have unique fronts per call site, and the only same-front
     // pair (bare vs indexed forwarding) always differs in size except
-    // when the lists are literally identical anyway. Same nullopt-means-
-    // tried-and-failed convention, same dangling-pointer hazard, same
+    // when the lists are literally identical anyway. Same dangling-pointer hazard, same
     // two-part fix (cleared alongside stmtExprChunkCache_ at the top of
     // every resolveTreeImpl call, only read/written while inResolvePass_)
     // as stmtExprChunkCache_ itself.
@@ -1263,8 +1222,8 @@ private:
     // The per-pass chunk caches (stmtExprChunkCache_ and friends), emptied
     // at the start of every pass.
     void clearPassCaches();
-    // Outside a resolve pass (a host or test calling an evalExpr()-family
-    // entry point directly) the outermost call is a pass of its own: the
+    // Outside a resolve pass (a host or test calling evalExprMaybeCompiled()
+    // or evalChildren() directly) the outermost call is a pass of its own: the
     // per-pass caches are emptied on the way in and out, so nothing
     // compiled for that call's AST outlives it, and compiled code runs
     // there as it does in a real pass.
@@ -1289,7 +1248,7 @@ private:
         bool active_;
     };
 
-    // True only while evalRenderExpr (or the VM's Kind::Measure bracket) is
+    // True only while the VM's Kind::Measure bracket (or evalRenderModule) is
     // building geometry for a render() EXPRESSION -- geometry that is
     // measured and then thrown away, never drawn.
     //
@@ -1313,8 +1272,8 @@ private:
     // the point. Only the producer attribution above needed suppressing.
     //
     // Save/restore rather than a plain set/clear, so nesting is correct for
-    // free. The interpreter uses an RAII guard; the VM stores the saved
-    // value in its bracket (PendingBuiltinWrap::savedMeasuring).
+    // free. The VM stores the saved value in its bracket
+    // (PendingBuiltinWrap::savedMeasuring); evalRenderModule in a local.
 public:
     // Public for the same reason treeStack_ is: bytecode_vm.cpp is a separate
     // translation unit and its Kind::Measure bracket owns this flag's
@@ -1338,15 +1297,9 @@ public:
 private:
 
 public:
-    // lookupOrCompileChunk/lookupCompiledLiteralChunk: public (not just
-    // private helpers of evalUserFunction*/evalFunctionLiteral* anymore)
-    // since bytecode_vm.cpp's Phase B trampoline (runCompiledFunctionTrampoline/
-    // runCompiledFunctionFromBoundTrampoline, a separate translation unit)
-    // needs to resolve a tail-called declaration's own chunk directly, the
-    // same way runChunk's CallFnTail/CallDynamicTail handlers need it to
-    // decide whether a hop even HAS a compiled chunk to jump to (a callee
-    // that doesn't compile falls back to a real call instead -- see
-    // bytecode.hpp's own CallFnTail/CallDynamicTail doc comment).
+    // lookupOrCompileChunk/lookupCompiledLiteralChunk: public since
+    // bytecode_vm.cpp's CallFn/CallFnTail/CallDynamic handlers (a separate
+    // translation unit) resolve a callee's chunk directly.
     const CompiledChunk* lookupOrCompileChunk(const oscad::FunctionDeclaration& decl);
     const CompiledChunk* lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node);
     // A compile the VM cannot do: an internal error, never a fallback.
@@ -1363,50 +1316,38 @@ public:
     std::unique_ptr<VmFrame> acquireVmFrame();
     void releaseVmFrame(std::unique_ptr<VmFrame> frame);
 
-    // Closures/upvalues (Phase 2). `setCurrentCallVmFrame` stamps the
-    // just-acquired VmFrame onto the CURRENT (topmost) call-stack entry --
-    // called from runCompiledFunction/runCompiledFunctionFromBound right
-    // after acquiring, before running any bytecode, so a nested compiled
-    // call's own LOAD_UPVALUE can find it immediately.
+    // Closures/upvalues (Phase 2). `setCurrentCallVmFrame` stamps a
+    // VmFrame onto the CURRENT (topmost) call-stack entry so a nested
+    // compiled call's own LOAD_UPVALUE can find it.
     // `findUpvalue` walks the live call stack innermost-first for a frame
     // whose own declaration identity matches `targetDecl` -- returns
-    // nullptr if that call already returned (this codebase has no
-    // escaping closures) or was never compiled (vmFrame still null, e.g.
-    // an interpreted enclosing call -- see this project's own scope-trail
-    // notes on why that combination can't arise for code this phase
-    // actually compiles: a container is only ever compiled if every
-    // FunctionLiteral nested inside it also compiled, so an upvalue's own
-    // target is always itself compiled whenever it's actually active).
+    // nullptr if that call already returned or has no vmFrame stamped.
     void setCurrentCallVmFrame(void* frame) {
         if (!callStack_.empty()) callStack_.back().vmFrame = frame;
     }
     const Value* findUpvalue(const oscad::ASTNode* targetDecl, int slot) const;
 
-    // -- Tail-call optimization support shared by both execution paths ---
+    // -- Tail-call optimization support ----------------------------------
     //
-    // Bytecode-VM analog of tryTailStepFor's own isolation check (see that
-    // function's doc comment for the exact closure-nesting hazard this
-    // avoids -- identical reasoning applies here). Public: runChunk's
+    // Tail-hop isolation check: a callee closure-nested inside the
+    // currently-active call needs that call's locals, so replacing the
+    // frame in place would lose them. Public: driveVm's
     // Op::CallFnTail/CallDynamicTail handlers (bytecode_vm.cpp, a separate
     // translation unit) call this to decide whether a hop is eligible to
     // trampoline. Returns the already-derived isolated-call EvalContext
     // (callCtxFor's own callCtx() branch) on success -- the caller uses it
-    // directly rather than re-deriving, exactly one callCtxFor call either
-    // way (same as the interpreter path's own tryTailStepFor) -- or
-    // nullopt if `declNode` is closure-nested inside the currently-active
-    // call, in which case the caller must fall back to a real recursive
-    // call (evalUserFunctionFromBound/evalFunctionLiteralFromBound).
+    // directly rather than re-deriving -- or nullopt if `declNode` is
+    // closure-nested inside the currently-active call, in which case the
+    // caller makes a real (non-hop) call instead.
     // `capturedLet`: see callCtxFor's own doc comment -- pass the callee
     // closure's captured trail for a FunctionLiteral-value callee (nullptr
     // for a named FunctionDeclaration callee, which has none).
     std::optional<EvalContext> isolatedCallCtxFor(const oscad::ASTNode& declNode, EvalContext& ctx,
                                                    const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
 
-    // Shared per-hop bookkeeping for BOTH trampolines (evalFunctionBodyTrampoline,
-    // user_calls.cpp, AND runCompiledFunctionTrampoline/
-    // runCompiledFunctionFromBoundTrampoline, bytecode_vm.cpp): mutates
-    // callStack_'s current (already-pushed, by the outer evalUserFunctionCore)
-    // frame in place to reflect the new callee's identity (name/declNode/
+    // Per-hop bookkeeping for a VM tail-call hop (driveVm's
+    // CallFnTail/CallDynamicTail handlers): mutates
+    // callStack_'s current (already-pushed) frame in place to reflect the new callee's identity (name/declNode/
     // declPosition/callPosition, upvalueParent reset to -1 -- always
     // isolated, or this hop wouldn't be here), checks/bumps `recursionGuard`
     // against the same 1,000,000-iteration cap real upstream OpenSCAD uses
@@ -1417,19 +1358,11 @@ public:
                             const oscad::Position* callPos, unsigned& recursionGuard);
 
     // "ECHO: ..." formatting + emission given ALREADY-EVALUATED
-    // (name-or-nullopt, Value) pairs in call-site order -- the shared core
-    // doEcho (below) wraps (evaluate each raw argument, then call this).
-    // Public: the bytecode VM's compiled echo() expression form (Op::Echo,
-    // bytecode_vm.cpp, a separate translation unit) pops its own
-    // already-evaluated arguments off the compiled stack and calls this
-    // directly, so `ModularEcho` (statement form), evalEchoExpr
-    // (interpreted expression form), and the compiled form all share
-    // exactly one formatting rule -- can't drift, same reasoning as
-    // applyBinaryOp/applyUnaryOp being shared between the interpreter and
-    // VM already.
+    // (name-or-nullopt, Value) pairs in call-site order. Public: the
+    // bytecode VM's Op::Echo (bytecode_vm.cpp, a separate translation unit)
+    // pops its already-evaluated arguments off the stack and calls this.
     void emitEcho(const std::vector<std::pair<std::optional<std::string>, Value>>& pairs);
-    // `profile_time(label) expr`'s PROFILE line, for the interpreter and
-    // Op::ProfileTimeEnd alike.
+    // `profile_time(label) expr`'s PROFILE line, for Op::ProfileTimeEnd.
     void emitProfileTime(const Value& label, const oscad::Position& pos, double ms);
 
 private:
@@ -1446,8 +1379,7 @@ public:
 
     // Read accessor for inResolvePass_ (private, below) -- Op::CallChildren's
     // runtime handler (bytecode_vm.cpp, a free function) must gate its
-    // childrenListChunkCache_ access on it, exactly like
-    // tryRunCompiledChildren's own self-gate: the cache is pass-scoped
+    // childrenListChunkCache_ access on it: the cache is pass-scoped
     // (cleared per resolveTreeImpl, AST-address-reuse hazard -- see
     // stmtExprChunkCache_'s own doc comment), and driveVm CAN run outside
     // the resolve pass (a host calling evalChildren directly reaches
@@ -1471,9 +1403,8 @@ private:
     using ProfileSiteKey = std::tuple<std::string, std::string, std::string, int, int>;
 
     // Pushes profiling state for a user module/function call about to
-    // start -- shared by evalUserModule/evalUserFunction/
-    // evalFunctionLiteral so the timing/aggregation logic lives in one
-    // place. Returns nullopt if profiling is off (the common case),
+    // start -- called from enterUserCall, so the timing/aggregation logic
+    // lives in one place. Returns nullopt if profiling is off (the common case),
     // otherwise the key/recursion-flag/start-time an RAII-style caller
     // hands back to profileExit() on the matching pop. Mirrors
     // Evaluator._profile_enter.
@@ -1494,8 +1425,7 @@ private:
     void profileExit(const ProfileHandle& handle);
 
     // Lightweight sibling of profileEnter/profileExit for a single
-    // trampolined tail-call hop (evalFunctionBodyTrampoline/
-    // runCompiledFunctionTrampoline): only does the find-or-create-site +
+    // trampolined tail-call hop (recordTailCallHop): only does the find-or-create-site +
     // callCount+=1 half, no timing and no profileActive_/profileChildTime_
     // touch. A tail chain only ever gets ONE real profileEnter/profileExit
     // bracket (the outer call evalUserFunctionCore already wraps, unchanged
@@ -1510,30 +1440,17 @@ private:
 
 public:
     // -- User-call bracket, split into enter/exit halves ------------------
-    // (explicit-frame-stack VM groundwork)
     //
-    // evalUserFunctionCore (above) used to inline this whole bracket
-    // (depth-guard check, profileEnter, callStack_ push, checkDebug,
-    // computeResult() called SYNCHRONOUSLY in the same native frame,
-    // returnHook, callStack_ pop, profileExit) as one block wrapping a
-    // caller-supplied lambda. That shape is fine for the tree-walking
-    // interpreter, which always wants genuine call-and-block semantics --
-    // but it can't be reused by an explicit-frame-stack bytecode VM driver
-    // (bytecode_vm.cpp), whose entire point is that a compiled-to-compiled
-    // call must NOT block a native C++ frame waiting for the callee's
-    // result; the driver instead needs to PUSH a new frame and return
-    // control to its own outer loop, applying "what happens on return"
-    // later, when that pushed frame's own execution reaches its end.
-    //
-    // Split into two explicit halves so both callers -- evalUserFunctionCore
-    // itself (a thin synchronous wrapper around them, see above, kept for
-    // the interpreter's own recursive call sites) and the VM driver's own
-    // push/pop points -- can each drive the SAME bracket logic without
-    // duplicating it. `enterUserCall` does everything up to and including
-    // the body-entry checkDebug() stop; `exitUserCallSuccess`/
-    // `exitUserCallException` do the matching teardown, mirroring
-    // evalUserFunctionCore's own try/catch split exactly (returnHook fires
-    // ONLY on the success path, matching today's behavior precisely).
+    // The bracket (depth-guard check, profileEnter, callStack_ push,
+    // returnHook, callStack_ pop, profileExit) is split in two because the
+    // explicit-frame-stack VM driver (bytecode_vm.cpp) must not block a
+    // native C++ frame waiting for a compiled callee's result: it PUSHES a
+    // new frame, returns to its own loop, and applies "what happens on
+    // return" when that frame finishes. evalUserFunctionCore and
+    // runUserModuleBody use both halves synchronously. `enterUserCall`
+    // does everything up to body entry; `exitUserCallSuccess`/
+    // `exitUserCallException` do the matching teardown (returnHook fires
+    // ONLY on the success path).
     struct UserCallHandle {
         std::optional<ProfileHandle> prof;
         // Mirrors the pushed CallStackFrame's own kind -- exitUserCall*
@@ -1561,8 +1478,8 @@ public:
     // calls (bytecode_vm.cpp), a compiled-to-compiled push that never
     // grows the native stack at all (it's serviced by driveVm's own loop,
     // bounded instead by kMaxVmCallStackDepth, checked separately by the
-    // caller before this runs). evalUserFunctionCore's own call (still a
-    // genuine native recursive call) always passes false. `kind`: Function
+    // caller before this runs). The native entry points
+    // (evalUserFunctionCore, runUserModuleBody) pass false. `kind`: Function
     // or Module -- selects both the CallStackFrame::Kind pushed (so
     // $parent_modules/backtraces count module calls) and the profiling
     // site's own "function"/"module" label. A compiled body makes its own
@@ -1570,11 +1487,8 @@ public:
     UserCallHandle enterUserCall(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
                                   const oscad::Position* callPos, int upvalueParent, bool skipDepthGuard = false,
                                   CallStackFrame::Kind kind = CallStackFrame::Kind::Function);
-    // `fireReturnHook`: false only for a module frame's own completion --
-    // the native evalUserModule path never calls debugHooks_.returnHook
-    // either (a module call has no "return value" concept the debugger
-    // reports), so a compiled module call must not start doing so just
-    // because it happens to reuse this same exit path.
+    // `fireReturnHook`: false for a module frame's own completion -- a
+    // module call has no "return value" concept the debugger reports.
     void exitUserCallSuccess(const std::string& name, const UserCallHandle& handle, const Value& result,
                               bool fireReturnHook = true);
     void exitUserCallException(const UserCallHandle& handle);
@@ -1587,10 +1501,7 @@ public:
     void noteActiveDeclExit(const oscad::ASTNode* declNode);
 
     // The CALLER's own callStack_ index right before a new frame is pushed
-    // for it -- exactly the `callerFrameIdx` every evalUserFunction*
-    // variant already computes inline (user_calls.cpp) before deciding
-    // upvalueParent, needed here too by the explicit-frame-stack driver's
-    // own push helper (a free function in a separate translation unit,
+    // for it, needed by the explicit-frame-stack driver's own push helper (a free function in a separate translation unit,
     // bytecode_vm.cpp, so it can't read callStack_ directly). Must be
     // read BEFORE enterUserCall's own callStack_.push_back(), same
     // ordering constraint the inline computation already has.
@@ -1635,9 +1546,8 @@ public:
     // includes).
     std::vector<std::optional<UserCallHandle>> vmCallBrackets_;
 
-    // Separate from kMaxUserCallDepth (which stays exactly as-is, still
-    // guarding the interpreter-fallback/native-recursion boundary -- native
-    // stack margin is still the real concern there). This one gates a
+    // Separate from kMaxUserCallDepth (which guards native recursion --
+    // native stack margin is the real concern there). This one gates a
     // PUSH onto vmCallStack_ itself: unbounded growth from a genuinely
     // runaway non-tail-recursive compiled function is now a heap/memory
     // concern, not a native-stack-overflow one, so it needs a much higher
@@ -1655,7 +1565,7 @@ public:
     // the same script at ~14,000 ("Recursion detected calling module"),
     // 45 MB; this is that order, and far past any real library (BOSL2
     // nests tens deep). Checked in enterUserCall, which every module call
-    // -- interpreted or compiled -- goes through (#554).
+    // goes through (#554).
     static constexpr int kMaxModuleCallDepth = 16384;
 
     // Counts native C++ nesting of driveVm itself -- NOT logical call
@@ -1664,13 +1574,10 @@ public:
     // costs zero native stack). A hop entirely serviced by driveVm's own
     // while loop (Op::CallModule/CallFn/CallFnTail/CallDynamic/
     // CallDynamicTail) never increments this. It DOES increment when a
-    // compiled body statement isn't one of the specially-compiled forms
-    // (e.g. `translate(v) recur(n-1);` -- a builtin-with-children falls to
-    // Op::NativeStatement) and that native evalStatement call itself
-    // re-enters the VM (evalChildren -> tryRunCompiledChildren/
-    // tryRunCompiledAssignmentBlock/evalExprMaybeCompiled -> a fresh
-    // driveVm call, nested on the native stack, unlike Op::CallModule's own
-    // push). This is a REAL native recursive call each time, same hazard
+    // builtin module's resolver (e.g. `union() recur(n-1);`) evaluates its
+    // children natively and that re-enters the VM (evalChildren /
+    // evalExprMaybeCompiled -> a fresh driveVm call, nested on the native
+    // stack, unlike Op::CallModule's own push). This is a REAL native recursive call each time, same hazard
     // kMaxUserCallDepth guards against -- caught for real: `module
     // recur(n) { translate([0,0,n]) recur2(n); } module recur2(n) { if
     // (n>0) recur(n-1); else cube(1); }` segfaulted (exit 139) around
@@ -1726,10 +1633,10 @@ public:
     // native reentry ENTIRELY for the specific pattern that needed depth
     // 55 (translate/rotate/scale/mirror/multmatrix/resize/color/#/%/!-
     // wrapped recursion) by compiling it to run on the heap-based
-    // vmCallStack_ instead of falling to Op::NativeStatement -- so this
+    // vmCallStack_ instead of re-entering driveVm natively -- so this
     // guard no longer needs to accommodate that case at all. What's left
     // uncovered (union/difference/intersection-wrapped recursion, other
-    // builtins, fully interpreted-mode scripts) is genuinely "leaf-shaped"
+    // builtins) is genuinely "leaf-shaped"
     // again in the sense Stage 2's original design assumed, comfortably
     // within this fixed, Windows-proven-safe ceiling for any realistic
     // script. Do not raise this value again based on local (macOS/Linux)
@@ -1748,8 +1655,7 @@ public:
     // frame is the children accumulator for whichever CSGNode is currently
     // being resolved (or, at the bottom, the top-level tree itself). A
     // resolve function that recurses into its own node's children (via
-    // evalChildren -> evalModularCall/evalModifier/evalIntersectionForNode)
-    // causes those children's completed CSGNodes to land in whatever frame
+    // evalChildren) causes those children's completed CSGNodes to land in whatever frame
     // is on top *at that moment* -- the frame this node's own build call
     // pushed just before resolving. See csg_resolve.cpp for the full
     // push/call/pop sequence.
@@ -1792,7 +1698,7 @@ private:
 
     // Count of callStack_ entries that ACTUALLY cost native C++ stack --
     // i.e. pushed with skipDepthGuard=false (enterUserCall's own
-    // interpreted-call sites: evalUserFunctionCore, evalUserModule).
+    // native call sites: evalUserFunctionCore, runUserModuleBody).
     // Deliberately NOT the same number as callStack_.size(): a compiled-
     // to-compiled push (pushBracketedCallFrame/pushBracketedModuleFrame,
     // bytecode_vm.cpp, skipDepthGuard=true) still grows callStack_ (for
@@ -1800,10 +1706,10 @@ private:
     // native stack, serviced by driveVm's own heap-based loop instead.
     //
     // Checking callStack_.size() itself against kMaxUserCallDepth (the
-    // ORIGINAL design) conflates these two: a real BOSL2 script's own
+    // ORIGINAL design) conflated these two: a real BOSL2 script's own
     // AMBIENT callStack_ depth, inflated by many cheap skip=true compiled
     // module-call pushes sitting on callStack_ already, could push a
-    // LATER genuinely-native-recursive call (e.g. an interpreted-path
+    // LATER genuinely-native-recursive call (e.g. a native-entry
     // function call like BOSL2's own `ident()`) over the threshold even
     // though the REAL native C++ nesting at that point was nowhere near
     // it -- caught for real: Anklet.scad's own ambient callStack_ depth
@@ -1884,34 +1790,22 @@ private:
         activeDeclRefcount_.emplace_back(declNode, 1);
     }
 
-    // Shared cap on callStack_'s own size, checked by both
-    // evalUserFunctionCore (below) and evalUserModule (user_calls.cpp) --
-    // see evalUserFunctionCore's own doc comment for the full calibration
-    // story (two rounds of CI stack-depth diagnostics on the worst-case
-    // platform -- Windows, whose default thread stack is much smaller than
-    // macOS/Linux's). One constant because both push onto the SAME
-    // callStack_ -- a function recursing into a module recursing into a
-    // function is the same native-stack-growth hazard regardless of which
-    // kind of frame is on top at any given depth.
-    //
-    // Re-lowered from 50 (Stage 2, module-body compilation): factoring
-    // evalUserModule's own native-fallback body into a separate
-    // runModuleBodyNative function (shared with Op::CallModule's own
-    // native-fallback branch, bytecode_vm.cpp -- needed so neither
-    // duplicates the enterUserCall/evalChildren/exitUserCall bracket)
-    // added ONE sustained extra native stack frame to every level of
-    // INTERPRETED module recursion (the one recursive shape this cap still
-    // protects -- compiled module recursion runs through the explicit
-    // vmCallStack_ instead, see kMaxVmCallStackDepth, and never touches
-    // this at all). 50 was tight enough on Windows CI that this alone
-    // segfaulted UserModule.DeepNonTailRecursionHitsAControlledError
-    // Interpreted (PR #59) instead of throwing cleanly at the guard.
+    // Cap on native-stack user-call nesting (nativeUserCallDepth_), checked
+    // in enterUserCall for every call pushed with skipDepthGuard=false
+    // (evalUserFunctionCore, runUserModuleBody). Calibrated by CI
+    // stack-depth diagnostics on the worst-case platform -- Windows, whose
+    // default thread stack is much smaller than macOS/Linux's. One constant
+    // for functions and modules: both are the same native-stack-growth
+    // hazard. Compiled-to-compiled calls run through the explicit
+    // vmCallStack_ instead (kMaxVmCallStackDepth) and never touch this.
+    // History: lowered from 50 when module-body compilation added a native
+    // frame per level of the then-interpreted module recursion, which
+    // segfaulted on Windows CI (PR #59) instead of throwing at the guard.
     static constexpr size_t kMaxUserCallDepth = 30;
 
     // Cap on CSGNode::treeDepth (csg_node.hpp), checked wherever a CSGNode
-    // is finalized with its own `children` already known (buildTreeNode,
-    // evalModularCall's own non-splice tail, spliceModuleChildren's
-    // union-wrap branch -- csg_resolve.cpp) -- i.e. enforced DURING
+    // is finalized with its own `children` already known (see
+    // setTreeDepthOrThrow) -- i.e. enforced DURING
     // resolve, at tree-CONSTRUCTION time, not by walking the tree
     // afterward. This is deliberately NOT a generateTreeImpl-side guard
     // (an earlier version of this fix was exactly that, and it didn't
@@ -1923,7 +1817,7 @@ private:
     // (`module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else {
     // cube(1); } }` -- an ordinary "spiral/chain of shapes" pattern, not
     // exotic: each level's own module-call splice sees >1 child, so
-    // evalModularCall wraps them in a synthetic "union" CSGNode instead of
+    // spliceModuleChildren wraps them in a synthetic "union" CSGNode instead of
     // collapsing away, and the tree genuinely grows one level per call).
     // The crash isn't even IN generateTreeImpl's own walk -- it's in
     // std::unique_ptr<CSGNode>'s default RECURSIVE destructor, freeing
@@ -2006,7 +1900,8 @@ private:
     std::optional<const Value*> fileGlobal(const oscad::Scope& fileRoot, const std::string& name);
     std::vector<UsedFileGlobals> usedFileGlobals_;
     std::unordered_map<const oscad::Scope*, EvalContext> usedFileCtx_;
-    // The most recent ctx seen by evalStatement() -- error()'s only way to
+    // The most recent statement-list ctx (evalChildren, enterUserCall,
+    // resolveTreeImpl) -- error()'s only way to
     // reach a locals snapshot for its own errorBreak hook call, since
     // error() itself (called from dozens of builtin resolve functions)
     // doesn't take a ctx parameter. Mirrors the reference's `_last_ctx`

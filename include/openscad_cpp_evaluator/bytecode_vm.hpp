@@ -83,7 +83,7 @@ struct IterList {
     // for a list/owned vector, but walks a RANGE's whole sequence from
     // scratch every call. Recomputing it once per IterNext call turned a
     // single range-based for()/list-comp `for` into an O(n^2) walk (a
-    // 100,000-element range: interpreter ~0.03s, VM ~9.5s) -- caught via a
+    // 100,000-element range took ~9.5s) -- caught via a
     // BOSL2 corpus sweep (test_math.scadtest's own gaussian_rands(), which
     // builds a 100,000-element list via `count()`).
     size_t total = 0;
@@ -134,16 +134,13 @@ struct IterList {
 // so the reverse include would be circular). A frame gets a real bracket
 // (via Evaluator::enterUserCall) only when it represents a genuine NEW
 // logical function/closure call -- pushed by the driver's own non-tail
-// Op::CallFn/CallDynamic handling, exactly mirroring what
-// evalUserFunctionFromBound/evalFunctionLiteralFromBound used to do via a
-// native recursive call. A "bare" frame (no entry in vmCallBrackets_) --
-// the very first frame of a top-level runCompiledFunction(FromBound) call
-// (its own bracket belongs to the OUTER evalUserFunctionCore/
-// enterUserCall pair that invoked it), a bare statement-context expression
-// (runCompiledExprChunk), an assignment block (runCompiledAssignmentBlock),
-// or a parameter-default-value evaluation -- never touches callStack_/
-// profiling on its own, matching each of those call shapes' existing
-// (pre-redesign) behavior exactly.
+// Op::CallFn/CallDynamic handling. A "bare" frame (no entry in
+// vmCallBrackets_) -- the very first frame of a top-level
+// runCompiledFunctionFromBound/runCompiledModuleBody call (its own
+// bracket belongs to the OUTER enterUserCall that invoked it, if any), a
+// bare statement-context expression (runCompiledExprChunk), or a
+// parameter-default-value evaluation -- never touches callStack_/
+// profiling on its own.
 struct VmFrame {
     const CompiledChunk* chunk = nullptr;
     // This frame's instruction stream, pre-decomposed into data()/size().
@@ -235,27 +232,20 @@ struct VmFrame {
 
     // -- Module-body compilation (Stage 2) --------------------------------
     // True only for a frame pushed by Op::CallModule (bytecode_vm.cpp) --
-    // i.e. a NESTED module call made from within another already-compiled
-    // module body, where there's no native evalModularCall left around it
-    // to do the splice-vs-union post-processing. driveVm's own completion
-    // branch checks this to decide whether popping this frame should ALSO
-    // run Evaluator::spliceModuleChildren before resuming the caller.
-    // False for runCompiledModuleBody's own (bare) top-level frame -- its
-    // splice responsibility belongs to whatever NATIVE evalModularCall
-    // called Evaluator::evalUserModule in the first place, exactly
-    // mirroring runCompiledFunction's own bare/bracket-owned-by-caller
-    // split (see VmFrame's own doc comment above, and enterUserCall's
-    // skipDepthGuard).
+    // i.e. a module call made from within compiled code. driveVm's own
+    // completion branch checks this to decide whether popping this frame
+    // should ALSO run Evaluator::spliceModuleChildren before resuming the
+    // caller. False for runCompiledModuleBody's own (bare) top-level frame
+    // -- its tree accumulator belongs to its native caller (see VmFrame's
+    // own doc comment above, and enterUserCall's skipDepthGuard).
     bool ownsModuleSplice = false;
     // Evaluator::randsCallCount_ captured at THIS frame's own push time
-    // (mirrors evalModularCall's own `randsBefore` local) -- only
-    // meaningful when ownsModuleSplice is true; read back by
+    // -- only meaningful when ownsModuleSplice is true; read back by
     // spliceModuleChildren when this frame completes.
     std::uint64_t moduleRandsBefore = 0;
     // The ModularCall AST node this frame's own splice (if any) should
-    // stamp onto a synthetic ">1 spliced child" union-wrapper CSGNode --
-    // mirrors evalModularCall's own `&node` (csg_resolve.cpp). Only
-    // meaningful when ownsModuleSplice is true.
+    // stamp onto a synthetic ">1 spliced child" union-wrapper CSGNode.
+    // Only meaningful when ownsModuleSplice is true.
     const oscad::ASTNode* moduleSpliceCallNode = nullptr;
 
     // Whether callStack_.back() (at push time) genuinely IS this frame's
@@ -263,16 +253,15 @@ struct VmFrame {
     // frame to overwrite via recordTailCallHop. This is NOT the same
     // question as "does this frame own a vmCallBrackets_ entry to
     // release" (Evaluator::vmCallBrackets_, see its own push sites) --
-    // runCompiledFunction/runCompiledFunctionFromBound's own initial
-    // frame is bare (no entry of ITS own in vmCallBrackets_, since the
+    // runCompiledFunctionFromBound's own initial frame is bare (no entry of ITS own in vmCallBrackets_, since the
     // bracket belongs to the CALLER's enterUserCall, already active
     // before either function is even invoked) but callStack_.back() is
     // still correctly THIS call the moment either one starts running --
     // so a tail call made directly from a top-level compiled function's
     // own body must still be hop-eligible, exactly like a nested
     // pushBracketedCallFrame call. Only genuinely call-boundary-free
-    // pushes (runCompiledExprChunk, runCompiledAssignmentBlock, a
-    // parameter default's own nested frame) leave this false -- for
+    // pushes (runCompiledExprChunk, a parameter default's own nested
+    // frame) leave this false -- for
     // those, callStack_.back() (if anything) belongs to some unrelated
     // enclosing call, and recordTailCallHop must not touch it. Found via
     // BytecodeCompiler.ClosureWithDollarParameterNowCompilesToo: without
@@ -297,8 +286,7 @@ Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, co
 // bytecode_compiler.hpp) -- no parameters to bind, no defaults, never
 // itself a tail-hop target. `ctx` is used AS-IS, not derived via
 // callCtxFor -- a statement-context expression runs in the same scope as
-// the statement it belongs to, not a new call boundary, exactly like the
-// interpreter's own evalExpr(*node.expr, ctx) call it replaces. A call
+// the statement it belongs to, not a new call boundary. A call
 // made FROM within this expression to a compiled function still gets the
 // full explicit-frame-stack treatment (pushed by the shared driver) --
 // only THIS bare wrapper frame itself carries no callStack_/profiling
@@ -307,18 +295,15 @@ Value runCompiledExprChunk(Evaluator& ev, const CompiledChunk& chunk, EvalContex
 
 
 // Runs a compiled MODULE body (see tryCompileModuleBody, bytecode_
-// compiler.hpp) to completion -- the module-side analog of
-// runCompiledFunction/runCompiledFunctionFromBound. Pushes a single BARE
-// frame (ownsModuleSplice=false: this call's own splice responsibility
-// belongs to whichever NATIVE evalModularCall invoked
-// Evaluator::evalUserModule, which already pushed treeStack_'s own
-// accumulator before calling in here) and drives it; only a NESTED
-// Op::CallModule made from within its body gets its own bracket+splice
-// responsibility, pushed by the driver itself. `childCtx` is the fully
+// compiler.hpp), or a children-list chunk, to completion -- the module-side
+// analog of runCompiledFunctionFromBound. Pushes a single BARE frame
+// (ownsModuleSplice=false: the native caller -- evalChildren,
+// runUserModuleBody -- owns the treeStack_ accumulator its geometry lands
+// in) and drives it; only a NESTED Op::CallModule made from within its body
+// gets its own bracket+splice responsibility, pushed by the driver itself. `childCtx` is the fully
 // prepared child scope (parameters bound, $children/$parent_modules set,
-// defaults applied) -- see Evaluator::buildModuleChildCtx, which both
-// this entry point's caller (evalUserModule) and Op::CallModule's own
-// handler use to build it identically either way. No return value: a
+// defaults applied) for a module body -- see
+// Evaluator::buildModuleChildCtx -- or the statement list's own ctx. No return value: a
 // module body's whole effect is the side effect of whatever CSGNodes
 // landed in treeStack_ while it ran.
 void runCompiledModuleBody(Evaluator& ev, const CompiledChunk& chunk, EvalContext& childCtx);

@@ -116,8 +116,8 @@ std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBo
 // per-iteration combine step), reused by projection.cpp. Mirrors _combine.
 ColoredBody combineBodies(const std::vector<ColoredBody>& bodies);
 
-// The 3 tag modifiers -- registered in generateDispatch() only (evalModifier
-// doesn't consult resolveDispatch, see csg_resolve.cpp).
+// The 3 tag modifiers -- registered in generateDispatch() only (the
+// compiled modifier wrap never consults resolveDispatch).
 std::vector<ColoredBody> generateHighlight(Evaluator& ev, const CSGParams& params,
                                             const std::vector<std::unique_ptr<CSGNode>>& children,
                                             const oscad::ASTNode& node);
@@ -129,7 +129,7 @@ std::vector<ColoredBody> generateShowOnly(Evaluator& ev, const CSGParams& params
                                            const oscad::ASTNode& node);
 
 // children() -- registered in resolveDispatch()/generateDispatch() under
-// "children" like any other builtin, but evalModularCall specially splices
+// "children" like any other builtin, but callBuiltinModule specially splices
 // its resolved subtree (see csg_resolve.cpp) rather than wrapping it in its
 // own CSGNode, so generateChildren is never actually reached -- kept
 // registered anyway so a lookup for "children" is never a dispatch miss.

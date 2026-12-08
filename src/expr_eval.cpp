@@ -36,7 +36,7 @@ std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(s
 // hits a pair of nested elements that themselves aren't oscComparable --
 // mirrors Python's TypeError-caught-to-undef path one level down (no
 // "undefined operation" warning at that depth; only the top-level gate in
-// evalExpr's Greater/LessThan cases warns).
+// applyBinaryOp's Greater/LessThan cases warns).
 std::optional<bool> valueLess(const Value& a, const Value& b) {
     if (const bool* ba = std::get_if<bool>(&a)) return static_cast<int>(*ba) < static_cast<int>(std::get<bool>(b));
     if (const double* da = std::get_if<double>(&a)) return *da < std::get<double>(b);
@@ -267,9 +267,8 @@ std::optional<int> swizzleIndex(const std::string& member) {
 } // namespace
 
 // -- Shared binary/unary/index/member primitives --------------------------
-// Moved out of evalExpr's switch verbatim (see this method's own call sites
-// above): also called by the bytecode VM's generic BINARY_OP/UNARY_OP/INDEX/
-// MEMBER opcodes (bytecode_vm.cpp) so neither copy can drift from the other.
+// Called by the bytecode VM's generic BINARY_OP/UNARY_OP/INDEX/MEMBER
+// opcodes (bytecode_vm.cpp).
 
 Value Evaluator::applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value& b, const oscad::Position& pos) {
     using oscad::NodeKind;

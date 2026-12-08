@@ -45,14 +45,6 @@ TEST(Scoping, DollarVarAssignmentGoesToDynNotLet) {
     EXPECT_TRUE(ctx.dynExplicit->count("$fn")); // the script itself assigned it, not just seeded
 }
 
-// NOTE: OpenSCAD's "all assignments in a scope run before any geometry
-// statement" grouping (doc: "Assignment execution order") isn't
-// independently testable yet -- every non-Assignment statement kind is
-// still a no-op as of Phase 1 (see Evaluator::evalStatement), so there is
-// no observable side effect to distinguish "ran in source order" from "ran
-// in assignment-then-others order" until a later phase adds echo() or a
-// geometry statement.
-
 TEST(Scoping, SelfReferentialParameterDefaultDoesNotInfinitelyRecurse) {
     // `x = is_undef(x) ? 5 : x;` inside a module body assigns `x` in terms
     // of its own (not-yet-assigned) prior value -- must resolve via
@@ -114,8 +106,8 @@ TEST(Scoping, DollarArgUndeclaredByCalleeFunctionDoesNotLeakToCallerDyn) {
     // instead of copying it. bindArgs still writes ANY named argument into
     // `bound`, including one that doesn't match any of f's declared
     // parameters (this is how `$fn=64`-style call-site dynamic-scope
-    // overrides work generally) -- so the bound-argument loop in
-    // evalUserFunction writes "$fn" into child_ctx.dyn even though f()
+    // overrides work generally) -- so the bound-argument write puts
+    // "$fn" into child_ctx.dyn even though f()
     // never declared it. If dyn were actually aliased (not just
     // conditionally shared), that write would mutate the CALLER's own dyn
     // map in place, leaking $fn=99 out to sibling statements after f()
