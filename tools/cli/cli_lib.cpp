@@ -23,18 +23,22 @@ namespace oscadeval {
 
 namespace {
 
+// Any extension the library exports (exportExtensions()), never a list of
+// our own: a copy here once knew 7 of the library's 12 formats.
 std::string formatForPath(const std::string& explicitFormat, const std::string& outputPath) {
     if (!explicitFormat.empty()) return explicitFormat;
     std::string ext = std::filesystem::path(outputPath).extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (ext == ".stl") return "stl";
-    if (ext == ".obj") return "obj";
-    if (ext == ".off") return "off";
-    if (ext == ".3mf") return "3mf";
-    if (ext == ".ply") return "ply";
-    if (ext == ".wrl") return "wrl";
-    if (ext == ".x3d") return "x3d";
-    return "";
+    const auto& known = exportExtensions();
+    if (std::find(known.begin(), known.end(), ext) == known.end()) return "";
+    return ext.substr(1);
+}
+
+// "stl|obj|..." from exportExtensions(), for the usage line.
+std::string formatList() {
+    std::string s;
+    for (const std::string& ext : exportExtensions()) s += (s.empty() ? "" : "|") + ext.substr(1);
+    return s;
 }
 
 // --profile's tunables: which rows to keep (minSelf/minCalls thresholds)
@@ -250,7 +254,7 @@ int runCli(const std::vector<std::string>& args, std::istream& in, std::ostream&
         }
     }
     if (inputPath.empty() || outputPath.empty()) {
-        err << "usage: openscad-cpp-evaluator <input.scad> -o <output.{stl,obj,off,3mf,ply,wrl,x3d}> [--format stl|obj|off|3mf|ply|wrl|x3d] [--ascii-stl] "
+        err << "usage: openscad-cpp-evaluator <input.scad> -o <output> [--format " << formatList() << "] [--ascii-stl] "
                "[--profile FILENAME [--profile-format text|csv] [--profile-sort self|cumulative|calls|name] "
                "[--profile-min-self SECONDS] [--profile-min-calls N]] [--debug] [--strict-commas]\n";
         return 1;
