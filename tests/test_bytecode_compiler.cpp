@@ -2209,3 +2209,31 @@ TEST(BytecodeCompiler, UnknownReferencesRunCompiled) {
         expectRunsCompiled(code);
     }
 }
+
+// evalChildren called directly, outside any resolveTree() pass (a host or
+// a test), runs compiled too: the call is a pass of its own (AdHocPass).
+// It used to run interpreted, the per-pass chunk caches being off limits.
+TEST(BytecodeCompiler, EvaluationOutsideAResolvePassRunsCompiled) {
+    const std::string code = "a = 1 > 0 ? 2 : 3;\nb = [for (i = [0:1]) i > 0 ? a : 0];\necho(b);";
+    auto run = [&](bool vm, std::string* echoed) {
+        ScopedVm scoped(vm);
+        int stops = 0;
+        DebugHooks hooks;
+        hooks.debugHook = [&](int, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
+                              const DebugFramesFn&) {
+            if (exprLevel) ++stops;
+            return DebugAction{};
+        };
+        Evaluator ev([&](const std::string& m) { *echoed += m; }, nullptr, nullptr, hooks);
+        auto ast = parseSrc(code);
+        auto scope = oscad::buildScopes(ast);
+        EvalContext ctx = EvalContext::makeRoot(scope.get());
+        ev.evalChildren(ast, ctx);
+        return stops;
+    };
+    std::string interpreted, compiled;
+    EXPECT_GT(run(false, &interpreted), 0);
+    EXPECT_EQ(run(true, &compiled), 0);
+    EXPECT_EQ(interpreted, "ECHO: [0, 2]");
+    EXPECT_EQ(compiled, interpreted);
+}

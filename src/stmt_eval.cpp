@@ -366,6 +366,8 @@ void Evaluator::warnReassignment(const Reassignment& r) {
 }
 
 void Evaluator::evalChildren(const std::vector<const oscad::ASTNode*>& childrenIn, EvalContext& ctx) {
+    // Before mergedStatementList: `children` points into a per-pass cache.
+    AdHocPass adHocPass(*this);
     const std::vector<const oscad::ASTNode*>& children = mergedStatementList(childrenIn);
     // Whole-LIST compile first (see tryRunCompiledChildren's own doc
     // comment, evaluator.hpp) -- tries the FULL `children` as one chunk

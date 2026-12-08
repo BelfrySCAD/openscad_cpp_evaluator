@@ -44,7 +44,8 @@ void Evaluator::flattenNestedLiterals(CompiledChunk& chunk) {
 }
 
 Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContext& ctx) {
-    if (!useBytecodeVm() || !inResolvePass_) return evalExpr(node, ctx);
+    if (!useBytecodeVm()) return evalExpr(node, ctx);
+    AdHocPass adHocPass(*this);
     auto it = stmtExprChunkCache_.find(&node);
     if (it == stmtExprChunkCache_.end()) {
         it = stmtExprChunkCache_.emplace(&node, tryCompileStatementExpr(node, scopeOfNode(node), scopeTable_, coverage_)).first;
@@ -63,7 +64,8 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
 
 bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::ASTNode*>& assignments,
                                                EvalContext& ctx) {
-    if (assignments.empty() || !useBytecodeVm() || !inResolvePass_) return false;
+    if (assignments.empty() || !useBytecodeVm()) return false;
+    AdHocPass adHocPass(*this);
     auto* first = static_cast<const oscad::Assignment*>(assignments.front());
     auto it = assignBlockChunkCache_.find(first);
     if (it == assignBlockChunkCache_.end()) {
@@ -80,7 +82,8 @@ bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::AST
 }
 
 bool Evaluator::tryRunCompiledChildren(const std::vector<const oscad::ASTNode*>& children, EvalContext& ctx) {
-    if (children.empty() || !useBytecodeVm() || !inResolvePass_) return false;
+    if (children.empty() || !useBytecodeVm()) return false;
+    AdHocPass adHocPass(*this);
     const CompiledChunk* chunk = lookupOrCompileChildrenListChunk(children);
     if (!chunk) return false;
     runCompiledModuleBody(*this, *chunk, ctx);

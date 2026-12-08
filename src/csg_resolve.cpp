@@ -29,6 +29,13 @@ private:
 };
 } // namespace
 
+void Evaluator::clearPassCaches() {
+    stmtExprChunkCache_.clear();
+    assignBlockChunkCache_.clear();
+    childrenListChunkCache_.clear();
+    mergedListCache_.clear();
+}
+
 void Evaluator::setTreeDepthOrThrow(CSGNode& node, const oscad::ASTNode& errNode) {
     int maxChildDepth = 0;
     for (const auto& c : node.children) maxChildDepth = std::max(maxChildDepth, c->treeDepth);
@@ -294,10 +301,7 @@ std::vector<std::unique_ptr<CSGNode>> Evaluator::resolveTreeImpl(const NodeList&
     // comment already claimed this -- it just wasn't actually done; a
     // real, pre-existing gap, fixed here alongside childrenListChunkCache_
     // getting the same treatment from day one.
-    stmtExprChunkCache_.clear();
-    assignBlockChunkCache_.clear();
-    childrenListChunkCache_.clear();
-    mergedListCache_.clear();
+    clearPassCaches();
     ResolvePassGuard resolvePassGuard(inResolvePass_);
     evalChildren(nodes, ctx);
     std::vector<std::unique_ptr<CSGNode>> tree = std::move(treeStack_.back());

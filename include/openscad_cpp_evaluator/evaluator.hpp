@@ -1417,11 +1417,10 @@ private:
     // resolve.cpp) clears this at the start of every top-level resolveTree()/
     // evaluate() call (bounds staleness to "within one render pass" even
     // when a host reuses one Evaluator across separate, re-parsed renders),
-    // and evalExprMaybeCompiled only reads/writes it at all while
-    // inResolvePass_ is true (bounds it away entirely for any direct
-    // evalExpr()-family call made outside a resolveTree()/evaluate() pass --
-    // exactly the ad-hoc/test-helper shape above, which has no pass
-    // boundary to tie cache validity to in the first place).
+    // and a direct evalExpr()-family call made outside a resolveTree()/
+    // evaluate() pass -- exactly the ad-hoc/test-helper shape above -- is
+    // made a pass of its own (AdHocPass), emptying the cache on the way in
+    // and out.
     std::unordered_map<const oscad::Expression*, std::optional<CompiledChunk>> stmtExprChunkCache_;
 
     // Assignment-BLOCK chunks (see tryCompileAssignmentBlock's own doc
@@ -1503,6 +1502,34 @@ private:
     // whether evalExprMaybeCompiled's cache is safe to touch right now.
     const oscad::ScopeTable* scopeTable_ = nullptr;
     bool inResolvePass_ = false;
+    // The per-pass chunk caches (stmtExprChunkCache_ and friends), emptied
+    // at the start of every pass.
+    void clearPassCaches();
+    // Outside a resolve pass (a host or test calling an evalExpr()-family
+    // entry point directly) the outermost call is a pass of its own: the
+    // per-pass caches are emptied on the way in and out, so nothing
+    // compiled for that call's AST outlives it, and compiled code runs
+    // there as it does in a real pass.
+    struct AdHocPass {
+        explicit AdHocPass(Evaluator& ev) : ev_(ev), active_(!ev.inResolvePass_) {
+            if (active_) {
+                ev_.clearPassCaches();
+                ev_.inResolvePass_ = true;
+            }
+        }
+        ~AdHocPass() {
+            if (active_) {
+                ev_.inResolvePass_ = false;
+                ev_.clearPassCaches();
+            }
+        }
+        AdHocPass(const AdHocPass&) = delete;
+        AdHocPass& operator=(const AdHocPass&) = delete;
+
+    private:
+        Evaluator& ev_;
+        bool active_;
+    };
 
     // True only while evalRenderExpr (or the VM's Kind::Measure bracket) is
     // building geometry for a render() EXPRESSION -- geometry that is
