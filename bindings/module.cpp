@@ -2,7 +2,7 @@
 //
 // Runs the canonical parse -> resolveUseScopes -> Evaluator::evaluate ->
 // toRenderableBodies pipeline (mirroring tools/cli/cli_lib.cpp) and returns
-// each body's mesh as raw numpy arrays plus batched echo/warning output.
+// each body's mesh as raw numpy arrays plus the echo/warning output (handed to echo_fn during the run when one is given).
 // The mesh boundary is arrays-only by design: the app's pip `manifold3d`
 // module and this binding's own statically-linked Manifold are distinct C++
 // types that must never exchange objects.
@@ -11,6 +11,7 @@
 // invoked during that window only push_back into a std::vector (no Python),
 // so they need no reacquire. numpy/dict building happens after, GIL held.
 
+#include <chrono>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -562,7 +563,7 @@ private:
 nb::object evaluate(const std::string& path, nb::dict viewportParams,
                      std::shared_ptr<oscadeval::ManifoldCache> manifoldCache, bool profile,
                      bool generate, bool strictCommas, bool coverage, bool keepMinuendColor,
-                     double flatPreviewHeight, CancelSignal* cancelSignal) {
+                     double flatPreviewHeight, CancelSignal* cancelSignal, nb::object echoFn) {
     std::unordered_map<std::string, oscadeval::Value> vp = toViewportParams(viewportParams);
 
     std::vector<oscadeval::ColoredBody> bodies;
@@ -579,7 +580,32 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
     nb::object dynExplicit;
     {
         nb::gil_scoped_release rel;
-        auto logFn = [&echoes](const std::string& m) { echoes.push_back(m); };
+        // With echo_fn, messages reach it DURING the run, so a host shows
+        // output as it comes and can stop a render by raising from it (the
+        // exception unwinds evaluate() like any other). Not one call per
+        // message: each would take the GIL, and with the host's UI thread
+        // busy that handoff cost 5.8 s for a 60,000-warning flood (42 ms
+        // batched). So messages are buffered and handed over at most every
+        // 50 ms -- from the next message, or from the evaluator's next
+        // checkpoint (every statement, loop pass, 1024 VM instructions or
+        // top-level geometry node), so a burst followed by slow work still
+        // arrives within 50 ms. Without echo_fn, everything is returned at
+        // the end. Not time_point::min(): `now - min` overflows.
+        auto lastFlush = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        auto flush = [&echoes, &echoFn, &lastFlush]() {
+            if (echoes.empty() || echoFn.is_none()) return;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastFlush < std::chrono::milliseconds(50)) return;
+            lastFlush = now;
+            std::vector<std::string> batch;
+            batch.swap(echoes);
+            nb::gil_scoped_acquire g;
+            for (const std::string& s : batch) echoFn(s);
+        };
+        auto logFn = [&echoes, &flush](const std::string& m) {
+            echoes.push_back(m);
+            flush();
+        };
         try {
             // Constructed on the parsing thread, which is the one whose
             // thread-local mode StrictCommaScope sets -- a flag flipped from
@@ -592,6 +618,7 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
             oscadeval::Evaluator ev(logFn, nullptr, manifoldCache, oscadeval::DebugHooks{}, profile, coverage);
             ev.keepMinuendColor = keepMinuendColor;
             if (cancelSignal) ev.setCancelFlag(cancelSignal->flag());
+            if (!echoFn.is_none()) ev.setCheckpointHook(flush);
             ev.setUsedFileGlobals(used.usedFileGlobals);
             oscadeval::EvalContext ctx = oscadeval::EvalContext::makeRoot(used.rootScope.get());
             std::vector<oscadeval::ColoredBody> raw = ev.evaluate(used.processedNodes, ctx, vp, generate);
@@ -609,6 +636,8 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
                 nb::gil_scoped_acquire g; // building Python objects needs the GIL back
                 std::tie(dyn, dynExplicit) = dynStateToPy(ctx);
             }
+        } catch (nb::python_error&) {
+            throw; // raised by echo_fn: the caller gets its own exception back
         } catch (const std::exception& e) {
             // `echoes` is a local, so letting this unwind past here loses
             // every echo and warning the script produced BEFORE it failed --
@@ -622,6 +651,10 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
             // since args[0] is still the formatted diagnostic.
             nb::gil_scoped_acquire g;
             nb::list partial;
+            if (!echoFn.is_none()) {
+                for (const std::string& s : echoes) echoFn(s);
+                echoes.clear();
+            }
             for (const std::string& s : echoes) partial.append(s);
             nb::object args = nb::make_tuple(nb::str(e.what()), partial);
             PyErr_SetObject(PyExc_RuntimeError, args.ptr());
@@ -630,6 +663,10 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
     }
 
     nb::list echoList;
+    if (!echoFn.is_none()) {
+        for (const std::string& s : echoes) echoFn(s);
+        echoes.clear();
+    }
     for (const std::string& s : echoes) echoList.append(s);
     auto geom = std::make_shared<Geometry>();
     geom->bodies = std::move(exportBodies);
@@ -1058,6 +1095,7 @@ NB_MODULE(_openscad_cpp_evaluator, m) {
           nb::arg("profile") = false, nb::arg("generate") = true, nb::arg("strict_commas") = false,
           nb::arg("coverage") = false, nb::arg("keep_minuend_color") = false,
           nb::arg("flat_preview_height") = oscadeval::kTopLevel2dHeight, nb::arg("cancel_signal") = nullptr,
+          nb::arg("echo_fn") = nb::none(),
           "Evaluate a .scad file; return (bodies, echoes, id_to_node, csg_tree, profile_result, dyn, dyn_explicit, "
           "geometry, coverage_result).\n"
           "coverage=True records which statements, branch arms and bodies ran: coverage_result is a dict "

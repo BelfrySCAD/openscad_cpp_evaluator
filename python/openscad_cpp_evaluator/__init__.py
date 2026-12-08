@@ -546,7 +546,8 @@ class Evaluator:
 
     Unlike the Python evaluator (which took a pre-parsed AST), `evaluate`
     takes a source file PATH -- the C++ backend parses internally. echo/
-    warning output is batched and replayed through `echo_fn` after the run.
+    warning output goes to `echo_fn` as it happens; raising from it stops
+    the run, and evaluate() raises EvalError with that exception's text.
 
     `manifold_cache`: opt-in ManifoldCache (see manifold_cache.hpp), shared
     across evaluate() calls on possibly-different Evaluator instances --
@@ -659,7 +660,7 @@ class Evaluator:
                  dyn_explicit, geometry, coverage_result) = _ext.evaluate(
                     source_path, vp, self._manifold_cache, self._profile, generate,
                     strict_commas, self._coverage, self._keep_minuend_color,
-                    self._flat_preview_height, self._cancel_signal)
+                    self._flat_preview_height, self._cancel_signal, self._echo_fn)
                 # The evaluated bodies, still on the C++ side. Stashed like
                 # csg_tree/profile_result rather than returned, so
                 # evaluate()'s own 2-tuple result is unchanged -- callers
@@ -667,9 +668,6 @@ class Evaluator:
                 # to export_model(); see its docstring for why export does
                 # not just rebuild from the arrays the renderer gets.
                 self.geometry = geometry
-                if self._echo_fn:
-                    for line in echoes:
-                        self._echo_fn(line)
                 self.csg_tree = csg_tree
                 self.profile_result = profile_result
                 self.coverage_result = coverage_result
@@ -678,16 +676,10 @@ class Evaluator:
         except EvalError:
             raise
         except Exception as e:  # ParseError/EvalError from C++ arrive as RuntimeError
-            # The binding attaches whatever the script echoed before it failed
-            # as args[1] (see bindings/module.cpp). Replay it first: a failed
-            # run's own output is the most useful thing it produced, and
-            # dropping it means the console shows the error with none of the
-            # context that led to it.
+            # The binding attaches what the script echoed before it failed as
+            # args[1]; echo_fn, when there is one, has had it already.
             args = getattr(e, "args", ())
             if len(args) == 2 and isinstance(args[1], list):
-                if self._echo_fn:
-                    for line in args[1]:
-                        self._echo_fn(line)
                 raise EvalError(str(args[0])) from e
             raise EvalError(str(e)) from e
         bodies = bodies_from_dicts(body_dicts)

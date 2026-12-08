@@ -779,12 +779,18 @@ public:
     // script from its echo callback, so one that printed nothing ran to
     // completion however long that took (#554). Sticky: never cleared here.
     void setCancelFlag(std::shared_ptr<std::atomic<bool>> flag) { cancel_ = std::move(flag); }
+    // Called at every one of those same checkpoints, on the evaluating
+    // thread, so it may throw to stop the run. Runs at every statement:
+    // keep it to a branch when there is nothing to do. The Python binding
+    // uses it to hand buffered echo output to the host mid-run.
+    void setCheckpointHook(std::function<void()> fn) { checkpoint_ = std::move(fn); }
     void checkCancel() const {
         if (cancel_ && cancel_->load(std::memory_order_relaxed)) throw EvalError("Render cancelled");
+        if (checkpoint_) checkpoint_();
     }
     // The VM's per-instruction form: one relaxed load per 1024 instructions.
     void pollCancel() {
-        if (cancel_ && (++cancelTicks_ & 0x3FF) == 0) checkCancel();
+        if ((cancel_ || checkpoint_) && (++cancelTicks_ & 0x3FF) == 0) checkCancel();
     }
 
     // Checks whether a debug pause should happen at `node` (via the
@@ -1844,6 +1850,7 @@ private:
     std::shared_ptr<std::atomic<bool>> fastContinueInterrupt_;
     // See setCancelFlag. nullptr (the default): nothing can cancel.
     std::shared_ptr<std::atomic<bool>> cancel_;
+    std::function<void()> checkpoint_; // see setCheckpointHook
     unsigned cancelTicks_ = 0;
     // The root EvalContext resolveTree() was called with -- lets
     // checkDebug()'s locals snapshot fall back to top-level script

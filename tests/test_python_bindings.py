@@ -462,6 +462,41 @@ def test_evaluate_generate_false_skips_geometry(tmp_path):
     assert ev2.csg_tree != []
 
 
+def test_echo_fn_is_called_during_the_run_and_can_stop_it(tmp_path):
+    """echo_fn gets messages while the run is going, not replayed after it,
+    so raising from it stops the run there. A host's "stop after N
+    warnings" relies on it. The two echoes come back to back, so the
+    second is only handed over early if a checkpoint during the slow
+    geometry flushes it. Timed against the same run left to finish, since
+    stopping at the end would see the same two messages."""
+    import time
+    import pytest
+    from openscad_cpp_evaluator import Evaluator, EvalError
+
+    src = tmp_path / "two.scad"
+    src.write_text('echo("first");\necho("second");\nfor (i = [0:300]) translate([i, 0, 0]) sphere(1, $fn = 64);\n'
+                   'echo("third");\n')
+
+    t0 = time.perf_counter()
+    Evaluator(echo_fn=lambda m: None).evaluate(str(src), {})
+    full = time.perf_counter() - t0
+
+    seen = []
+
+    def echo(msg):
+        seen.append(msg)
+        if len(seen) == 2:
+            raise RuntimeError("stop here")
+
+    ev = Evaluator(echo_fn=echo)
+    t0 = time.perf_counter()
+    with pytest.raises(EvalError, match="stop here"):
+        ev.evaluate(str(src), {})
+    stopped = time.perf_counter() - t0
+    assert seen == ['ECHO: "first"', 'ECHO: "second"']
+    assert stopped < full / 2, (stopped, full)
+
+
 def test_evaluate_generate_false_still_reports_script_errors(tmp_path):
     """Resolve-only is still a real check: a script that fails, fails."""
     import pytest
