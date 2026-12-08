@@ -369,13 +369,36 @@ TEST(BytecodeCompiler, ListComprehensionCases) {
 // Phase 2b (Op::MakeClosure) then made the CONTAINING function compilable
 // even when it creates a closure that escapes (returned, stored, passed on)
 // -- previously ANY FunctionLiteral referencing enclosing state bailed the
-// whole container, unconditionally, since Op::LOAD_UPVALUE's live-call-
-// stack walk (findUpvalue) can only resolve a still-active call frame,
-// never survive past it. Op::MakeClosure instead snapshots the exact
+// whole container, unconditionally, since Op::LOAD_UPVALUE then read a
+// still-active call frame's slots and could not survive past it. Op::MakeClosure instead snapshots the exact
 // values a literal needs into a real TrailView<Value> at the moment of
 // creation (see bytecode.hpp's own doc comment), reusing Closure::
 // capturedLet/callCtxFor's existing capture-rooting unchanged. The
 // closure's own body is compiled separately (lookupCompiledLiteralChunk).
+
+TEST(BytecodeCompiler, NestedClosuresCaptureAsOpenScadDoes) {
+    // Captures two and three levels up, closures made in a loop, a closure
+    // run inside an unrelated function (which must not see the caller's
+    // locals), a recursive chain of closures, a module body, and a
+    // shadowed parameter. Expected output is OpenSCAD 2026.11-RC1's.
+    EXPECT_EQ(runCapturingEcho(
+                  "function f(a) = let(g = function(x) let(h = function(y) a + x + y) h) g;\n"
+                  "echo(f(100)(10)(1));\n"
+                  "function k(a) = let(b = a * 2, g = function(x) let(h = function(y) [a, b, x, y]) h(3)) g(5);\n"
+                  "echo(k(7));\n"
+                  "function m(a) = [for (i = [0:2]) function(y) a + i + y];\n"
+                  "echo([for (fn = m(10)) fn(100)]);\n"
+                  "function pass(fn, a) = fn(1);\n"
+                  "function outer(a) = pass(function(x) a + x, 999);\n"
+                  "echo(outer(5));\n"
+                  "function rec(n, acc) = n == 0 ? acc : rec(n - 1, function(x) acc(x) + n);\n"
+                  "echo(rec(4, function(x) x)(0));\n"
+                  "module mm(a) { b = a + 1; g = function(x) let(h = function(y) a + b + x + y) h(1); echo(g(10)); }\n"
+                  "mm(100);\n"
+                  "function shadow(a) = let(g = function(a) let(h = function(y) a + y) h(1)) g(50);\n"
+                  "echo(shadow(7));\n"),
+              "ECHO: 111\nECHO: [7, 14, 5, 3]\nECHO: [110, 111, 112]\nECHO: 6\nECHO: 10\nECHO: 212\nECHO: 51");
+}
 
 TEST(BytecodeCompiler, ClosureCapturesParameterAndIsCalledDirectly) {
     EXPECT_EQ(runCapturingEcho("function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));"), "ECHO: 15");
@@ -521,8 +544,8 @@ TEST(BytecodeCompiler, MultiLevelCurriedClosureInvocationRunsCompiled) {
     // separate invocation (not inline within f_1arg's own call, the way a
     // single-level closure's capture always does), so its own captures
     // (bubbled up from `f_1arg` at compile time) are no longer local to
-    // whatever frame happens to be running -- they resolve via
-    // Evaluator::findUpvalue/`ctx.let_`, not `slots` directly. A wrong
+    // whatever frame happens to be running -- they resolve via `ctx.let_`,
+    // not `slots` directly. A wrong
     // result here is exactly what a missed/misdirected capture read would
     // produce.
     EXPECT_EQ(runCapturingEcho("function f_1arg(target_func) = function(a) a==undef? function(x) target_func(x) : "

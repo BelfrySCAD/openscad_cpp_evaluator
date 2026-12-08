@@ -124,10 +124,10 @@ enum class Op {
     CheckIterLimit,
 
     // -- Closures/upvalues (Phase 2) --------------------------------------
-    // a = index into CompiledChunk::upvalues. At runtime, searches the live
-    // call stack (Evaluator::findUpvalue) for a still-active call of the
-    // upvalue's own target declaration and reads that call's own slot --
-    // undef if that call already returned. Never needs a STORE counterpart:
+    // a = index into CompiledChunk::upvalues. At runtime, reads the name
+    // from `ctx.let_`, where the closure's captures were copied when it was
+    // made (values never change, so the copy is as good as the live slot).
+    // Never needs a STORE counterpart:
     // a captured variable is always a parameter/let-binding of some
     // ENCLOSING, already-executing call, and nothing this phase compiles
     // ever writes back into an enclosing call's own slot (let/ListCompLet
@@ -795,12 +795,11 @@ struct CompiledChunk {
 
     // An upvalue read (see Op::LoadUpvalue): `targetDecl` is the enclosing
     // FunctionDeclaration/FunctionLiteral this chunk was lexically nested
-    // inside AT COMPILE TIME (matched at runtime via Evaluator::
-    // findUpvalue's exact-identity search over the live call stack, the
-    // same identity CallStackFrame::declNode is stamped with), `slot` is
-    // that declaration's own slot number for the captured variable. `name`
-    // is that same variable's source name -- unused by Op::LoadUpvalue
-    // itself, needed by Op::MakeClosure's ClosureSite (below), which builds
+    // inside AT COMPILE TIME, `slot` is
+    // that declaration's own slot number for the captured variable (read
+    // directly when the closure is made in that declaration's own frame).
+    // `name` is the variable's source name: Op::LoadUpvalue reads it from
+    // `ctx.let_`, and Op::MakeClosure's ClosureSite (below) builds
     // a NAME-keyed captured environment (Closure::capturedLet is a
     // TrailView<Value>, looked up by name at invocation time, exactly like
     // every other escaping closure) rather than a slot-indexed one.
@@ -835,7 +834,7 @@ struct CompiledChunk {
     // that running chunk's own `slots` array whenever `targetDecl` matches
     // its own declaration -- and, when it doesn't (a capture bubbled up
     // from an even-more-deeply-nested literal), against the enclosing
-    // frame via Evaluator::findUpvalue or, failing that, `ctx.let_`
+    // frame's `ctx.let_`
     // (rooted at that OUTER closure's own capturedLet whenever it's itself
     // an escaped invocation) -- regardless of how many literal-within-
     // literal levels `node` was originally nested through in the source.

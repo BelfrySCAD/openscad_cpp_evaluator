@@ -54,17 +54,10 @@ TEST(TailCalls, MutualTailRecursionAtDepthDoesNotOverflowTheNativeStack) {
 
 TEST(TailCalls, ClosureNestedTailCallFallsBackToRealRecursionAndStillResolves) {
     // g's own tail call is lexically nested inside make's body -- a
-    // closure over `x`. The VM's tail call must NOT trampoline this hop
-    // (callCtxFor's usedChildCtx==true): this port's closure lookup
-    // (findUpvalue) walks CallStackFrame::upvalueParent as an index chain
-    // across distinct call-stack slots, and collapsing this into the
-    // trampoline's single mutated frame would make that frame's own
-    // upvalueParent point at itself, looping findUpvalue forever the first
-    // time such a closure reads an ancestor two or more levels up. This is
-    // a permanent regression guard for that hazard, not a hypothetical --
-    // caught for real during development (this exact script came back
-    // "undef" instead of 15 before a related EvalContext lifetime bug was
-    // also fixed).
+    // closure over `x`. The VM's tail call does not reuse the frame for
+    // this hop (callCtxFor's usedChildCtx==true, so isolatedCallCtxFor
+    // refuses). This script once came back "undef" instead of 15 through
+    // an EvalContext lifetime bug.
     const std::string script = "function make(x) = let(g = function(y) y + x) g(5);\necho(make(10));";
     EXPECT_EQ(runCapturingEcho(script), "ECHO: 15");
 }

@@ -256,8 +256,7 @@ private:
 
 // One level of compile-time lexical nesting a FunctionLiteral being
 // compiled can capture a free variable from -- `decl` is that level's own
-// declaration identity (matches what CallStackFrame::declNode is stamped
-// with at runtime, for Evaluator::findUpvalue's exact-match search),
+// declaration identity,
 // `scope` is that level's own CompileScope AS OF THE POINT the nested
 // literal appears (a pointer into a still-live stack frame -- the whole
 // enclosing chain is only ever used synchronously, during the single
