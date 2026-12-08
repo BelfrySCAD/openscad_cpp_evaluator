@@ -109,28 +109,14 @@ public:
     // mirroring evalModularCall's own local of the same name.
     std::uint64_t randsCallCount() const { return randsCallCount_; }
 
-    // Dispatches on node.kind() (switch, not a visitor -- matches
-    // openscad_cpp_parser's own dispatch convention). Throws
-    // std::logic_error for a NodeKind not yet implemented by this phase
-    // (a builtin/unknown function call -- math/string/type-check builtins
-    // land in Phase 5) rather than silently returning undef -- "not yet
-    // supported" should fail loudly, not produce a plausible-looking wrong
-    // answer.
-    Value evalExpr(const oscad::Expression& node, EvalContext& ctx);
 
-    // Statement-context sibling of evalExpr -- same result for every input,
-    // just a possibly-compiled path for a STATEMENT-level expression
-    // (assignment RHS, if/for condition, module-call or echo()/assert()
-    // argument) instead of module/top-level code's ordinary AST walk. Not a
-    // new evaluation semantics: looks up (compiling and caching on first
-    // use, see stmtExprChunkCache_/tryCompileStatementExpr) a bytecode
-    // chunk for `node`, runs it via runCompiledExprChunk when the VM is on
-    // AND a resolveTree()/evaluate() pass is actually active
-    // (inResolvePass_ -- see stmtExprChunkCache_'s own doc comment for why
-    // caching outside one is unsafe) -- falling straight back to
-    // evalExpr(node, ctx) otherwise. Compilation failing, the VM being off,
-    // or no active pass are all silently equivalent to "just interpret
-    // it," same as functions' own fallback.
+    // Evaluates one expression on its own (a builtin's argument, a
+    // parameter default, a file global): looks up (compiling and caching
+    // on first use, see stmtExprChunkCache_/tryCompileStatementExpr) a
+    // bytecode chunk for `node` and runs it via runCompiledExprChunk.
+    // Outside a resolveTree()/evaluate() pass the call is a pass of its own
+    // (AdHocPass). A compile the VM cannot do is an internal error
+    // (cannotCompile).
     Value evalExprMaybeCompiled(const oscad::Expression& node, EvalContext& ctx);
 
     // The run's ScopeTable, latched from the EvalContext handed to
@@ -274,10 +260,6 @@ public:
     // Op::PopBuiltinWrap's Kind::Measure branch.
     Value measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, const oscad::ASTNode& node);
 
-    // evalExpr's arm for `render() { ... }` in expression position. Pushes
-    // its own treeStack_ frame, resolves the children into it, then hands
-    // the frame to measureCsgSubtree and discards it.
-    Value evalRenderExpr(const oscad::RenderExpression& node, EvalContext& ctx);
 
     // render_module("name", args...): runs the user module `name`, looked up
     // from the call site's scope, with the remaining arguments, and returns
@@ -623,14 +605,6 @@ public:
     // in the source. This warns for a literal the first time it is
     // evaluated or compiled, and never again for that literal.
     void warnUndefinedEscapes(const oscad::StringLiteral& lit, int count);
-    // let() keeps the FIRST binding of a repeated name: OpenSCAD evaluates
-    // the later right-hand side, warns with its value, and discards it.
-    // assert(), interpreted: the condition first, and only on failure the
-    // message and any other argument -- see the definition (stmt_eval.cpp)
-    // for why this deliberately diverges from OpenSCAD. `maybeCompiled`
-    // picks evalExprMaybeCompiled (statement form) over evalExpr.
-    void evalAssert(const std::vector<std::unique_ptr<oscad::Argument>>& arguments, const oscad::ASTNode& node,
-                    EvalContext& ctx, bool maybeCompiled);
     // The unexpected-argument warnings, which a passing assert still prints.
     void warnAssertArgs(const std::vector<std::unique_ptr<oscad::Argument>>& arguments, const AssertLayout& layout);
     // A failed (or condition-less) assert, once every non-condition argument
@@ -925,96 +899,20 @@ private:
     // Marks every cached descendant of `node` used, for keep_renders.
     void touchCachedDescendants(CSGNode& node);
 
-    // Evaluates one top-level element of a `[...]` list literal (a plain
-    // expression, or one of the 6 list-comprehension clause kinds --
-    // for/c-for/let/if/if-else/each), appending whatever it contributes to
-    // `out`. Mirrors the reference's _eval_list_comp's per-element
-    // dispatch. `evalListLiteral` calls this once per top-level element;
-    // `evalListCompBody` (a clause's own *body*, which can itself be
-    // another clause -- e.g. `for(i=...) if(cond) x` -- or a nested `[...]`
-    // literal) is the recursive counterpart, mirroring the reference's
-    // separate _eval_list_comp/_eval_list_comp_body pair exactly (their
-    // wrapping rules genuinely differ -- see each one's own body).
-    void evalListElement(const oscad::ASTNode& elem, EvalContext& ctx, std::vector<Value>& out);
-    std::vector<Value> evalListCompBody(const oscad::ASTNode& body, EvalContext& ctx);
-    Value evalListLiteral(const oscad::ListComprehension& node, EvalContext& ctx);
-    Value evalRangeLiteral(const oscad::RangeLiteral& node, EvalContext& ctx);
-    Value evalFunctionCall(const oscad::PrimaryCall& node, EvalContext& ctx);
-    Value evalLetExpr(const oscad::LetOp& node, EvalContext& ctx);
-    Value evalEchoExpr(const oscad::EchoOp& node, EvalContext& ctx);
-    Value evalAssertExpr(const oscad::AssertOp& node, EvalContext& ctx);
-    Value evalProfileTimeExpr(const oscad::ProfileTimeOp& node, EvalContext& ctx);
-    void bindLetName(EvalContext& ctx, const std::string& name, const Value& v);
 
-    // Bracketed public in place: Stage 2's Op::NativeStatement
-    // (bytecode_vm.cpp, a separate translation unit) needs it directly to
-    // run one native-passthrough statement from inside an otherwise-
-    // compiled module body -- exactly the same dispatch evalChildren's own
-    // per-statement loop already does.
-public:
-    void evalStatement(const oscad::ASTNode& node, EvalContext& ctx);
-private:
     void evalAssignment(const oscad::Assignment& node, EvalContext& ctx);
-    // Tries to compile+run `assignments` (evalChildren's own leading
-    // assignment-run, stmt_eval.cpp) as ONE chunk via
-    // tryCompileAssignmentBlock/runCompiledAssignmentBlock -- see their own
-    // doc comments (bytecode_compiler.hpp/bytecode_vm.hpp) and
-    // assignBlockChunkCache_'s, above. Returns false (nothing run, `ctx`
-    // untouched) whenever compiling/running the WHOLE batch this way isn't
-    // possible or eligible right now, so the caller can fall back to its
-    // existing per-statement loop -- exactly evalExprMaybeCompiled's own
-    // "silently equivalent to interpreting it" contract, just for a whole
-    // block instead of one leaf expression.
-    bool tryRunCompiledAssignmentBlock(const std::vector<const oscad::ASTNode*>& assignments, EvalContext& ctx);
-    // Same contract as tryRunCompiledAssignmentBlock, above, but for
-    // evalChildren's own FULL `children` list (not just its leading
-    // assignment run) -- see tryCompileChildrenList's own doc comment
-    // (bytecode_compiler.hpp) for why every evalChildren() call site
-    // tries this FIRST now, including a builtin module's own children
-    // (translate()/union()/etc.) and a for-loop's/let-block's body, not
-    // just module/top-level bodies. `ctx` is used directly (not a scoped
-    // child), matching runCompiledModuleBody's own contract -- a
-    // children-list chunk's own writes (assignments, $-vars) must persist
-    // into the caller's scope exactly the way the native per-statement
-    // loop's own writes already do.
-    bool tryRunCompiledChildren(const std::vector<const oscad::ASTNode*>& children, EvalContext& ctx);
 public:
-    // The cache-lookup half of tryRunCompiledChildren, shared with
+    // A statement list's compiled chunk, shared by evalChildren and
     // Op::CallChildren's runtime handler (bytecode_vm.cpp, a free
     // function -- public for the same no-friend-declaration reasoning as
-    // vmCallStack_/treeStack_). Returns the eligible compiled chunk for
-    // `children` or nullptr. Caller owns the
+    // vmCallStack_/treeStack_). Never null. Caller owns the
     // inResolvePass_ gate -- the pass gate is load-bearing
     // (childrenListChunkCache_ is pass-scoped, see its own doc comment),
     // not defensive.
     const CompiledChunk* lookupOrCompileChildrenListChunk(const std::vector<const oscad::ASTNode*>& children);
 private:
-    void evalModularCall(const oscad::ModularCall& node, EvalContext& ctx);
-    void evalFor(const oscad::ModularFor& node, EvalContext& ctx);
-    void evalLetBlock(const oscad::ModularLet& node, EvalContext& ctx);
-    void evalAssertStatement(const oscad::ModularAssert& node, EvalContext& ctx);
-    void evalIntersectionForNode(const oscad::ModularIntersectionFor& node, EvalContext& ctx);
-    void doEcho(const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx);
 
-    // Shared by the 3 tag-modifier wrappers (#/%/!) -- ModularModifierDisable
-    // (*) never calls this, it's a pure no-op (its child is never
-    // evaluated at all, matching the reference exactly). `kind` is
-    // "highlight"/"background"/"show_only", looked up in generateDispatch()
-    // the same way a ModularCall's own name is.
-    void evalModifier(const oscad::ModuleInstantiation& child, const oscad::ASTNode& wrapperNode,
-                       const std::string& kind, EvalContext& ctx);
 
-    // Shared push/resolve/pop/build-node sequence behind evalModularCall,
-    // evalModifier, and evalIntersectionForNode: pushes a fresh treeStack_
-    // frame, runs `resolveBody` (whose own recursive evalChildren/
-    // evalStatement calls populate that frame as a side effect), pops it
-    // as this node's `children`, builds the CSGNode, and appends it to
-    // whatever frame is now on top (the parent's). Exception-safe: a frame
-    // pushed here is always popped, even if `resolveBody` throws, so a
-    // raised EvalError cleanly discards the in-progress node rather than
-    // corrupting a parent's accumulator.
-    void buildTreeNode(const std::string& kind, const oscad::ASTNode& node,
-                        const std::function<CSGParams()>& resolveBody);
 
     // -- User function/module calls (Phase 4) --------------------------
 
@@ -1102,16 +1000,6 @@ private:
     void applyDefaults(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, const BoundArgs& bound,
                         EvalContext& childCtx);
 
-    // Shared tail of evalUserFunction/evalUserFunctionFromBound/
-    // evalFunctionLiteral/evalFunctionLiteralFromBound's interpreter
-    // branch: splits `bound` into childCtx.dyn ($-prefixed) vs.
-    // childCtx.let_ (everything else), then calls applyDefaults for
-    // whatever `bound` didn't cover. Factored out (identical four-way
-    // duplication before this) specifically so the tail-call trampoline's
-    // own FunctionCall case (simplifyTailStep, added alongside this) can
-    // reuse it instead of a fifth copy.
-    void bindCallArgsInto(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, BoundArgs bound,
-                           EvalContext& childCtx);
 
     // One frame's snapshot: `let` + `$`-prefixed `dyn` entries from `ctx`
     // (localScope, with dynNames = the let-bound subset), plus (when
@@ -1174,13 +1062,9 @@ private:
     // byte-for-byte identical to the pre-split version; the split changed
     // nothing observable here.
     template <typename F>
-    Value evalUserFunctionCore(const std::string& name, const oscad::ASTNode& declNode, const oscad::Expression& bodyExpr,
-                                EvalContext& childCtx, const oscad::Position* callPos, int upvalueParent,
-                                bool bodyCompiled, F&& computeResult) {
-        // A compiled body makes its own body-entry stop (its first
-        // instruction's stopSite), once its parameters are in their slots.
-        UserCallHandle h =
-            enterUserCall(name, declNode, bodyCompiled ? nullptr : &bodyExpr, childCtx, callPos, upvalueParent);
+    Value evalUserFunctionCore(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
+                                const oscad::Position* callPos, int upvalueParent, F&& computeResult) {
+        UserCallHandle h = enterUserCall(name, declNode, childCtx, callPos, upvalueParent);
         Value result;
         try {
             result = computeResult();
@@ -1192,90 +1076,6 @@ private:
         return result;
     }
 
-    // -- Tail-call optimization (interpreter path) -----------------------
-    //
-    // Mirrors upstream real OpenSCAD's own trampoline (Expression.cc's
-    // FunctionCall::evaluate()/simplify_function_body): a chain of
-    // TernaryOp/LetOp/EchoOp/AssertOp/FunctionCall nodes in tail position
-    // is walked with a loop (evalFunctionBodyTrampoline) instead of genuine
-    // C++ recursion, so a deep tail-recursive OpenSCAD function (e.g.
-    // `function sum(n,acc=0) = n==0 ? acc : sum(n-1,acc+n);`) runs in O(1)
-    // native stack space instead of overflowing. evalExpr's own switch is
-    // completely untouched -- simplifyTailStep is a separate, narrower
-    // dispatch over the same 5 node kinds, used only from
-    // evalFunctionBodyTrampoline; anything it doesn't specially handle (or
-    // a FunctionCall that isn't eligible -- see tryTailStepFor) is
-    // evaluated for real via the ordinary evalExpr/evalUserFunction path,
-    // exactly as it always has been.
-
-    // One trampoline step: either a final Value, or "continue with
-    // `nextExpr`/`ctx`" (isNewLogicalCall marks a genuine call boundary --
-    // the trampoline mutates callStack_'s top frame and records a
-    // profiling hop only for these, not for Ternary/Let/Echo/Assert
-    // unwrapping, which stay logically part of the *same* call).
-    struct TailStep {
-        const oscad::Expression* nextExpr = nullptr;
-        EvalContext ctx;
-        bool isNewLogicalCall = false;
-        std::string calleeName;
-        const oscad::ASTNode* calleeDecl = nullptr;
-        const oscad::Position* callPos = nullptr;
-    };
-
-    // Returns a TailStep for an isolated (non-closure-nested, see below),
-    // uncompiled call to a declaration sharing FunctionDeclaration/
-    // FunctionLiteral's common shape (name/params/body known by the
-    // caller) -- shared by simplifyTailStep's two callee-kind branches.
-    // Returns nullopt when this hop isn't eligible for trampolining:
-    //  - `hasCompiledChunk`: the callee has its own compiled bytecode
-    //    chunk -- its own tail calls are Phase B's (bytecode VM) job; this
-    //    port's interpreter-path trampoline doesn't try to run compiled
-    //    code, so crossing into a compiled callee pays one real C++ frame
-    //    here, by design (see this plan's own "mixed compiled/interpreted
-    //    tail chain" note).
-    //  - closure-nested (callCtxFor's usedChildCtx==true): this port's
-    //    closure lookup (findUpvalue) walks CallStackFrame::upvalueParent
-    //    as an index chain across DISTINCT call-stack slots (unlike
-    //    upstream OpenSCAD, which captures its closure context directly).
-    //    Collapsing a closure-nested hop into the trampoline's single
-    //    mutated frame would make that frame's own upvalueParent point at
-    //    itself -- findUpvalue would then loop forever the first time such
-    //    a closure reads an ancestor two or more levels up. Isolated hops
-    //    (self-recursion, mutual recursion, accumulator-style helpers --
-    //    the overwhelming common case) are unaffected and get full
-    //    O(1)-stack treatment; a closure-nested tail call just pays one
-    //    real C++ stack frame, same as today.
-    std::optional<TailStep> tryTailStepFor(const std::string& calleeName, const oscad::ASTNode& declNode,
-                                            const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
-                                            const oscad::Expression& body, bool hasCompiledChunk,
-                                            const std::vector<std::unique_ptr<oscad::Argument>>& arguments,
-                                            EvalContext& ctx, const oscad::Position& callPos,
-                                            const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
-
-    // Marker for "not one of the 5 trampolinable node kinds" -- the
-    // trampoline falls back to a genuine evalExpr(node, ctx) call for
-    // these (unchanged, real recursion), exactly as it always has.
-    struct NotTailStep {};
-
-    std::variant<Value, TailStep, NotTailStep> simplifyTailStep(const oscad::Expression& node, EvalContext& ctx);
-
-    // The trampoline itself -- replaces a single `evalExpr(*decl.expr,
-    // childCtx)` call as the body of evalUserFunctionCore's `computeResult`
-    // lambda, for the interpreter (non-compiled) branch only. The FIRST
-    // logical call's CallStackFrame/profiling are already set up by
-    // evalUserFunctionCore/profileEnter before this runs -- this function
-    // only needs to mutate them on a *subsequent* tail hop, via
-    // recordTailCallHop (also shared with the bytecode-VM trampoline). `ctx`
-    // is taken by reference to the SAME storage evalUserFunctionCore already
-    // pointed lastCtx_ at before computeResult() runs -- each iteration
-    // move-assigns into it (never declares a fresh local), so lastCtx_
-    // never dangles and needs no extra bookkeeping.
-    Value evalFunctionBodyTrampoline(const oscad::Expression& bodyExpr, EvalContext& ctx);
-
-    // `capturedLet`: a module literal's captured environment, as a function
-    // literal's (null for a declared module).
-    void evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx,
-                        const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
     // evalUserModule after binding: runs the body compiled when it can be,
     // natively otherwise. Shared with render_module().
     // `name`: what the call stack calls it, if not decl's own name (a
@@ -1305,16 +1105,6 @@ public:
     EvalContext buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
                                      const std::vector<std::unique_ptr<oscad::ASTNode>>& children, EvalContext& ctx,
                                      BoundArgs bound, const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
-    // Runs `decl`'s own body natively against the already-prepared
-    // `childCtx` -- depth guard, callStack_/profiling bracket (Kind::
-    // Module), evalChildren, teardown. This is exactly what evalUserModule
-    // used to do unconditionally before Stage 2 taught it to try a
-    // compiled chunk first (see lookupOrCompileModuleChunk) -- still the
-    // fallback whenever `decl` doesn't compile, called both from
-    // evalUserModule itself and from Op::CallModule's own "callee doesn't
-    // compile" branch.
-    void runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalContext& childCtx, const oscad::Position* callPos,
-                             const std::string* name = nullptr);
     // Compile-attempt cache for module bodies, mirroring chunkCache_
     // exactly (nullopt = tried, doesn't compile). See tryCompileModuleBody
     // (bytecode_compiler.hpp).
@@ -1345,12 +1135,6 @@ public:
     // The warning, with TRACE lines, for a call naming no module at all.
     void warnUnknownModule(const std::string& name, const oscad::ModularCall& node);
 private:
-    Value evalUserFunction(const std::string& name, const oscad::FunctionDeclaration& decl,
-                            const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                            const oscad::ASTNode* callNode);
-    Value evalFunctionLiteral(const Closure& closure,
-                               const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                               const oscad::ASTNode* callNode);
 
     // -- Bytecode VM (Phase 1) -------------------------------------------
 
@@ -1414,23 +1198,6 @@ private:
     // and out.
     std::unordered_map<const oscad::Expression*, std::optional<CompiledChunk>> stmtExprChunkCache_;
 
-    // Assignment-BLOCK chunks (see tryCompileAssignmentBlock's own doc
-    // comment, bytecode_compiler.hpp, and tryRunCompiledAssignmentBlock's,
-    // below) -- a whole run of sibling assignments compiled as ONE chunk,
-    // not stmtExprChunkCache_'s one-chunk-per-leaf-expression (whose own
-    // per-call overhead turned out to dominate for a typical block of
-    // several small assignments -- see this feature's own commit message
-    // for the measured regression that motivated batching them instead).
-    // Keyed by the run's own FIRST assignment -- stable and unique per
-    // block: evalChildren's own assignments/others split is deterministic
-    // over a fixed AST, so a given block's leading-assignment-run always
-    // has the same first member across repeated evaluations. Same nullopt-
-    // means-tried-and-failed convention, same dangling-pointer hazard and
-    // same two-part fix (cleared alongside stmtExprChunkCache_ at the top
-    // of every resolveTreeImpl call, only read/written while
-    // inResolvePass_) as stmtExprChunkCache_ itself -- see its own doc
-    // comment above for the full reasoning.
-    std::unordered_map<const oscad::Assignment*, std::optional<CompiledChunk>> assignBlockChunkCache_;
 
     // Whole-CHILDREN-LIST chunks (see tryCompileChildrenList's own doc
     // comment, bytecode_compiler.hpp, and tryRunCompiledChildren's,
@@ -1581,7 +1348,9 @@ public:
     // that doesn't compile falls back to a real call instead -- see
     // bytecode.hpp's own CallFnTail/CallDynamicTail doc comment).
     const CompiledChunk* lookupOrCompileChunk(const oscad::FunctionDeclaration& decl);
-    const CompiledChunk* lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node) const;
+    const CompiledChunk* lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node);
+    // A compile the VM cannot do: an internal error, never a fallback.
+    [[noreturn]] void cannotCompile(const oscad::ASTNode& node);
 
     // Pooled VmFrame scratch buffers (see VmFrame's own doc comment,
     // bytecode_vm.hpp, for why pooling exists at all -- a measured, not
@@ -1792,22 +1561,13 @@ public:
     // calls (bytecode_vm.cpp), a compiled-to-compiled push that never
     // grows the native stack at all (it's serviced by driveVm's own loop,
     // bounded instead by kMaxVmCallStackDepth, checked separately by the
-    // caller before this runs). evalUserFunctionCore's own call (the
-    // interpreter-fallback boundary, still a genuine native recursive
-    // call either way) always passes false, unchanged. `kind`: Function
-    // for every existing call site; Module for pushBracketedModuleFrame's
-    // own (Stage 2) -- selects both the CallStackFrame::Kind pushed (so
-    // $parent_modules/backtraces count a compiled module call exactly
-    // like a native evalUserModule one) and the profiling site's own
-    // "function"/"module" label. `bodyExpr`: nullptr for a module call --
-    // unlike a function, the native evalUserModule path fires no
-    // "body entry" checkDebug of its own at all (each of the module's own
-    // STATEMENT children gets one instead, via Op::NativeStatement's own
-    // runtime handler / evalChildren's per-statement loop) -- passing a
-    // real bodyExpr here for a module call would add a stop that never
-    // existed before.
-    UserCallHandle enterUserCall(const std::string& name, const oscad::ASTNode& declNode,
-                                  const oscad::Expression* bodyExpr, EvalContext& childCtx,
+    // caller before this runs). evalUserFunctionCore's own call (still a
+    // genuine native recursive call) always passes false. `kind`: Function
+    // or Module -- selects both the CallStackFrame::Kind pushed (so
+    // $parent_modules/backtraces count module calls) and the profiling
+    // site's own "function"/"module" label. A compiled body makes its own
+    // body-entry stop (its first instruction's stopSite).
+    UserCallHandle enterUserCall(const std::string& name, const oscad::ASTNode& declNode, EvalContext& childCtx,
                                   const oscad::Position* callPos, int upvalueParent, bool skipDepthGuard = false,
                                   CallStackFrame::Kind kind = CallStackFrame::Kind::Function);
     // `fireReturnHook`: false only for a module frame's own completion --

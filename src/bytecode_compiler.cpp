@@ -2157,62 +2157,6 @@ std::optional<CompiledChunk> tryCompileStatementExpr(const oscad::Expression& ex
     return chunk;
 }
 
-std::optional<CompiledChunk> tryCompileAssignmentBlock(const std::vector<const oscad::Assignment*>& assigns,
-                                                        const oscad::ScopeTable* scopeTable,
-                                                         const oscad::Scope* scope, bool coverage) {
-    // Reassignment-warning fidelity (see this function's own doc comment,
-    // bytecode_compiler.hpp) -- cheap, one-time scan before touching the
-    // compiler at all.
-    std::unordered_set<std::string> seenNames;
-    int topLevelDollarAssignments = 0;
-    for (const oscad::Assignment* a : assigns) {
-        const std::string& name = a->name->name;
-        if (!name.empty() && name[0] == '$') {
-            ++topLevelDollarAssignments; // evalAssignment never warns for a $-name either -- not tracked in seenNames
-        } else if (!seenNames.insert(name).second) {
-            return std::nullopt;
-        }
-    }
-
-    CompiledChunk chunk;
-    Compiler compiler(chunk, scope, nullptr, scopeTable, {}, coverage);
-    CompileScope compileScope;
-    compileScope.push();
-    try {
-        for (const oscad::Assignment* a : assigns) {
-            compiler.cover(chunk.bodyCode, a); // one statement, one hit, same as evalChildren
-            const size_t assignAt = chunk.bodyCode.size();
-            compiler.compileExpr(*a->expr, chunk.bodyCode, compileScope); // RHS is never tail
-            compiler.markStop(chunk.bodyCode, assignAt, *a);
-            const std::string& name = a->name->name;
-            if (!name.empty() && name[0] == '$') {
-                chunk.bodyCode.push_back({Op::StoreDyn, compiler.internName(name), 0, &a->position()});
-            } else {
-                int slot = compiler.declareLocal(compileScope, name);
-                chunk.bodyCode.push_back({Op::StoreLocalAndLet, slot, compiler.internName(name), &a->position()});
-            }
-        }
-        compiler.closeSlotRanges(0, 0, chunk.bodyCode);
-    } catch (const NotCompilable&) {
-        return std::nullopt;
-    }
-    chunk.numSlots = compiler.nextSlot();
-    chunk.numIterLists = compiler.nextIterList();
-
-    // Every StoreDyn this loop itself emitted above is accounted for by
-    // topLevelDollarAssignments; any MORE than that in the compiled body
-    // can only have come from a nested let()/list-comprehension-let clause
-    // (StoreDyn's only other two emission sites) inside one of these
-    // assignments' own RHS -- refuse the whole block rather than risk that
-    // write leaking into the caller's ctx.dyn permanently.
-    int storeDynCount = 0;
-    for (const Instruction& ins : chunk.bodyCode) {
-        if (ins.op == Op::StoreDyn) ++storeDynCount;
-    }
-    if (storeDynCount != topLevelDollarAssignments) return std::nullopt;
-    return chunk;
-}
-
 std::optional<CompiledChunk> tryCompileModuleBody(const oscad::ModuleDeclaration& decl,
                                                    const oscad::ScopeTable* scopeTable, bool coverage) {
     CompiledChunk chunk;

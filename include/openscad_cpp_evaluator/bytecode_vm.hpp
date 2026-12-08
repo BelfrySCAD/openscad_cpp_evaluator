@@ -282,31 +282,14 @@ struct VmFrame {
     bool hopEligible = false;
 };
 
-// Binds `arguments` (raw AST, evaluated against `callerCtx`) into a fresh
-// compiled call and runs it to completion -- replaces
-// runCompiledFunctionTrampoline (retired, folded in here: tail hops are
-// now handled entirely internally by the shared VM driver, never surfaced
-// to callers). Mirrors evalUserFunction's own bindArgs+bound-loop+
-// applyDefaults+evalExpr sequence exactly in observable effect, just via
-// slots instead of a per-call unordered_map + ctx.let_. This call's OWN
-// callStack_/profiling bracket is the CALLER's (evalUserFunctionCore,
-// already active by the time this runs) -- this function pushes a single
-// BARE frame (see VmFrame::callBracket's own doc comment) and drives it;
-// only a NON-TAIL call made from within its body to another compiled
-// function gets its own bracket, pushed by the driver itself.
-Value runCompiledFunction(Evaluator& ev, const CompiledChunk& chunk,
-                          const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& callerCtx,
-                          EvalContext& childCtx);
-
-// Same, but for a call site whose arguments are already evaluated (a
-// compiled Op::CallFn opcode's own callee, or
-// Evaluator::evalUserFunctionFromBound's interpreter-callee sibling path,
+// For a call site whose arguments are already evaluated (a compiled
+// Op::CallFn opcode's own callee, Evaluator::evalUserFunctionFromBound,
 // or a tail hop) -- binds `bound`'s entries into slots by matching
 // CompiledChunk::Param::name (an undeclared $-prefixed entry goes straight
 // to childCtx.dyn; an undeclared plain name has no slot and is simply
 // unreferenceable), applies defaults for anything left unbound, then runs
 // the body to completion. Replaces runCompiledFunctionFromBoundTrampoline
-// (retired) for the same reason as runCompiledFunction, above.
+// (retired): tail hops are handled inside the shared VM driver.
 Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, const BoundArgs& bound,
                                     EvalContext& childCtx);
 
@@ -322,19 +305,6 @@ Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, co
 // bracket of its own.
 Value runCompiledExprChunk(Evaluator& ev, const CompiledChunk& chunk, EvalContext& ctx);
 
-// Runs a compiled ASSIGNMENT BLOCK (see Evaluator::tryCompileAssignmentBlock,
-// user_calls.cpp) -- a run of sibling assignment statements sharing one
-// scope. Unlike runCompiledExprChunk, `ctx` is used directly, NOT via a
-// fresh letChildCtx(): every Op::StoreLocalAndLet writes straight into
-// ctx.let_ (and any $-assignment, if this block has one, straight into
-// ctx.dyn via Op::StoreDyn) precisely so those writes OUTLIVE this call and
-// stay visible to whatever runs after it in the same scope -- the entire
-// point of compiling the block at all. Safe from the same nested-`let()`
-// dyn-leak hazard runCompiledExprChunk's own letChildCtx() guards against
-// only because tryCompileAssignmentBlock refuses to compile a block
-// containing one in the first place (scans the compiled bodyCode for any
-// Op::StoreDyn).
-void runCompiledAssignmentBlock(Evaluator& ev, const CompiledChunk& chunk, EvalContext& ctx);
 
 // Runs a compiled MODULE body (see tryCompileModuleBody, bytecode_
 // compiler.hpp) to completion -- the module-side analog of

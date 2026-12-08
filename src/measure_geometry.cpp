@@ -206,56 +206,6 @@ Value emptyMeasurement() {
 
 } // namespace
 
-// The interpreter half. Resolves the children into their OWN treeStack_
-// frame, generates that frame, measures it, and discards it -- the VM's
-// Kind::Measure bracket does the same three steps as two opcodes.
-Value Evaluator::evalRenderExpr(const oscad::RenderExpression& node, EvalContext& ctx) {
-    // evalExpr is also reachable outside a resolve pass (the debug REPL),
-    // where there is no frame to push onto and no geometry to speak of.
-    if (!inResolvePass_ || treeStack_.empty()) {
-        warn("render(): geometry expression is only valid during evaluation", &node.position());
-        return Value{};
-    }
-
-    // Resolve arguments purely for the $-propagation side effect -- exactly
-    // what resolveRender does for the statement form. `convexity` is
-    // accepted and ignored; `$fn` and friends reach the children via effCtx.
-    auto [args, effCtx] = resolveCallArgs(*this, node.arguments, ctx);
-    (void)args;
-
-    // Save/restore rather than set/clear: nesting (a render() inside a
-    // render()'s children) then works for free rather than needing an error.
-    const bool savedMeasuring = measuring_;
-    measuring_ = true;
-
-    treeStack_.emplace_back();
-    std::vector<std::unique_ptr<CSGNode>> sub;
-    try {
-        // The child block is its own scope -- see blockScope.
-        EvalContext blockCtx = blockScope(effCtx);
-        evalChildren(node.children, blockCtx);
-        sub = std::move(treeStack_.back());
-        treeStack_.pop_back();
-    } catch (...) {
-        // buildTreeNode's own shape: the frame must come off on the throw
-        // path too, or every later resolve accumulates into a dead level.
-        treeStack_.pop_back();
-        measuring_ = savedMeasuring;
-        throw;
-    }
-
-    Value result;
-    try {
-        // measuring_ must still be TRUE here -- it is what suppresses the
-        // provenance writes inside the generate.
-        result = measureCsgSubtree(std::move(sub), node);
-    } catch (...) {
-        measuring_ = savedMeasuring;
-        throw;
-    }
-    measuring_ = savedMeasuring;
-    return result;
-}
 
 // render_module("name", args...). evalRenderExpr's three steps -- own
 // frame, resolve into it, measure and discard -- with a user module call in

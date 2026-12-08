@@ -31,7 +31,6 @@ private:
 
 void Evaluator::clearPassCaches() {
     stmtExprChunkCache_.clear();
-    assignBlockChunkCache_.clear();
     childrenListChunkCache_.clear();
     mergedListCache_.clear();
 }
@@ -43,97 +42,6 @@ void Evaluator::setTreeDepthOrThrow(CSGNode& node, const oscad::ASTNode& errNode
     if (node.treeDepth > kMaxCsgTreeDepth) {
         error("Recursion too deep while building geometry", errNode);
     }
-}
-
-void Evaluator::buildTreeNode(const std::string& kind, const oscad::ASTNode& node,
-                               const std::function<CSGParams()>& resolveBody) {
-    // Push a fresh accumulator for whatever CSGNodes get created while
-    // resolving THIS node -- i.e. its own children. Any nested
-    // evalModularCall/evalModifier triggered from within `resolveBody`
-    // (via evalChildren/evalStatement) appends into this frame, since it's
-    // now the top of treeStack_.
-    treeStack_.emplace_back();
-    const std::uint64_t randsBefore = randsCallCount_;
-    CSGParams params;
-    try {
-        params = resolveBody();
-    } catch (...) {
-        treeStack_.pop_back();
-        throw;
-    }
-    std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
-    treeStack_.pop_back();
-
-    // Taint this node if rands() fired anywhere while resolving it -- own
-    // resolve or any descendant's (already reflected in each child's own
-    // uncacheable flag). See CSGNode::uncacheable's doc comment.
-    const bool uncacheable = (randsCallCount_ != randsBefore) ||
-                              std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
-
-    auto treeNode = std::make_unique<CSGNode>();
-    treeNode->kind = kind;
-    treeNode->node = &node;
-    treeNode->isBuiltin = true;
-    treeNode->warnEntry = currentWarnEntry();
-    treeNode->callChain = internCurrentCallChain();
-    treeNode->children = std::move(children);
-    treeNode->params = std::move(params);
-    treeNode->uncacheable = uncacheable;
-    setTreeDepthOrThrow(*treeNode, node);
-    treeStack_.back().push_back(std::move(treeNode));
-}
-
-void Evaluator::evalModularCall(const oscad::ModularCall& node, EvalContext& ctx) {
-    // is_builtin: false when `name` resolves to a user-defined module (a
-    // user module can shadow a builtin name, so name/kind alone isn't a
-    // unique discriminator -- matches the reference's own comment on
-    // _tree_node_kind).
-    const oscad::ASTNode* userModuleDecl = ctx.scope->lookupModule(node.name->name);
-    bool isBuiltin = (userModuleDecl == nullptr);
-
-    const auto& dispatch = resolveDispatch();
-    auto it = isBuiltin ? dispatch.find(node.name->name) : dispatch.end();
-
-    // A module value (#1190): `m();` where no module is named m, but a
-    // variable m holds one. Modules always win, so this only reaches a call
-    // that would otherwise be an unknown module. A user module or literal
-    // runs as a named one would; a builtin runs under its own name (see
-    // callName), which the resolvers read in place of the call's.
-    std::shared_ptr<TrailView<Value>> capturedLet;
-    ClosurePtr moduleValue;
-    if (isBuiltin && it == dispatch.end()) {
-        const Value v = evalIdentifier(node.name->name, &node.position(), ctx, /*warnIfUndef=*/false);
-        if (const ClosurePtr* m = std::get_if<ClosurePtr>(&v); m && *m && (*m)->isModule()) moduleValue = *m;
-    }
-    if (moduleValue && moduleValue->moduleDecl) {
-        userModuleDecl = moduleValue->moduleDecl;
-        isBuiltin = false;
-        capturedLet = capturedLetTrail(*moduleValue);
-    } else if (moduleValue) {
-        callBuiltinModuleValue(moduleValue->builtinModule, node, ctx);
-        return;
-    }
-    if (it != dispatch.end()) {
-        callBuiltinModule(it->second, node.name->name, node, ctx);
-        return;
-    }
-    if (isBuiltin) {
-        warnUnknownModule(node.name->name, node);
-        return;
-    }
-    // A user module is not itself geometry: its body's geometry is spliced
-    // into the enclosing accumulator.
-    treeStack_.emplace_back();
-    const std::uint64_t randsBefore = randsCallCount_;
-    try {
-        evalUserModule(static_cast<const oscad::ModuleDeclaration&>(*userModuleDecl), node, ctx, capturedLet);
-    } catch (...) {
-        treeStack_.pop_back();
-        throw;
-    }
-    std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
-    treeStack_.pop_back();
-    spliceModuleChildren(std::move(children), randsBefore, node);
 }
 
 void Evaluator::callBuiltinModuleValue(const std::string& builtin, const oscad::ModularCall& node, EvalContext& ctx) {
@@ -241,36 +149,6 @@ void Evaluator::spliceModuleChildren(std::vector<std::unique_ptr<CSGNode>> child
     } else {
         for (auto& c : children) treeStack_.back().push_back(std::move(c));
     }
-}
-
-void Evaluator::evalModifier(const oscad::ModuleInstantiation& child, const oscad::ASTNode& wrapperNode,
-                              const std::string& kind, EvalContext& ctx) {
-    // Mirrors _resolve_modifier_child: evaluate the single wrapped child
-    // for the side effect of building its own CSGNode(s); params are
-    // always empty (role tagging happens entirely in the matching
-    // generate function -- generateHighlight/Background/ShowOnly).
-    buildTreeNode(kind, wrapperNode, [&]() {
-        // A single-element evalChildren() call, not a hand-rolled
-        // checkDebug+evalStatement pair -- gives the wrapped child its own
-        // statement-level stop exactly like the old explicit checkDebug()
-        // did (evalChildren's own per-statement loop fires the identical
-        // check, at the identical point, for a lone non-declaration
-        // non-ModularLet node), while ALSO trying the compiled
-        // Op::CallModule path first (tryRunCompiledChildren, the
-        // NativeStatement-gap fix) -- so `#recur(n-1);` gets the same
-        // depth-safe treatment translate()/union()/let()/intersection_for
-        // already do, instead of always falling through evalStatement ->
-        // evalModularCall -> evalUserModule capped at kMaxUserCallDepth=30.
-        // No double stop: whichever path runs (compiled Op::CallModule,
-        // compiled Op::NativeStatement, or the native loop) fires the
-        // check exactly once, same as evalChildren's own existing callers.
-        evalChildren(std::vector<const oscad::ASTNode*>{&child}, ctx);
-        return CSGParams{};
-    });
-}
-
-void Evaluator::evalIntersectionForNode(const oscad::ModularIntersectionFor& node, EvalContext& ctx) {
-    buildTreeNode("intersection_for", node, [&]() { return resolveIntersectionFor(*this, node, ctx); });
 }
 
 template <typename NodeList>

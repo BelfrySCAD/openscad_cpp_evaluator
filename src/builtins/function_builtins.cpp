@@ -972,21 +972,6 @@ Value mergeObjectArgs(Evaluator& ev, const std::vector<std::pair<std::optional<s
     return Value{std::make_shared<const ValueObject>(ValueObject{std::move(result)})};
 }
 
-Value builtinObject(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                     const oscad::ASTNode& node) {
-    std::vector<std::pair<std::optional<std::string>, Value>> evaluated;
-    evaluated.reserve(arguments.size());
-    for (const auto& argPtr : arguments) {
-        Value v = ev.evalExpr(*argExpr(*argPtr), ctx);
-        std::optional<std::string> name;
-        if (argPtr->kind() == oscad::NodeKind::NamedArgument) {
-            name = static_cast<const oscad::NamedArgument&>(*argPtr).name->name;
-        }
-        evaluated.emplace_back(std::move(name), std::move(v));
-    }
-    return mergeObjectArgs(ev, evaluated, &node.position());
-}
-
 namespace {
 
 // One id per name evalBuiltinFunction actually handles (NOT the same list

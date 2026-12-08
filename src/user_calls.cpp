@@ -13,26 +13,34 @@ const CompiledChunk* Evaluator::lookupOrCompileChunk(const oscad::FunctionDeclar
     auto it = chunkCache_.find(&decl);
     if (it == chunkCache_.end()) {
         it = chunkCache_.emplace(&decl, tryCompileFunction(decl, scopeTable_, coverage_)).first;
-        if (it->second) warnUndefinedEscapes(*it->second);
-        if (it->second) flattenNestedLiterals(*it->second);
+        if (!it->second) cannotCompile(decl);
+        warnUndefinedEscapes(*it->second);
+        flattenNestedLiterals(*it->second);
     }
-    return it->second ? &*it->second : nullptr;
+    return &*it->second;
 }
 
-const CompiledChunk* Evaluator::lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node) const {
+// Registered when the chunk containing the literal compiled, which it did
+// before the literal could be evaluated.
+const CompiledChunk* Evaluator::lookupCompiledLiteralChunk(const oscad::FunctionLiteral& node) {
     auto it = literalChunkCache_.find(&node);
-    if (it == literalChunkCache_.end()) return nullptr;
+    if (it == literalChunkCache_.end()) cannotCompile(node);
     return &it->second;
+}
+
+void Evaluator::cannotCompile(const oscad::ASTNode& node) {
+    error("internal error: this code could not be compiled", node);
 }
 
 const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDeclaration& decl) {
     auto it = moduleChunkCache_.find(&decl);
     if (it == moduleChunkCache_.end()) {
         it = moduleChunkCache_.emplace(&decl, tryCompileModuleBody(decl, scopeTable_, coverage_)).first;
-        if (it->second) warnUndefinedEscapes(*it->second);
-        if (it->second) flattenNestedLiterals(*it->second);
+        if (!it->second) cannotCompile(decl);
+        warnUndefinedEscapes(*it->second);
+        flattenNestedLiterals(*it->second);
     }
-    return it->second ? &*it->second : nullptr;
+    return &*it->second;
 }
 
 void Evaluator::flattenNestedLiterals(CompiledChunk& chunk) {
@@ -48,64 +56,29 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
     auto it = stmtExprChunkCache_.find(&node);
     if (it == stmtExprChunkCache_.end()) {
         it = stmtExprChunkCache_.emplace(&node, tryCompileStatementExpr(node, scopeOfNode(node), scopeTable_, coverage_)).first;
-        if (it->second) warnUndefinedEscapes(*it->second);
-        // A zero-capture closure literal (e.g. `x = function(y) y + 1;`)
-        // still reaches chunk.nestedLiterals even though it never touches
-        // closureSites (see tryCompileStatementExpr's own doc comment: only
-        // a CAPTURES-HAVING closure is refused) -- flatten it into
-        // literalChunkCache_ exactly like lookupOrCompileChunk does, so a
-        // later call to that closure value can run compiled too.
-        if (it->second) flattenNestedLiterals(*it->second);
+        if (!it->second) cannotCompile(node);
+        warnUndefinedEscapes(*it->second);
+        // Register the literals it contains, as lookupOrCompileChunk does,
+        // so a later call to such a closure value finds its chunk.
+        flattenNestedLiterals(*it->second);
     }
-    if (!it->second) return evalExpr(node, ctx);
     return runCompiledExprChunk(*this, *it->second, ctx);
 }
 
-bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::ASTNode*>& assignments,
-                                               EvalContext& ctx) {
-    if (assignments.empty()) return false;
-    AdHocPass adHocPass(*this);
-    auto* first = static_cast<const oscad::Assignment*>(assignments.front());
-    auto it = assignBlockChunkCache_.find(first);
-    if (it == assignBlockChunkCache_.end()) {
-        std::vector<const oscad::Assignment*> assigns;
-        assigns.reserve(assignments.size());
-        for (const oscad::ASTNode* n : assignments) assigns.push_back(static_cast<const oscad::Assignment*>(n));
-        it = assignBlockChunkCache_.emplace(first, tryCompileAssignmentBlock(assigns, scopeTable_, scopeOfNode(*first), coverage_)).first;
-        if (it->second) warnUndefinedEscapes(*it->second);
-        if (it->second) flattenNestedLiterals(*it->second);
-    }
-    if (!it->second) return false;
-    runCompiledAssignmentBlock(*this, *it->second, ctx);
-    return true;
-}
-
-bool Evaluator::tryRunCompiledChildren(const std::vector<const oscad::ASTNode*>& children, EvalContext& ctx) {
-    if (children.empty()) return false;
-    AdHocPass adHocPass(*this);
-    const CompiledChunk* chunk = lookupOrCompileChildrenListChunk(children);
-    if (!chunk) return false;
-    runCompiledModuleBody(*this, *chunk, ctx);
-    return true;
-}
-
-// The cache-lookup half of tryRunCompiledChildren, shared with
-// Op::CallChildren's own runtime handler (bytecode_vm.cpp) -- both need
-// exactly this "list -> eligible chunk or nullptr" step, differing only
-// in how they then RUN the chunk (native runCompiledModuleBody reentry
-// here, a direct vmCallStack_ push there). Caller is responsible for the
-// inResolvePass_ gate (see childrenListChunkCache_'s own
-// doc comment for why the pass gate is load-bearing, not defensive).
+// A statement list's chunk, shared by evalChildren and Op::CallChildren's
+// runtime handler (bytecode_vm.cpp). Caller is responsible for the
+// inResolvePass_ gate (see childrenListChunkCache_'s own doc comment for
+// why the pass gate is load-bearing, not defensive).
 const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vector<const oscad::ASTNode*>& children) {
     const oscad::ASTNode* first = children.front();
     const auto key = std::make_pair(first, children.size());
     auto it = childrenListChunkCache_.find(key);
     if (it == childrenListChunkCache_.end()) {
         it = childrenListChunkCache_.emplace(key, tryCompileChildrenList(children, scopeTable_, scopeOfNode(*first), coverage_)).first;
-        if (it->second) warnUndefinedEscapes(*it->second);
-        if (it->second) flattenNestedLiterals(*it->second);
+        if (!it->second) cannotCompile(*first);
+        warnUndefinedEscapes(*it->second);
+        flattenNestedLiterals(*it->second);
     }
-    if (!it->second) return nullptr;
     return &*it->second;
 }
 
@@ -347,18 +320,6 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
     }
 }
 
-void Evaluator::bindCallArgsInto(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
-                                  BoundArgs bound, EvalContext& childCtx) {
-    for (auto& [k, v] : bound) {
-        if (!k.empty() && k[0] == '$') {
-            childCtx.dyn->set(k, std::move(v));
-        } else {
-            childCtx.let_->set(k, std::move(v));
-        }
-    }
-    applyDefaults(params, bound, childCtx);
-}
-
 EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call,
                                             EvalContext& ctx, BoundArgs bound,
                                             const std::shared_ptr<TrailView<Value>>& capturedLet) {
@@ -413,56 +374,10 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
     return childCtx;
 }
 
-void Evaluator::runModuleBodyNative(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
-                                     const oscad::Position* callPos, const std::string* name) {
-    const std::string& frameName = name ? *name : decl.name->name;
-    // Guards against a genuinely (non-tail) recursive user module the same
-    // way evalUserFunctionCore's own guard does for functions (evaluator.hpp)
-    // -- each logical module call HERE is a real, unavoidable C++ recursive
-    // call (evalModularCall -> evalUserModule -> evalChildren ->
-    // evalStatement -> evalModularCall -> ...), so a deep enough one
-    // silently overflows the native stack with no exception to catch.
-    // Confirmed present for a plain, closure-free `module recur(n) { if
-    // (n>0) recur(n-1); else cube(1); }` -- segfaults around depth 5000 on
-    // an ordinary desktop build. Recursive tree/pattern-generator modules
-    // are a real, common pattern (not just an adversarial script), so this
-    // is reachable in practice. Shares kMaxUserCallDepth AND callStack_
-    // itself with the function-side guard: a function recursing into a
-    // module recursing into a function is the same hazard regardless of
-    // which kind of frame is on top. This guard -- unlike the compiled
-    // path's own (see pushBracketedModuleFrame, bytecode_vm.cpp,
-    // skipDepthGuard) -- stays exactly as-is: this IS still a genuine
-    // native recursive call, so native stack margin still matters here.
-    // Uses enterUserCall/exitUserCall* (not a hand-rolled profileEnter/
-    // callStack_.push_back) so this bracket is identical in shape to the
-    // compiled path's own (evalUserModule, below) -- one shared mechanism,
-    // not two that could drift.
-    UserCallHandle h = enterUserCall(frameName, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
-                                       /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
-    try {
-        evalChildren(decl.children, childCtx);
-    } catch (...) {
-        exitUserCallException(h);
-        throw;
-    }
-    exitUserCallSuccess(frameName, h, Value{}, /*fireReturnHook=*/false);
-}
-
-void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad::ModularCall& call, EvalContext& ctx,
-                               const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    auto bound = bindArgs(decl.parameters, call.arguments, ctx);
-    EvalContext childCtx = buildModuleChildCtx(decl, call, ctx, std::move(bound), capturedLet);
-    runUserModuleBody(decl, childCtx, &call.position(), decl.name->name.empty() ? &call.name->name : nullptr);
-}
-
 void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
                                   const oscad::Position* callPos, const std::string* name) {
     const std::string& frameName = name ? *name : decl.name->name;
     const CompiledChunk* chunk = lookupOrCompileModuleChunk(decl);
-    if (!chunk) {
-        runModuleBodyNative(decl, childCtx, callPos, name);
-        return;
-    }
     // Unlike runModuleBodyNative, this bracket wraps runCompiledModuleBody
     // instead of evalChildren -- but it's still REQUIRED here, even though
     // runCompiledModuleBody's own frame is bare (see its own doc comment):
@@ -475,7 +390,7 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
     // span-containment closure search (used by a module declared INSIDE
     // this one's body) can never find it, silently misclassifying every
     // such lookup.
-    UserCallHandle h = enterUserCall(frameName, decl, /*bodyExpr=*/nullptr, childCtx, callPos,
+    UserCallHandle h = enterUserCall(frameName, decl, childCtx, callPos,
                                        /*upvalueParent=*/-1, /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
         runCompiledModuleBody(*this, *chunk, childCtx);
@@ -484,226 +399,6 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
         throw;
     }
     exitUserCallSuccess(frameName, h, Value{}, /*fireReturnHook=*/false);
-}
-
-// -- Tail-call optimization (interpreter path) -----------------------------
-//
-// See these functions' own declarations in evaluator.hpp for the full
-// design rationale (mirrors upstream real OpenSCAD's own
-// FunctionCall::evaluate()/simplify_function_body trampoline, with the
-// isolated-hop-only restriction this port's stack-scanning closure lookup
-// requires).
-
-std::optional<Evaluator::TailStep> Evaluator::tryTailStepFor(
-    const std::string& calleeName, const oscad::ASTNode& declNode,
-    const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, const oscad::Expression& body,
-    bool hasCompiledChunk, const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-    const oscad::Position& callPos, const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    if (hasCompiledChunk) return std::nullopt;
-    const oscad::Scope* fnScope = ctx.scopeOf(declNode) ? ctx.scopeOf(declNode) : ctx.scope;
-    bool usedChildCtx = false;
-    EvalContext childCtx = callCtxFor(declNode, ctx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLet);
-    if (usedChildCtx) return std::nullopt;
-    bindCallArgsInto(params, bindArgs(params, arguments, ctx), childCtx);
-    TailStep step;
-    step.nextExpr = &body;
-    step.ctx = std::move(childCtx);
-    step.isNewLogicalCall = true;
-    step.calleeName = calleeName;
-    step.calleeDecl = &declNode;
-    step.callPos = &callPos;
-    return step;
-}
-
-std::variant<Value, Evaluator::TailStep, Evaluator::NotTailStep> Evaluator::simplifyTailStep(
-    const oscad::Expression& node, EvalContext& ctx) {
-    switch (node.kind()) {
-        // Each of these 5 cases duplicates its evalExpr counterpart's own
-        // debug checkpoints too -- a tail-position ternary/let/echo/assert/
-        // call would otherwise silently lose the stops the reference (which
-        // has no TCO at all) fires on every hop.
-        case oscad::NodeKind::TernaryOp: {
-            auto& n = static_cast<const oscad::TernaryOp&>(node);
-            checkDebug(n, ctx);
-            const oscad::Expression* branch = truthy(evalExpr(*n.condition, ctx)) ? n.trueExpr.get() : n.falseExpr.get();
-            coverHit(*branch); // the tail trampoline bypasses evalExpr's own TernaryOp case
-            checkDebug(*branch, ctx, /*forced=*/false, /*exprLevel=*/true);
-            TailStep step;
-            step.nextExpr = branch;
-            step.ctx = ctx;
-            return step;
-        }
-        case oscad::NodeKind::LetOp: {
-            auto& n = static_cast<const oscad::LetOp&>(node);
-            EvalContext childCtx = ctx.letChildCtx();
-            for (size_t i = 0; i < n.assignments.size(); ++i) {
-                const auto& assign = n.assignments[i];
-                checkDebug(*assign, childCtx);
-                Value v = evalExpr(*assign->expr, childCtx);
-                if (repeatsEarlierLetName(n.assignments, i))
-                    warnDuplicateLet(assign->name->name, v, &n.position());
-                else
-                    bindLetName(childCtx, assign->name->name, v);
-            }
-            TailStep step;
-            step.nextExpr = n.body.get();
-            step.ctx = std::move(childCtx);
-            return step;
-        }
-        case oscad::NodeKind::EchoOp: {
-            auto& n = static_cast<const oscad::EchoOp&>(node);
-            checkDebug(n, ctx);
-            doEcho(n.arguments, ctx);
-            TailStep step;
-            step.nextExpr = n.body.get();
-            step.ctx = ctx;
-            return step;
-        }
-        case oscad::NodeKind::AssertOp: {
-            // Mirrors evalAssertExpr.
-            auto& n = static_cast<const oscad::AssertOp&>(node);
-            checkDebug(n, ctx);
-            evalAssert(n.arguments, n, ctx, /*maybeCompiled=*/false);
-            TailStep step;
-            step.nextExpr = n.body.get();
-            step.ctx = ctx;
-            return step;
-        }
-        case oscad::NodeKind::PrimaryCall: {
-            auto& n = static_cast<const oscad::PrimaryCall&>(node);
-            const oscad::Identifier* leftId = (n.left->kind() == oscad::NodeKind::Identifier)
-                                                   ? static_cast<const oscad::Identifier*>(n.left.get())
-                                                   : nullptr;
-
-            // import/builtins: nothing evaluated yet (name-only checks),
-            // safe to delegate to the existing evalFunctionCall wholesale
-            // -- neither ever trampolines, matching upstream's own
-            // BuiltinFunction early-return via a genuine call.
-            if (leftId && (leftId->name == "import" || isBuiltinFunctionName(leftId->name))) {
-                return Value{evalFunctionCall(n, ctx)};
-            }
-
-            if (leftId) {
-                const oscad::ASTNode* declNode = ctx.scope->lookupFunction(leftId->name);
-                if (declNode && declNode->kind() == oscad::NodeKind::FunctionDeclaration) {
-                    const auto& decl = static_cast<const oscad::FunctionDeclaration&>(*declNode);
-                    // Expression-level: a call sitting inside a larger
-                    // statement is not its own statement, and pausing here
-                    // as well as at the statement makes a breakpoint on
-                    // that line fire twice per execution.
-                    checkDebug(n, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true); // call-site stop, per hop
-                    const bool hasChunk = lookupOrCompileChunk(decl) != nullptr;
-                    std::optional<TailStep> step = tryTailStepFor(leftId->name, decl, decl.parameters, *decl.expr,
-                                                                   hasChunk, n.arguments, ctx, n.position());
-                    if (step) return std::move(*step);
-                    // Not eligible (closure-nested or compiled) -- a real
-                    // call, same as evalFunctionCall would have made for
-                    // this same resolved decl. n.left is never
-                    // re-evaluated here (a plain Identifier lookup has no
-                    // side effects to duplicate).
-                    return Value{evalUserFunction(leftId->name, decl, n.arguments, ctx, &n)};
-                }
-            }
-
-            // Function-literal *value* callee -- resolve n.left/leftId
-            // exactly once (matching evalFunctionCall's own
-            // warnIfUndef=false probe), then either trampoline or call it
-            // directly. Never re-evaluate n.left below this point -- it
-            // may itself be an arbitrary (side-effecting) expression.
-            Value funcVal = leftId ? evalIdentifier(leftId->name, &leftId->position(), ctx, false) : evalExpr(*n.left, ctx);
-            if (const auto* ref = std::get_if<ClosurePtr>(&funcVal); ref && *ref && !(*ref)->node)
-                return Value{evalFunctionLiteral(**ref, n.arguments, ctx, &n)}; // a function_ref(): no tail step
-            if (const auto* closurePtr = std::get_if<ClosurePtr>(&funcVal); closurePtr && *closurePtr) {
-                const Closure& closure = **closurePtr;
-                const oscad::FunctionLiteral& funcNode = *closure.node;
-                checkDebug(n, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true); // call-site stop, function-literal callee
-                const bool hasChunk = lookupCompiledLiteralChunk(funcNode) != nullptr;
-                std::optional<TailStep> step =
-                    tryTailStepFor("<function literal>", funcNode, funcNode.parameters, *funcNode.body, hasChunk,
-                                   n.arguments, ctx, n.position(), capturedLetTrail(closure));
-                if (step) return std::move(*step);
-                return Value{evalFunctionLiteral(closure, n.arguments, ctx, &n)};
-            }
-
-            if (leftId) warn("Ignoring unknown function '" + leftId->name + "'", &n.position());
-            return Value{};
-        }
-        default:
-            return NotTailStep{};
-    }
-}
-
-Value Evaluator::evalFunctionBodyTrampoline(const oscad::Expression& bodyExpr, EvalContext& ctx) {
-    const oscad::Expression* expr = &bodyExpr;
-    // Every EvalContext this trampoline ever derives must stay alive for
-    // its whole run, not just the currently-active one. scope_trail.hpp's
-    // levels are normally kept reachable by the C++ call stack itself
-    // (each nested call's own local EvalContext coexists with its
-    // ancestors' until it returns) -- exactly what this trampoline
-    // deliberately avoids growing. $-vars (dyn/dynExplicit) stay
-    // dynamically scoped THROUGH even an isolated call (see callCtx()'s
-    // own doc comment: dyn's isolate=false, unlike let_'s isolate=true),
-    // so a later iteration may still need to walk back through a much
-    // earlier one's dyn level to resolve a name. Reusing a single ctx
-    // variable via plain assignment would drop the old value's shared_ptr
-    // refcount to zero and pop that level (TrailView's custom deleter ->
-    // ScopeTrailStorage::popLevel(), scope_trail.hpp) -- permanently
-    // erasing its parent-chain link (and any bindings made at it) even
-    // though a much later step still needs to see through it. Caught by
-    // BytecodeCompiler.VmOffAndVmOnAgreeOnClosureCases turning up "undef"
-    // for a name that should still resolve -- not a hypothetical.
-    //
-    // Trades the native C++ *stack* growth this trampoline exists to
-    // avoid for heap growth instead: O(iteration count) EvalContext
-    // objects (a handful of shared_ptrs each), bounded by available RAM
-    // rather than a ~few-MB thread stack -- not literally O(1) memory,
-    // but converts a hard crash into a working (if not minimal-memory)
-    // computation. A future pass could shrink this further (only
-    // dyn/dynExplicit genuinely need cross-call-boundary lifetime;
-    // let_/dynPositions reset at every isolated call and could be
-    // dropped there) if memory ever measurably matters more than this
-    // simpler all-or-nothing approach.
-    std::vector<EvalContext> chain{ctx};
-    // Tears `chain` down back-to-front on EVERY exit path -- normal return
-    // OR exception unwind (recordTailCallHop's own recursion-guard error,
-    // below, is the exact case that matters: an infinite tail-recursive
-    // function with no base case throws out of this loop entirely,
-    // bypassing any teardown code placed after it). Relying on `chain`
-    // simply falling out of scope instead is NOT equivalent: std::vector<T>'s
-    // own element-destruction order is unspecified by the standard --
-    // libc++ destroys back-to-front (matching ScopeTrailStorage::popLevel's
-    // own "scan from the back" doc comment, which assumes the level being
-    // popped is usually the most recently pushed one -- O(1) per pop that
-    // way), but libstdc++ destroys front-to-back, the adversarial order for
-    // that same scan -- each pop then walks almost the entire remaining
-    // vector, turning an intended O(N) teardown into a real, measured
-    // O(N^2) (see issue #50: an N-scaling experiment plus a minimal repro
-    // proving libc++/libstdc++ disagree on std::vector<T>::clear()'s
-    // destruction order for identical source). Popping back-to-front
-    // explicitly, via a destructor that always runs before `chain`'s own,
-    // is correct AND O(N) on every standard library and every exit path,
-    // not just the ones that happen to agree with libc++ and return
-    // normally.
-    struct ChainTeardown {
-        std::vector<EvalContext>& chain;
-        ~ChainTeardown() {
-            while (!chain.empty()) chain.pop_back();
-        }
-    } teardown{chain};
-    unsigned recursionGuard = 0;
-    while (true) {
-        auto result = simplifyTailStep(*expr, ctx);
-        if (Value* v = std::get_if<Value>(&result)) return std::move(*v);
-        if (std::holds_alternative<NotTailStep>(result)) return evalExpr(*expr, ctx);
-
-        TailStep& step = std::get<TailStep>(result);
-        expr = step.nextExpr;
-        chain.push_back(std::move(step.ctx));
-        ctx = chain.back();
-        if (step.isNewLogicalCall) {
-            recordTailCallHop(step.calleeName, *step.calleeDecl, step.callPos, recursionGuard);
-        }
-    }
 }
 
 void Evaluator::recordTailCallHop(const std::string& calleeName, const oscad::ASTNode& calleeDecl,
@@ -741,8 +436,7 @@ void Evaluator::recordTailCallHop(const std::string& calleeName, const oscad::AS
 // evalUserFunctionCore used to inline -- see this file's own git history
 // for the pre-split version if a byte-for-byte diff is ever needed.
 Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, const oscad::ASTNode& declNode,
-                                                    const oscad::Expression* bodyExpr, EvalContext& childCtx,
-                                                    const oscad::Position* callPos, int upvalueParent,
+                                                    EvalContext& childCtx, const oscad::Position* callPos, int upvalueParent,
                                                     bool skipDepthGuard, CallStackFrame::Kind kind) {
     const bool isModule = kind == CallStackFrame::Kind::Module;
     // Fixed count, not nativeStackMarginLow() -- see kMaxDriveVmNativeDepth's
@@ -783,7 +477,6 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     callStack_.back().bodyCtx = &childCtx; // per-frame locals for the debugger
     if (isModule) ++moduleCallDepth_;
     noteActiveDeclEnter(&declNode);
-    if (bodyExpr) checkDebug(*bodyExpr, childCtx);
     lastCtx_ = &childCtx;
     return h;
 }
@@ -818,32 +511,6 @@ void Evaluator::exitUserCallException(const UserCallHandle& handle) {
     if (handle.prof) profileExit(*handle.prof);
 }
 
-Value Evaluator::evalUserFunction(const std::string& name, const oscad::FunctionDeclaration& decl,
-                                   const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                                   const oscad::ASTNode* callNode) {
-    const oscad::Scope* fnScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
-    const int callerFrameIdx = callStack_.empty() ? -1 : static_cast<int>(callStack_.size()) - 1;
-    bool usedChildCtx = false;
-    EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, &usedChildCtx);
-    const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
-
-    // The compiled path (Phase 1) replaces bindArgs+the bound-loop+
-    // applyDefaults with slot-based binding entirely (runCompiledFunction
-    // does its own, see bytecode_vm.cpp) -- nullptr (VM off, or this
-    // declaration doesn't compile -- see tryCompileFunction) falls back to
-    // the unchanged interpreter path below.
-    const CompiledChunk* chunk = lookupOrCompileChunk(decl);
-    if (!chunk) {
-        bindCallArgsInto(decl.parameters, bindArgs(decl.parameters, arguments, ctx), childCtx);
-    }
-
-    const oscad::Position* callPos = callNode ? &callNode->position() : nullptr;
-    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, chunk != nullptr, [&]() -> Value {
-        return chunk ? runCompiledFunction(*this, *chunk, arguments, ctx, childCtx)
-                      : evalFunctionBodyTrampoline(*decl.expr, childCtx);
-    });
-}
-
 Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl,
                                             BoundArgs bound, EvalContext& ctx, const oscad::Position* callPos) {
     const oscad::Scope* fnScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
@@ -852,30 +519,11 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, &usedChildCtx);
     const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
-    if (!chunk) {
-        bindCallArgsInto(decl.parameters, std::move(bound), childCtx);
-        return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, false,
-                                     [&]() -> Value { return evalFunctionBodyTrampoline(*decl.expr, childCtx); });
-    }
-    return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, true, [&]() -> Value {
+    return evalUserFunctionCore(name, decl, childCtx, callPos, upvalueParent, [&]() -> Value {
         return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx);
     });
 }
 
-// Arguments evaluated in call order, names kept: binding a call made with
-// them (render_module(), a function_ref()) depends on both.
-static std::vector<std::pair<std::optional<std::string>, Value>>
-evalArgPairs(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx) {
-    std::vector<std::pair<std::optional<std::string>, Value>> pairs;
-    pairs.reserve(arguments.size());
-    for (const auto& argPtr : arguments) {
-        std::optional<std::string> argName;
-        if (argPtr->kind() == oscad::NodeKind::NamedArgument)
-            argName = static_cast<const oscad::NamedArgument&>(*argPtr).name->name;
-        pairs.emplace_back(std::move(argName), ev.evalExpr(*argExpr(*argPtr), ctx));
-    }
-    return pairs;
-}
 
 ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope) {
     Closure ref{nullptr, nullptr, scope};
@@ -954,44 +602,6 @@ Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::
     return evalBuiltinFunction(*this, ref.builtin, callArgs, callNode);
 }
 
-Value Evaluator::evalFunctionLiteral(const Closure& closure,
-                                      const std::vector<std::unique_ptr<oscad::Argument>>& arguments, EvalContext& ctx,
-                                      const oscad::ASTNode* callNode) {
-    if (!closure.node) return callFunctionRef(closure, evalArgPairs(*this, arguments, ctx), ctx, *callNode);
-    const oscad::FunctionLiteral& funcNode = *closure.node;
-    const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-    const int callerFrameIdx = callStack_.empty() ? -1 : static_cast<int>(callStack_.size()) - 1;
-    bool usedChildCtx = false;
-    EvalContext childCtx =
-        callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLetTrail(closure));
-    const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
-
-    // A literal only ever has a compiled chunk if some OTHER declaration's
-    // own compile discovered and compiled it as a nested FunctionLiteral
-    // (see CompiledChunk::nestedLiterals / Evaluator::flattenNestedLiterals)
-    // -- a bare top-level literal (never reached by any compiled container)
-    // has no cache entry and always falls to the interpreter below,
-    // unconditionally correct either way.
-    const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
-    if (!chunk) {
-        bindCallArgsInto(funcNode.parameters, bindArgs(funcNode.parameters, arguments, ctx), childCtx);
-    }
-
-    const oscad::Position* callPos = callNode ? &callNode->position() : nullptr;
-    // "<function literal>" -- the reference's call-stack entry uses the
-    // call site's own callee-expression name when statically known (e.g.
-    // `g(3)` for `g = function(x) ...`), which isn't threaded through here
-    // (this evaluator doesn't track the binding name a literal happened to
-    // be assigned to). Only affects TRACE-line text for an error raised
-    // from inside a function-literal call; low value to thread through
-    // further given no test depends on it.
-    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, chunk != nullptr,
-                                 [&]() -> Value {
-                                     return chunk ? runCompiledFunction(*this, *chunk, arguments, ctx, childCtx)
-                                                  : evalFunctionBodyTrampoline(*funcNode.body, childCtx);
-                                 });
-}
-
 Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs bound,
                                                EvalContext& ctx, const oscad::Position* callPos) {
     const oscad::FunctionLiteral& funcNode = *closure.node;
@@ -1002,92 +612,8 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
         callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLetTrail(closure));
     const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
     const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
-    if (!chunk) {
-        bindCallArgsInto(funcNode.parameters, std::move(bound), childCtx);
-        return evalUserFunctionCore(
-            "<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, false,
-            [&]() -> Value { return evalFunctionBodyTrampoline(*funcNode.body, childCtx); });
-    }
-    return evalUserFunctionCore("<function literal>", funcNode, *funcNode.body, childCtx, callPos, upvalueParent, true,
+    return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos, upvalueParent,
                                  [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx); });
-}
-
-Value Evaluator::evalFunctionCall(const oscad::PrimaryCall& node, EvalContext& ctx) {
-    const oscad::Identifier* leftId =
-        (node.left->kind() == oscad::NodeKind::Identifier) ? static_cast<const oscad::Identifier*>(node.left.get()) : nullptr;
-
-    if (leftId) {
-        if (leftId->name == "import") {
-            CallArgs args = resolveArgs(*this, node.arguments, ctx);
-            return importAsValue(*this, args, node, ctx);
-        }
-        // A user-defined function SHADOWS a same-named builtin, so the
-        // user lookup runs FIRST. Verified against OpenSCAD 2026.02.01:
-        // `function norm(x) = 999; echo(norm([3,4]));` echoes 999 there,
-        // and 5 here until this was fixed.
-        //
-        // The comment this replaces asserted the opposite order matched
-        // "the reference's _eval_function_call precedence exactly" -- but
-        // _eval_function_call / _BUILTIN_FN_NAMES are the old PYTHON
-        // evaluator, not OpenSCAD, and that prototype had it backwards.
-        // The C++ port inherited the mistake. Modules were always right
-        // (a user `module sphere()` does override the builtin); only
-        // functions resolved the wrong way round.
-        //
-        // bytecode_compiler.cpp's Op::CallFn site resolution has the same
-        // ordering and is fixed with it -- the VM is the default engine,
-        // so fixing only this one would leave the bug in place.
-        const oscad::ASTNode* decl = ctx.scope->lookupFunction(leftId->name);
-        if (decl && decl->kind() == oscad::NodeKind::FunctionDeclaration) {
-            // Call-site stop, in the CALLER's context, before descending
-            // into the callee (whose own body-entry stop comes later, from
-            // evalUserFunctionCore). Builtins deliberately get none --
-            // only the user-function and function-literal branches stop.
-            checkDebug(node, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true);
-            return evalUserFunction(leftId->name, static_cast<const oscad::FunctionDeclaration&>(*decl), node.arguments,
-                                     ctx, &node);
-        }
-        if (isBuiltinFunctionName(leftId->name)) {
-            // is_undef(name) is a probe: asking whether a name is defined
-            // must not itself warn that it isn't. The $-branch of
-            // evalIdentifier is already silent for any name, but a PLAIN
-            // identifier warned -- so `is_undef(some_flag)` was noisy here
-            // and silent in the reference. Verified against OpenSCAD:
-            // no warning for either spelling inside is_undef().
-            if (const oscad::Identifier* probe = undefProbeTarget(node)) {
-                return Value{std::holds_alternative<std::monostate>(
-                    evalIdentifier(probe->name, &probe->position(), ctx, /*warnIfUndef=*/false))};
-            }
-            // object() needs the raw argument list, not a pre-resolved
-            // CallArgs, to merge positional/named arguments in their exact
-            // call-site interleaved order (see builtinObject's own
-            // comment) -- called directly, before resolveArgs, so
-            // arguments aren't evaluated twice.
-            if (leftId->name == "object") return builtinObject(*this, node.arguments, ctx, node);
-            if (leftId->name == "render_module") return evalRenderModule(evalArgPairs(*this, node.arguments, ctx), ctx, node);
-            if (leftId->name == "function_ref") return evalFunctionRef(evalArgPairs(*this, node.arguments, ctx), ctx, node);
-            if (leftId->name == "module_ref") return evalModuleRef(evalArgPairs(*this, node.arguments, ctx), ctx, node);
-            CallArgs args = resolveArgs(*this, node.arguments, ctx);
-            if (leftId->name == "fragments") return builtinFragments(*this, args, ctx, node);
-            return evalBuiltinFunction(*this, leftId->name, args, node);
-        }
-    }
-
-    // Not a builtin or user function -- check whether the callee expression
-    // evaluates to a function-literal *value* (e.g. `g = function(x) x*2;
-    // g(3)`). warnIfUndef=false: probing here shouldn't itself warn
-    // "unknown variable" if `left` isn't bound to anything -- a genuinely
-    // unknown callee gets exactly one warning below, not two.
-    Value funcVal = leftId ? evalIdentifier(leftId->name, &leftId->position(), ctx, false) : evalExpr(*node.left, ctx);
-    if (const auto* closurePtr = std::get_if<ClosurePtr>(&funcVal); closurePtr && *closurePtr) {
-        checkDebug(node, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true); // same call-site stop, function-literal callee
-        return evalFunctionLiteral(**closurePtr, node.arguments, ctx, &node);
-    }
-
-    if (leftId) {
-        warn("Ignoring unknown function '" + leftId->name + "'", &node.position());
-    }
-    return Value{};
 }
 
 Value Evaluator::parentModuleName(int idx) const {
