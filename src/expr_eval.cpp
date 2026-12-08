@@ -501,8 +501,12 @@ Value Evaluator::evalProfileTimeExpr(const oscad::ProfileTimeOp& node, EvalConte
     const auto start = std::chrono::steady_clock::now();
     Value result = evalExpr(*node.body, ctx);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    if (echoFn_) echoFn_("PROFILE: " + profileLabel(label, node.position()) + ": " + fmtMs(ms));
+    emitProfileTime(label, node.position(), ms);
     return result;
+}
+
+void Evaluator::emitProfileTime(const Value& label, const oscad::Position& pos, double ms) {
+    if (echoFn_) echoFn_("PROFILE: " + profileLabel(label, pos) + ": " + fmtMs(ms));
 }
 
 Value Evaluator::evalAssertExpr(const oscad::AssertOp& node, EvalContext& ctx) {
