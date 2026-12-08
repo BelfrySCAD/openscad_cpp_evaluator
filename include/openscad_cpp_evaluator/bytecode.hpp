@@ -464,12 +464,10 @@ enum class Op {
     // whose handler passes the un-wrapped ctx); randsBefore is captured
     // BEFORE argument resolution (rands-in-args taint, same lesson
     // PushBuiltinWrap already encodes); and treeStack_ is pushed LAST,
-    // immediately before the frame push / native evalChildren call (an
-    // early-out or a throw during arg resolution then has nothing to clean
-    // up, so the reorder IS the exception-safety mechanism). Outside the
-    // resolve pass (no chunk cache) it runs a native evalChildren call
-    // instead, reusing the ALREADY-resolved args (re-resolving them would
-    // mean double rands(), double side effects).
+    // immediately before the frame push (an early-out or a throw during
+    // arg resolution then has nothing to clean up, so the reorder IS the
+    // exception-safety mechanism). Forwarding children outside a resolve
+    // pass is an internal error: no way into the VM can do it.
     // a = index into CompiledChunk::nativeStatements
     // (the ModularCall node -- arguments, error position, splice node;
     // no separate site table needed).
