@@ -18,7 +18,7 @@ Value evalSrc(const std::string& code, Evaluator& ev) {
     const oscad::Expression* expr = exprSrc(code, ast);
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
-    return ev.evalExpr(*expr, ctx);
+    return ev.evalExprMaybeCompiled(*expr, ctx);
 }
 
 double asNum(const Value& v) { return std::get<double>(v); }
@@ -93,7 +93,7 @@ TEST(ExprEvalIdentifiers, ResolvesViaScopeFallbackWhenNotEagerlyBound) {
     auto* assignB = dynamic_cast<oscad::Assignment*>(ast[1].get());
     ASSERT_NE(assignB, nullptr);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
-    Value v = ev.evalExpr(*assignB->expr, ctx);
+    Value v = ev.evalExprMaybeCompiled(*assignB->expr, ctx);
     EXPECT_DOUBLE_EQ(asNum(v), 6.0);
 }
 
@@ -669,7 +669,7 @@ TEST(ExprEvalCommentedExpr, LeadingCommentDoesNotAffectValue) {
     auto* a = dynamic_cast<oscad::Assignment*>(ast[0].get());
     ASSERT_NE(a, nullptr);
     ASSERT_EQ(a->expr->kind(), oscad::NodeKind::CommentedExpr);
-    Value v = ev.evalExpr(*a->expr, ctx);
+    Value v = ev.evalExprMaybeCompiled(*a->expr, ctx);
     EXPECT_DOUBLE_EQ(asNum(v), 1.0);
 }
 
