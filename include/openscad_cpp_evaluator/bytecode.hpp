@@ -1117,6 +1117,12 @@ struct CompiledChunk {
     std::vector<const oscad::Expression*> nativeExprs;
     std::vector<const oscad::ASTNode*> nativeStatements;
     int numSlots = 0;
+    // The source name of each slot, for the debugger: slotNames[i] is what
+    // `LoadLocal i`/`StoreLocal i` read and write. Slots are never reused
+    // within a chunk, so one name per slot is exact. A compiler temporary
+    // (a C-style for's counter) has an empty name, and the vector may be
+    // shorter than numSlots when the last slots are temporaries.
+    std::vector<std::string> slotNames;
     // Count of distinct ListCompFor-assignment iterLists allocated across
     // this whole chunk (see IterMaterialize/IterReset/IterNext) -- runChunk
     // sizes its own native iterLists/iterIndex scratch vectors to this.
