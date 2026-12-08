@@ -473,3 +473,16 @@ TEST(RenderExpr, EveryResultIsTaggedAsGeometry) {
     EXPECT_EQ(r.echoes[0], "ECHO: \"geom\", \"geom\", \"geom\", \"_type\"");
     EXPECT_EQ(r.echoes[1], "ECHO: 2");
 }
+
+TEST(RenderExpr, OpenSurfaceStillReturnsItsMesh) {
+    // A square pyramid with no base: four boundary edges, so no Manifold.
+    // The mesh, bounds and dim still come back; volume is 0 and genus undef.
+    Measured r = runScript("o = render() { polyhedron(points=[[0,0,0],[10,0,0],[10,10,0],[0,10,0],[5,5,10]],"
+                           " faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]]); };\n"
+                           "echo(o.dim, o.volume, o.genus, o.boundingbox, len(o.vertices), len(o.faces), len(o.vnf));");
+    EXPECT_TRUE(anyContains(r.echoes, "render(): result is not a closed solid; volume and genus are unavailable"))
+        << ::testing::PrintToString(r.echoes);
+    EXPECT_TRUE(anyContains(r.echoes, "ECHO: 3, 0, undef, [[0, 0, 0], [10, 10, 10]], 5, 4, 2"))
+        << ::testing::PrintToString(r.echoes);
+    EXPECT_EQ(drawnBodies(r.e), 0u);
+}

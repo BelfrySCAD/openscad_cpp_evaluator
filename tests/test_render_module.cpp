@@ -109,3 +109,45 @@ TEST(RenderModule, IsAnnouncedAsAFeature) {
     EXPECT_EQ(only(echoesOf("echo(supported_feature(\"render-module\"));"), "ECHO"),
               std::vector<std::string>{"ECHO: 1"});
 }
+
+TEST(RenderModule, OutsideAnEvaluationWarnsAndIsUndef) {
+    // A host evaluating an expression directly has no tree to build into.
+    std::vector<std::string> log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    std::vector<std::unique_ptr<oscad::ASTNode>> ast;
+    const oscad::Expression* expr = exprSrc("render_module(\"c\")", ast);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(ev.evalExprMaybeCompiled(*expr, ctx)));
+    EXPECT_TRUE(anyContains(log, "render_module(): geometry is only available during evaluation"))
+        << ::testing::PrintToString(log);
+}
+
+namespace {
+// Resolves `code` on `ev`, which is left for the caller to inspect.
+void resolveOn(Evaluator& ev, const std::string& code) {
+    auto ast = parseSrc(code);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.resolveTree(ast, ctx);
+}
+} // namespace
+
+TEST(RenderModule, RestoresItsStateWhenTheModuleBodyThrows) {
+    Evaluator ev;
+    EXPECT_THROW(resolveOn(ev, "module m() { assert(false); cube(1); }\nx = render_module(\"m\");"), std::exception);
+    EXPECT_FALSE(ev.measuringForTesting());
+}
+
+TEST(RenderModule, RestoresItsStateWhenMeasuringThrows) {
+    // The open polyhedron warns while its geometry is built for the
+    // measurement; a host cancels by throwing from the echo callback there.
+    struct Cancel {};
+    Evaluator ev([](const std::string& m) {
+        if (m.find("mesh is not closed") != std::string::npos) throw Cancel{};
+    });
+    EXPECT_THROW(resolveOn(ev, "module m() polyhedron(points=[[0,0,0],[10,0,0],[0,10,0],[0,0,10]],"
+                               " faces=[[0,1,2],[0,3,1],[0,2,3]]);\nx = render_module(\"m\");"),
+                 Cancel);
+    EXPECT_FALSE(ev.measuringForTesting());
+}
