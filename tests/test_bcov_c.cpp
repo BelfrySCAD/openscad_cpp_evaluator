@@ -474,3 +474,137 @@ TEST(BcovImport, ExpressionFormReadsJsonDxfOptionsAndSvgCentring) {
     EXPECT_EQ(rest, expected);
     EXPECT_EQ(log.size(), expected.size() + 4) << ::testing::PrintToString(log);
 }
+
+// -- debugger seam: step depth, child targets, frames, slot writes ---------
+
+namespace {
+
+struct HookStop {
+    int line;
+    int depth;
+    bool operator==(const HookStop&) const = default;
+};
+
+void PrintTo(const HookStop& s, std::ostream* os) { *os << "{" << s.line << ", d" << s.depth << "}"; }
+
+// Runs `src` with `hook` wired in; returns what the script echoed.
+std::vector<std::string> runHooked(const std::string& src, Evaluator& ev) {
+    auto ast = parseSrc(src);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    return {};
+}
+
+} // namespace
+
+TEST(BcovDebugSeam, StepDepthSkipsDeeperStopsWithoutCallingTheHook) {
+    const std::string src = "function f(x) = x + 1;\na = f(1);\nb = f(a);\necho(a, b);\n";
+    for (const bool withDepth : {false, true}) {
+        std::vector<HookStop> stops;
+        DebugHooks hooks;
+        hooks.debugHook = [&](int line, int depth, bool, bool exprLevel, const std::string&,
+                              const std::vector<CallStackFrame>&, const DebugFramesFn&) {
+            if (!exprLevel) stops.push_back({line, depth});
+            return DebugAction{};
+        };
+        Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+        // A step over from depth 0: only stops at depth 0 can end it.
+        ev.setFastContinueBreakpoints(std::unordered_map<std::string, std::set<int>>{}, false,
+                                      withDepth ? std::optional<int>(0) : std::nullopt);
+        runHooked(src, ev);
+        if (withDepth) {
+            EXPECT_EQ(stops, (std::vector<HookStop>{{2, 0}, {3, 0}, {4, 0}}));
+        } else {
+            EXPECT_EQ(stops, (std::vector<HookStop>{{2, 0}, {1, 1}, {3, 0}, {1, 1}, {4, 0}}));
+        }
+    }
+}
+
+TEST(BcovDebugSeam, ChildTargetsSkipDeclarationsAndNeedForwardedChildren) {
+    // Line 3: children() inside w() called with no children -- nothing to aim
+    // at. Line 4: a block of nothing but declarations -- nothing either.
+    // Line 5: a real child.
+    const std::string src = "module w() { children(); }\n"
+                            "module d() { cube(1); }\n"
+                            "w();\n"
+                            "w() { y = 2; module q() {} function g() = 1; }\n"
+                            "w() d();\n";
+    std::vector<std::pair<int, std::optional<std::vector<std::pair<std::string, int>>>>> seen;
+    Evaluator* evp = nullptr;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int, bool, bool exprLevel, const std::string&, const std::vector<CallStackFrame>&,
+                          const DebugFramesFn&) {
+        if (!exprLevel) seen.emplace_back(line, evp->lastChildrenPositions());
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    evp = &ev;
+    runHooked(src, ev);
+    std::vector<std::string> got;
+    for (const auto& [line, pos] : seen) {
+        std::string s = std::to_string(line) + ":";
+        if (!pos) s += "none";
+        else
+            for (const auto& [o, l] : *pos) s += " " + std::to_string(l);
+        got.push_back(s);
+    }
+    // children() forwards every child node, declarations included: those
+    // never stop, so the extra targets are inert. The assignment does stop
+    // (line 4 again) as the forwarded child runs.
+    EXPECT_EQ(got, (std::vector<std::string>{"3:none", "1:none", "4:none", "1: 4 4 4", "4:none", "5: 5", "1: 5",
+                                             "5:none", "2:none"}));
+}
+
+TEST(BcovDebugSeam, FramesInsideNestedCallsAndWritesToNamesNoSlotHolds) {
+    // Paused in g() (called from f's let), frame 0 is g's: y in a slot,
+    // the global k reachable as an outer variable. Setting a name no live
+    // slot of g holds walks past f's frame (another call) and lands in the
+    // context instead.
+    const std::string src = "k = 5;\n"
+                            "function g(y) = y * 2;\n"
+                            "function f(x) = let(t = x + 1) g(t) + 0;\n"
+                            "function h(z = g(3)) = z;\n"
+                            "a = f(1);\n"
+                            "b = h();\n"
+                            "echo(a, b);\n";
+    std::vector<std::string> notes;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int depth, bool, bool exprLevel, const std::string&,
+                          const std::vector<CallStackFrame>& stack, const DebugFramesFn& getFrame) {
+        DebugAction action;
+        if (exprLevel || line != 2) return action;
+        const std::vector<DebugFrame> frames = getFrame();
+        std::string s = "d" + std::to_string(depth) + " " + stack.back().name + " frames=" + std::to_string(frames.size());
+        for (const char* name : {"y", "t", "x", "z", "k"}) {
+            const auto it = frames[0].locals.find(name);
+            if (it != frames[0].locals.end()) s += std::string(" ") + name + "=" + fmtValue(it->second);
+        }
+        notes.push_back(s);
+        action.mods.emplace("unused_name", Value{1.0});
+        return action;
+    };
+    Evaluator ev([&](const std::string& m) { notes.push_back(m); }, nullptr, nullptr, hooks);
+    runHooked(src, ev);
+    EXPECT_EQ(notes, (std::vector<std::string>{"d2 g frames=3 y=2 k=5", "d1 g frames=2 y=3 k=5", "ECHO: 4, 6"}));
+}
+
+TEST(BcovProfiling, PathTreeStopsGrowingAtItsNodeCapButKeepsCounting) {
+    // 2^18 distinct calling contexts: every f_i calls f_{i+1} from two
+    // sites, so the tree would want 2^19 - 1 nodes. It stops at
+    // kMaxProfilePathNodes and folds the rest onto the deepest node it has,
+    // while every call is still counted.
+    std::vector<std::string> log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); }, nullptr, nullptr, DebugHooks{}, /*profiling=*/true);
+    auto ast = parseSrc("function f0(x) = f1(x) + f1(x + 1);\nfunction f1(x) = f2(x) + f2(x + 1);\nfunction f2(x) = f3(x) + f3(x + 1);\nfunction f3(x) = f4(x) + f4(x + 1);\nfunction f4(x) = f5(x) + f5(x + 1);\nfunction f5(x) = f6(x) + f6(x + 1);\nfunction f6(x) = f7(x) + f7(x + 1);\nfunction f7(x) = f8(x) + f8(x + 1);\nfunction f8(x) = f9(x) + f9(x + 1);\nfunction f9(x) = f10(x) + f10(x + 1);\nfunction f10(x) = f11(x) + f11(x + 1);\nfunction f11(x) = f12(x) + f12(x + 1);\nfunction f12(x) = f13(x) + f13(x + 1);\nfunction f13(x) = f14(x) + f14(x + 1);\nfunction f14(x) = f15(x) + f15(x + 1);\nfunction f15(x) = f16(x) + f16(x + 1);\nfunction f16(x) = f17(x) + f17(x + 1);\nfunction f17(x) = f18(x) + f18(x + 1);\nfunction f18(x) = x;\necho(f0(0));");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_TRUE(ev.profileResult.has_value());
+    const ProfileResult& r = *ev.profileResult;
+    EXPECT_EQ(log, (std::vector<std::string>{"ECHO: 2.3593e+6"}));
+    EXPECT_EQ(r.paths.size(), 200000u);
+    long calls = 0;
+    for (const ProfilePathNode& n : r.paths) calls += n.callCount;
+    EXPECT_EQ(calls, (1L << 19) - 1);
+}

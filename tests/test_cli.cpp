@@ -1291,3 +1291,53 @@ TEST(CliDebugRepl, BlankLineAtThePreRunPromptRepeatsList) {
     EXPECT_FALSE(std::filesystem::exists(out));
     std::filesystem::remove(src);
 }
+
+// Every short alias, at both prompts, plus set's undef/true/false values,
+// "delete" of a file with no breakpoints, and step/next/finish/child in one
+// run through a function call, a module call with a child, and a list
+// comprehension whose calls "next" must step over.
+TEST(CliDebugRepl, AliasesAndStepsThroughCallsInOneSession) {
+    auto src = writeScript("alias.scad", "function f(x) = x + 1;\n"
+                                         "module m() { cube(1); children(); }\n"
+                                         "a = f(1);\n"
+                                         "m() sphere(1);\n"
+                                         "b = [for (i=[0:1]) f(i)];\n"
+                                         "echo(a, b);\n");
+    auto out = src.parent_path() / "alias_out.stl";
+    std::filesystem::remove(out);
+    std::istringstream stdin_ = feedInput({"b 6", "d 6", "d nowhere.scad:3", "l 1", "h", "r",
+                                           "info variables", "s", "bt", "where", "f", "f 0", "fin",
+                                           "n", "sc", "n", "p a", "set a=true", "set q=undef", "set z=false",
+                                           "l", "b 6", "d 6", "h", "c"});
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_), 0);
+    const std::string log = stdout_.str();
+    // Pre-run: b/d/l/h, then r. "d" of the only breakpoint leaves none, and
+    // deleting from a file that has none is silent.
+    EXPECT_NE(log.find("(scad-dbg) Breakpoint set at alias.scad:6\n(scad-dbg) (scad-dbg) (scad-dbg)      1\tfunction"),
+              std::string::npos) << log;
+    EXPECT_NE(log.find("Commands (before \"run\")"), std::string::npos);
+    // Paused on the first statement nothing is assigned yet: only the
+    // special variables are visible.
+    EXPECT_NE(log.find("->   3\ta = f(1);\n     4\tm() sphere(1);\n     5\tb = [for (i=[0:1]) f(i)];\n     6\t"
+                       "echo(a, b);\n(scad-dbg) $_BELFRYSCAD = "),
+              std::string::npos) << log;
+    EXPECT_NE(log.find("(scad-dbg) #0  f() at alias.scad:1\n#1  <toplevel> at alias.scad:3\n"
+                       "(scad-dbg) #0  f() at alias.scad:1\n#1  <toplevel> at alias.scad:3\n"
+                       "(scad-dbg) #0  f() at alias.scad:1\n(scad-dbg) #0  f() at alias.scad:1\n"
+                       "(scad-dbg) Value returned is $1 = 2\n\nBreakpoint hit at alias.scad:5\n"),
+              std::string::npos) << log;
+    // Top-level assignments run first, so "next" from line 5 lands on the
+    // module call at 4, and "child" on its child, on the same line.
+    const size_t at4 = log.find("Breakpoint hit at alias.scad:4");
+    ASSERT_NE(at4, std::string::npos) << log;
+    EXPECT_NE(log.find("Breakpoint hit at alias.scad:4", at4 + 1), std::string::npos) << log;
+    EXPECT_NE(log.find("(scad-dbg) $2 = 2\n(scad-dbg) a will be set to true on resume\n"
+                       "(scad-dbg) q will be set to undef on resume\n(scad-dbg) z will be set to false on resume\n"),
+              std::string::npos) << log;
+    EXPECT_NE(log.find("Commands (while paused)"), std::string::npos);
+    EXPECT_NE(log.find("ECHO: true, [1, 2]"), std::string::npos) << log;
+    EXPECT_TRUE(std::filesystem::exists(out));
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}
