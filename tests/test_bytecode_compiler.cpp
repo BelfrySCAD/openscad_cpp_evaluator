@@ -2142,6 +2142,9 @@ TEST(BytecodeCompiler, ProfileTimeExpressionRunsCompiled) {
             EXPECT_EQ(stripTimes(runCapturingEcho(code)), expected) << (vm ? "VM: " : "interpreter: ") << code;
         }
         expectRunsCompiled(code);
+    }
+}
+
 // A builtin module's argument that makes a closure runs compiled, the
 // closure included: its captures come from the running frame's own slots,
 // and once called it finds them by name in its captured trail. Such an
