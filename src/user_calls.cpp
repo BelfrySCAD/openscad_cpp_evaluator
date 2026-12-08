@@ -44,7 +44,6 @@ void Evaluator::flattenNestedLiterals(CompiledChunk& chunk) {
 }
 
 Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContext& ctx) {
-    if (!useBytecodeVm()) return evalExpr(node, ctx);
     AdHocPass adHocPass(*this);
     auto it = stmtExprChunkCache_.find(&node);
     if (it == stmtExprChunkCache_.end()) {
@@ -64,7 +63,7 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
 
 bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::ASTNode*>& assignments,
                                                EvalContext& ctx) {
-    if (assignments.empty() || !useBytecodeVm()) return false;
+    if (assignments.empty()) return false;
     AdHocPass adHocPass(*this);
     auto* first = static_cast<const oscad::Assignment*>(assignments.front());
     auto it = assignBlockChunkCache_.find(first);
@@ -82,7 +81,7 @@ bool Evaluator::tryRunCompiledAssignmentBlock(const std::vector<const oscad::AST
 }
 
 bool Evaluator::tryRunCompiledChildren(const std::vector<const oscad::ASTNode*>& children, EvalContext& ctx) {
-    if (children.empty() || !useBytecodeVm()) return false;
+    if (children.empty()) return false;
     AdHocPass adHocPass(*this);
     const CompiledChunk* chunk = lookupOrCompileChildrenListChunk(children);
     if (!chunk) return false;
@@ -95,7 +94,7 @@ bool Evaluator::tryRunCompiledChildren(const std::vector<const oscad::ASTNode*>&
 // exactly this "list -> eligible chunk or nullptr" step, differing only
 // in how they then RUN the chunk (native runCompiledModuleBody reentry
 // here, a direct vmCallStack_ push there). Caller is responsible for the
-// useBytecodeVm()/inResolvePass_ gate (see childrenListChunkCache_'s own
+// inResolvePass_ gate (see childrenListChunkCache_'s own
 // doc comment for why the pass gate is load-bearing, not defensive).
 const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vector<const oscad::ASTNode*>& children) {
     const oscad::ASTNode* first = children.front();
@@ -129,21 +128,6 @@ const Value* Evaluator::findUpvalue(const oscad::ASTNode* targetDecl, int slot) 
     }
     return nullptr;
 }
-
-namespace {
-std::optional<bool> g_bytecodeVmOverride;
-}
-
-bool Evaluator::bytecodeVmEnabled() {
-    if (g_bytecodeVmOverride.has_value()) return *g_bytecodeVmOverride;
-    static const bool enabled = [] {
-        const char* v = std::getenv("OSCAD_BYTECODE_VM");
-        return v == nullptr || std::string(v) != "0";
-    }();
-    return enabled;
-}
-
-void Evaluator::setBytecodeVmEnabledForTesting(std::optional<bool> enabled) { g_bytecodeVmOverride = enabled; }
 
 std::unique_ptr<VmFrame> Evaluator::acquireVmFrame() {
     if (!vmFramePool_.empty()) {
@@ -474,7 +458,7 @@ void Evaluator::evalUserModule(const oscad::ModuleDeclaration& decl, const oscad
 void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalContext& childCtx,
                                   const oscad::Position* callPos, const std::string* name) {
     const std::string& frameName = name ? *name : decl.name->name;
-    const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileModuleChunk(decl) : nullptr;
+    const CompiledChunk* chunk = lookupOrCompileModuleChunk(decl);
     if (!chunk) {
         runModuleBodyNative(decl, childCtx, callPos, name);
         return;
@@ -608,7 +592,7 @@ std::variant<Value, Evaluator::TailStep, Evaluator::NotTailStep> Evaluator::simp
                     // as well as at the statement makes a breakpoint on
                     // that line fire twice per execution.
                     checkDebug(n, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true); // call-site stop, per hop
-                    const bool hasChunk = useBytecodeVm() && lookupOrCompileChunk(decl) != nullptr;
+                    const bool hasChunk = lookupOrCompileChunk(decl) != nullptr;
                     std::optional<TailStep> step = tryTailStepFor(leftId->name, decl, decl.parameters, *decl.expr,
                                                                    hasChunk, n.arguments, ctx, n.position());
                     if (step) return std::move(*step);
@@ -633,7 +617,7 @@ std::variant<Value, Evaluator::TailStep, Evaluator::NotTailStep> Evaluator::simp
                 const Closure& closure = **closurePtr;
                 const oscad::FunctionLiteral& funcNode = *closure.node;
                 checkDebug(n, ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true); // call-site stop, function-literal callee
-                const bool hasChunk = useBytecodeVm() && lookupCompiledLiteralChunk(funcNode) != nullptr;
+                const bool hasChunk = lookupCompiledLiteralChunk(funcNode) != nullptr;
                 std::optional<TailStep> step =
                     tryTailStepFor("<function literal>", funcNode, funcNode.parameters, *funcNode.body, hasChunk,
                                    n.arguments, ctx, n.position(), capturedLetTrail(closure));
@@ -848,7 +832,7 @@ Value Evaluator::evalUserFunction(const std::string& name, const oscad::Function
     // does its own, see bytecode_vm.cpp) -- nullptr (VM off, or this
     // declaration doesn't compile -- see tryCompileFunction) falls back to
     // the unchanged interpreter path below.
-    const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileChunk(decl) : nullptr;
+    const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     if (!chunk) {
         bindCallArgsInto(decl.parameters, bindArgs(decl.parameters, arguments, ctx), childCtx);
     }
@@ -867,7 +851,7 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     bool usedChildCtx = false;
     EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, &usedChildCtx);
     const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
-    const CompiledChunk* chunk = useBytecodeVm() ? lookupOrCompileChunk(decl) : nullptr;
+    const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     if (!chunk) {
         bindCallArgsInto(decl.parameters, std::move(bound), childCtx);
         return evalUserFunctionCore(name, decl, *decl.expr, childCtx, callPos, upvalueParent, false,
@@ -988,7 +972,7 @@ Value Evaluator::evalFunctionLiteral(const Closure& closure,
     // -- a bare top-level literal (never reached by any compiled container)
     // has no cache entry and always falls to the interpreter below,
     // unconditionally correct either way.
-    const CompiledChunk* chunk = useBytecodeVm() ? lookupCompiledLiteralChunk(funcNode) : nullptr;
+    const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
     if (!chunk) {
         bindCallArgsInto(funcNode.parameters, bindArgs(funcNode.parameters, arguments, ctx), childCtx);
     }
@@ -1017,7 +1001,7 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
     EvalContext childCtx =
         callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, &usedChildCtx, capturedLetTrail(closure));
     const int upvalueParent = usedChildCtx ? callerFrameIdx : -1;
-    const CompiledChunk* chunk = useBytecodeVm() ? lookupCompiledLiteralChunk(funcNode) : nullptr;
+    const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
     if (!chunk) {
         bindCallArgsInto(funcNode.parameters, std::move(bound), childCtx);
         return evalUserFunctionCore(
