@@ -272,6 +272,15 @@ enum class Op {
     // which splice is unconditional).
     CallModule,
 
+    // A module call naming no module or builtin at compile time: it may be a
+    // call through a module value (`m();`, m a variable holding one, #1190).
+    // `a` indexes nativeStatements. When m holds a user module or literal --
+    // and no module of that name turned up at run time -- the call runs as
+    // Op::CallModule's does, so recursion through a module value is as deep
+    // as through a named one. Anything else (a builtin module value, an
+    // unknown name) is Op::NativeStatement exactly.
+    CallModuleValue,
+
     // -- Builtin-wrap compilation (closes the "NativeStatement gap" for ----
     // -- translate/rotate/scale/mirror/multmatrix/resize/color/#/%/!, ------
     // -- hull/minkowski/render/linear_extrude/rotate_extrude/projection/ ---
@@ -1122,6 +1131,12 @@ struct CompiledChunk {
     std::vector<const oscad::Expression*> nativeExprs;
     std::vector<const oscad::ASTNode*> nativeStatements;
     int numSlots = 0;
+    // The source name of each slot, for the debugger: slotNames[i] is what
+    // `LoadLocal i`/`StoreLocal i` read and write. Slots are never reused
+    // within a chunk, so one name per slot is exact. A compiler temporary
+    // (a C-style for's counter) has an empty name, and the vector may be
+    // shorter than numSlots when the last slots are temporaries.
+    std::vector<std::string> slotNames;
     // Count of distinct ListCompFor-assignment iterLists allocated across
     // this whole chunk (see IterMaterialize/IterReset/IterNext) -- runChunk
     // sizes its own native iterLists/iterIndex scratch vectors to this.

@@ -181,11 +181,24 @@ TEST(ModuleBodyCompiles, BuiltinModuleCallsGetTheirOwnOp) {
     auto scope = oscad::buildScopes(ast);
     auto chunk = tryCompileModuleBody(static_cast<const oscad::ModuleDeclaration&>(*ast[0]), scope->rootTable());
     ASSERT_TRUE(chunk.has_value());
-    int builtin = 0, native = 0;
+    int builtin = 0, moduleValue = 0, native = 0;
     for (const Instruction& ins : chunk->bodyCode) {
         builtin += ins.op == Op::CallBuiltinModule;
+        moduleValue += ins.op == Op::CallModuleValue;
         native += ins.op == Op::NativeStatement;
     }
     EXPECT_EQ(builtin, 3);
-    EXPECT_EQ(native, 1); // nope(): unknown, decided (and warned about) at runtime
+    EXPECT_EQ(moduleValue, 1); // nope(): perhaps a module value; warned about at runtime if not
+    EXPECT_EQ(native, 0);
+}
+
+// Recursion through a module value is as deep on the VM as through a named
+// module (Op::CallModuleValue): it used to stop at kMaxUserCallDepth (30),
+// every hop a native call. The interpreter still caps both alike.
+TEST(ModuleRef, RecursesAsDeepAsANamedModuleOnTheVm) {
+    ScopedVm vm(true);
+    EXPECT_EQ(outputOf("m = module(self, n) { if (n > 0) self(self, n - 1); else echo(parent_module(0)); };\n"
+                       "module via(n) { r = module via; if (n > 0) r(n - 1); else echo(\"ref\"); }\n"
+                       "m(m, 2000); via(2000);"),
+              (std::vector<std::string>{"ECHO: \"self\"", "ECHO: \"ref\""}));
 }

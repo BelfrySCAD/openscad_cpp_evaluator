@@ -396,11 +396,14 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
 // driveVm's own completion branch can run Evaluator::spliceModuleChildren
 // once this frame finishes, without needing anywhere else to remember
 // them across the (possibly long) run this frame is about to make.
+// `name`: the frame's name when not decl's own (a nameless module literal
+// goes by the name it was called through).
 void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const oscad::ModuleDeclaration& decl,
                                EvalContext& childCtx, const oscad::Position* callPos, std::uint64_t randsBefore,
-                               const oscad::ASTNode& callNode) {
+                               const oscad::ASTNode& callNode, const std::string* name = nullptr) {
+    const std::string& frameName = name ? *name : decl.name->name;
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
-        ev.error("Recursion too deep while calling module '" + decl.name->name + "'", decl);
+        ev.error("Recursion too deep while calling module '" + frameName + "'", decl);
     }
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
@@ -418,14 +421,14 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
     frame->ctxChain.clear();
     frame->ctxChain.push_back(std::move(childCtx));
     frame->tailHopGuard = 0;
-    frame->logicalName = decl.name->name;
+    frame->logicalName = frameName;
     frame->ownsModuleSplice = true;
     // enterUserCall's own bodyCtx must point at frame->ctxChain's OWN
     // (deque-stable) storage, not the caller's own (about-to-be-destroyed) local
     // `childCtx` -- see pushBracketedCallFrame's own doc comment, above,
     // for the full dangling-pointer hazard this avoids (same fix, same
     // root cause, module side).
-    Evaluator::UserCallHandle handle = ev.enterUserCall(decl.name->name, decl, /*bodyExpr=*/nullptr,
+    Evaluator::UserCallHandle handle = ev.enterUserCall(frameName, decl, /*bodyExpr=*/nullptr,
                                                           frame->ctxChain.back(), callPos,
                                                           /*upvalueParent=*/-1, /*skipDepthGuard=*/true,
                                                           CallStackFrame::Kind::Module);
@@ -1190,6 +1193,45 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
                         ev.treeStack_.pop_back();
                         ev.spliceModuleChildren(std::move(children), randsBefore, *site.callNode);
+                        ++f.pc;
+                    }
+                    break;
+                }
+                case Op::CallModuleValue: {
+                    const auto* call =
+                        static_cast<const oscad::ModularCall*>(f.chunk->nativeStatements[static_cast<size_t>(ins.a)]);
+                    EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*call) ? ctx.scopeOf(*call) : ctx.scope);
+                    ev.checkDebug(*call, scopedCtx);
+                    const std::string& name = call->name->name;
+                    ClosurePtr m;
+                    // Modules win, as in evalModularCall: one may be found
+                    // at run time that was not visible when compiling.
+                    if (!scopedCtx.scope->lookupModule(name) && !resolveDispatch().count(name)) {
+                        const Value v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                        if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v); c && *c && (*c)->moduleDecl) m = *c;
+                    }
+                    if (!m) {
+                        ev.evalStatement(*call, scopedCtx);
+                        ++f.pc;
+                        break;
+                    }
+                    // As Op::CallModule, from the value's declaration.
+                    const oscad::ModuleDeclaration& decl = *m->moduleDecl;
+                    const std::string* frameName = decl.name->name.empty() ? &call->name->name : nullptr;
+                    BoundArgs bound = ev.bindArgs(decl.parameters, call->arguments, ctx);
+                    EvalContext childCtx =
+                        ev.buildModuleChildCtx(decl, *call, ctx, std::move(bound), capturedLetTrail(*m));
+                    ev.treeStack_.emplace_back();
+                    const std::uint64_t randsBefore = ev.randsCallCount();
+                    const CompiledChunk* calleeChunk = ev.useBytecodeVm() ? ev.lookupOrCompileModuleChunk(decl) : nullptr;
+                    if (calleeChunk) {
+                        pushBracketedModuleFrame(ev, *calleeChunk, decl, childCtx, &call->position(), randsBefore, *call,
+                                                 frameName);
+                    } else {
+                        ev.runModuleBodyNative(decl, childCtx, &call->position(), frameName);
+                        std::vector<std::unique_ptr<CSGNode>> children = std::move(ev.treeStack_.back());
+                        ev.treeStack_.pop_back();
+                        ev.spliceModuleChildren(std::move(children), randsBefore, *call);
                         ++f.pc;
                     }
                     break;

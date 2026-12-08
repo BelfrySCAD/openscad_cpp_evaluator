@@ -14,7 +14,6 @@ using namespace oscadeval::test;
 
 namespace {
 
-std::filesystem::path tempPath(const std::string& name) { return std::filesystem::temp_directory_path() / ("oscad_eval_test_" + name); }
 
 void writeFile(const std::filesystem::path& path, const std::string& content) {
     std::ofstream out(path);
