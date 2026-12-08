@@ -283,6 +283,7 @@ TEST(DebugHooks, FastContinueHookSkippableSkipsCheckpointsWithNoMatchingBreakpoi
 }
 
 TEST(DebugHooks, FastContinueHookSkippableStillFiresAtMatchingBreakpointLine) {
+    ScopedVm vm(true); // the count below is the VM's: see the comment at the end
     std::vector<int> firedLines;
     DebugHooks hooks;
     hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&, const DebugFramesFn&) {
