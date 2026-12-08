@@ -62,7 +62,6 @@ build/tests/oscad_eval_tests
 build/tests/oscad_eval_tests --gtest_filter='FormatNumber.*'
 ```
 
-
 ## CLI
 
 ```
