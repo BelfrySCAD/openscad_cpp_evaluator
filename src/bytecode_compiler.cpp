@@ -321,6 +321,8 @@ public:
     int declareLocal(CompileScope& scope, const std::string& name) {
         int slot = nextSlot_++;
         scope.declare(name, slot);
+        if (chunk_.slotNames.size() <= static_cast<size_t>(slot)) chunk_.slotNames.resize(slot + 1);
+        chunk_.slotNames[slot] = name;
         return slot;
     }
 

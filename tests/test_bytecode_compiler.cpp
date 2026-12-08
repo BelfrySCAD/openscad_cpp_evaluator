@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
+#include "openscad_cpp_evaluator/bytecode_compiler.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 
 #include "test_helpers.hpp"
@@ -2270,4 +2271,18 @@ TEST(BytecodeCompiler, ARepeatedParameterNameIsBoundEveryTimeItAppears) {
         EXPECT_NE(compiled.find("20"), std::string::npos)
             << call << " lost its repeated-name argument: " << compiled;
     }
+}
+
+// Every named slot keeps its source name, for the debugger.
+TEST(BytecodeCompiler, SlotsKeepTheirSourceNames) {
+    auto ast = parseSrc("function f(a, b) = let(c = a + b) [for (i = [0:c]) i * a];");
+    auto scope = oscad::buildScopes(ast);
+    const auto chunk =
+        tryCompileFunction(static_cast<const oscad::FunctionDeclaration&>(*ast[0]), scope->rootTable());
+    ASSERT_TRUE(chunk.has_value());
+    std::vector<std::string> named;
+    for (const auto& n : chunk->slotNames)
+        if (!n.empty()) named.push_back(n);
+    EXPECT_EQ(named, (std::vector<std::string>{"a", "b", "c", "i"}));
+    EXPECT_LE(chunk->slotNames.size(), static_cast<size_t>(chunk->numSlots));
 }
