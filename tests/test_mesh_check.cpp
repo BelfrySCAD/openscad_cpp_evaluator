@@ -436,3 +436,192 @@ TEST(MeshRepair, WeldingAloneDisposesOfANeedle) {
     EXPECT_EQ(d.degenerateFaces, 0u) << d.summary();
     EXPECT_TRUE(d.manifold()) << d.summary();
 }
+
+// -- both precisions ------------------------------------------------------
+
+namespace {
+
+manifold::MeshGL64 to64(const manifold::MeshGL& m) {
+    manifold::MeshGL64 r;
+    r.numProp = m.numProp;
+    r.vertProperties.assign(m.vertProperties.begin(), m.vertProperties.end());
+    r.triVerts.assign(m.triVerts.begin(), m.triVerts.end());
+    return r;
+}
+
+std::vector<std::pair<std::string, manifold::MeshGL>> fixtures() {
+    std::vector<std::pair<std::string, manifold::MeshGL>> out;
+    out.emplace_back("clean", tetra());
+    manifold::MeshGL m = tetra();
+    m.triVerts.resize(9);
+    out.emplace_back("missing face", m);
+    m.numProp = 0;  // means three
+    out.emplace_back("missing face, numProp 0", m);
+    m = tetra();
+    m.vertProperties.insert(m.vertProperties.end(), {1.0f, 1.0f, 1.0f});
+    m.triVerts.insert(m.triVerts.end(), {0u, 1u, 4u});
+    out.emplace_back("flap", m);
+    m = tetra();
+    std::swap(m.triVerts[1], m.triVerts[2]);
+    out.emplace_back("reversed face", m);
+    m = tetra();
+    m.triVerts.insert(m.triVerts.end(), {0u, 1u, 1u, 1u, 0u, 1u, 1u, 1u, 0u, 0u, 2u, 1u, 2u, 1u, 0u});
+    out.emplace_back("degenerate and duplicate", m);
+    m = tetra();
+    m.vertProperties.insert(m.vertProperties.end(), {0, 0, -1, 1, 0, -1, 0, 1, -1});
+    m.triVerts.insert(m.triVerts.end(), {0u, 5u, 4u, 0u, 4u, 6u, 0u, 6u, 5u, 4u, 5u, 6u});
+    out.emplace_back("pinched", m);
+    m = tetra();
+    m.vertProperties.insert(m.vertProperties.end(), {0, 0, 0});
+    for (size_t i = 6; i < m.triVerts.size(); ++i)
+        if (m.triVerts[i] == 0) m.triVerts[i] = 4;
+    out.emplace_back("split vertex", m);
+    out.emplace_back("sliver", cubeWithSliver());
+    m = tetra();
+    m.vertProperties.insert(m.vertProperties.end(), {1, 0, 0});
+    m.triVerts.insert(m.triVerts.end(), {0u, 1u, 4u});
+    out.emplace_back("needle", m);
+    out.emplace_back("lone sliver", build({0, 0, 0, 1, 0, 0, 2, 0, 0}, {0, 1, 2}));
+    out.emplace_back("sliver pair", build({0, 0, 0, 1, 0, 0, 3, 0, 0, 2, 0, 0}, {0, 1, 2, 0, 2, 3}));
+    return out;
+}
+
+}  // namespace
+
+// MeshGL64 is what a caller holding real coordinates passes; every check,
+// repair and strip must come out the same as for MeshGL on the same mesh.
+TEST(MeshCheck, BothPrecisionsAgreeOnEveryFixture) {
+    for (const auto& [name, m] : fixtures()) {
+        const manifold::MeshGL64 m64 = to64(m);
+        const MeshDiagnosis d = checkMesh(m), d64 = checkMesh(m64);
+        EXPECT_EQ(d.summary(), d64.summary()) << name;
+        EXPECT_EQ(d.ok(), d64.ok()) << name;
+        EXPECT_EQ(d.unweldedVertices, d64.unweldedVertices) << name;
+        EXPECT_EQ(d.degenerateFaces, d64.degenerateFaces) << name;
+
+        MeshRepairReport r, r64;
+        const manifold::MeshGL fixed = repairMesh(m, r);
+        const manifold::MeshGL64 fixed64 = repairMesh(m64, r64);
+        EXPECT_EQ(r.summary(), r64.summary()) << name;
+        EXPECT_EQ(r.didAnything(), !r.summary().empty()) << name;
+        EXPECT_EQ(std::vector<uint64_t>(fixed.triVerts.begin(), fixed.triVerts.end()), fixed64.triVerts) << name;
+        EXPECT_EQ(checkMesh(fixed).summary(), checkMesh(fixed64).summary()) << name;
+
+        SliverStripReport s, s64;
+        const manifold::MeshGL stripped = stripSlivers(m, s);
+        const manifold::MeshGL64 stripped64 = stripSlivers(m64, s64);
+        EXPECT_EQ(s.removed, s64.removed) << name;
+        EXPECT_EQ(s.restitched, s64.restitched) << name;
+        EXPECT_EQ(s.needles, s64.needles) << name;
+        EXPECT_EQ(std::vector<uint64_t>(stripped.triVerts.begin(), stripped.triVerts.end()), stripped64.triVerts)
+            << name;
+    }
+}
+
+// A stride other than three: numProp 0 means three, and extra properties
+// after the position are skipped.
+TEST(MeshCheck, VertexStrideIsHonoured) {
+    manifold::MeshGL m = tetra();
+    m.triVerts.resize(9);
+    manifold::MeshGL zero = m;
+    zero.numProp = 0;
+    EXPECT_EQ(checkMesh(zero).summary(), checkMesh(m).summary());
+    manifold::MeshGL four = m;
+    four.numProp = 4;
+    four.vertProperties.clear();
+    for (size_t v = 0; v < 4; ++v) {
+        four.vertProperties.insert(four.vertProperties.end(), m.vertProperties.begin() + static_cast<long>(v * 3),
+                                   m.vertProperties.begin() + static_cast<long>(v * 3 + 3));
+        four.vertProperties.push_back(7.0f);  // a property every vertex shares
+    }
+    EXPECT_EQ(checkMesh(four).summary(), checkMesh(m).summary());
+    EXPECT_EQ(checkMesh(four).unweldedVertices, 0u);
+}
+
+// Every face wound inward is consistent but inside out: repair turns the
+// whole component over and says it re-wound all four.
+TEST(MeshRepair, TurnsAnInsideOutSolidRightSideOut) {
+    manifold::MeshGL m = tetra();
+    for (size_t t = 0; t < 4; ++t) std::swap(m.triVerts[t * 3 + 1], m.triVerts[t * 3 + 2]);
+    ASSERT_TRUE(checkMesh(m).ok());
+    ASSERT_LT(signedVolume(m), 0.0);
+    MeshRepairReport r;
+    const manifold::MeshGL fixed = repairMesh(m, r);
+    EXPECT_EQ(r.summary(), "4 faces re-wound");
+    EXPECT_GT(signedVolume(fixed), 0.0);
+}
+
+TEST(MeshRepair, SummaryCountsInTheSingularAndPlural) {
+    MeshRepairReport one;
+    one.weldedVertices = one.droppedDegenerate = one.droppedDuplicate = one.reversedFaces = one.splitVertices =
+        one.filledHoles = one.strippedSlivers = one.unfilledHoles = 1;
+    one.filledTriangles = 1;
+    EXPECT_EQ(one.summary(),
+              "1 vertex welded, 1 degenerate face dropped, 1 duplicate face dropped, 1 face re-wound, "
+              "1 pinched vertex split, 1 hole filled (1 triangles), 1 zero-area face stripped, 1 hole left open");
+    // Each kind of change on its own counts as having done something; a hole
+    // it could not fill does not.
+    for (size_t MeshRepairReport::*field :
+         {&MeshRepairReport::weldedVertices, &MeshRepairReport::droppedDegenerate, &MeshRepairReport::droppedDuplicate,
+          &MeshRepairReport::reversedFaces, &MeshRepairReport::filledHoles, &MeshRepairReport::splitVertices,
+          &MeshRepairReport::strippedSlivers, &MeshRepairReport::unfilledHoles}) {
+        MeshRepairReport only;
+        only.*field = 1;
+        EXPECT_EQ(only.didAnything(), field != &MeshRepairReport::unfilledHoles) << only.summary();
+    }
+    MeshRepairReport two;
+    two.weldedVertices = two.droppedDegenerate = two.droppedDuplicate = two.reversedFaces = two.splitVertices =
+        two.filledHoles = two.strippedSlivers = two.unfilledHoles = 2;
+    two.filledTriangles = 3;
+    EXPECT_EQ(two.summary(),
+              "2 vertices welded, 2 degenerate faces dropped, 2 duplicate faces dropped, 2 faces re-wound, "
+              "2 pinched vertices split, 2 holes filled (3 triangles), 2 zero-area faces stripped, 2 holes left open");
+}
+
+// Tolerance 0 welds exactly equal positions only, -0 and 0 being one; a
+// positive tolerance also welds across a grid-cell boundary, but only a
+// point within reach on every axis.
+TEST(MeshCheck, WeldPointsExactAndAcrossCellBoundaries) {
+    const std::vector<double> exact = {0, 0, 0, -0.0, 0, 0, 1e-12, 0, 0};
+    EXPECT_EQ(weldPoints(exact.data(), 3, 3, 0.0), (std::vector<size_t>{0, 0, 2}));
+    const std::vector<float> exactF = {1, 2, 3, 1, 2, 3};
+    EXPECT_EQ(weldPoints(exactF.data(), 2, 3, 0.0), (std::vector<size_t>{0, 0}));
+
+    // Tolerance 0.1: x=0.049 rounds into cell 0 and leans toward cell 1,
+    // where a point within reach (1/320) on every axis welds to it and one
+    // out of reach on any single axis does not.
+    const auto weldTwo = [](std::vector<double> p) { return weldPoints(p.data(), 2, 3, 0.1); };
+    EXPECT_EQ(weldTwo({0.049, 0, 0, 0.051, 0, 0}), (std::vector<size_t>{0, 0}));
+    EXPECT_EQ(weldTwo({0.049, 0, 0, 0.055, 0, 0}), (std::vector<size_t>{0, 1}));
+    EXPECT_EQ(weldTwo({0.049, 0, 0, 0.051, 0.004, 0}), (std::vector<size_t>{0, 1}));
+    EXPECT_EQ(weldTwo({0.049, 0, 0, 0.051, 0, 0.004}), (std::vector<size_t>{0, 1}));
+    const std::vector<float> f = {0.049f, 0, 0, 0.051f, 0, 0, 0.049f, 1, 0, 0.055f, 1, 0};
+    EXPECT_EQ(weldPoints(f.data(), 4, 3, 0.1), (std::vector<size_t>{0, 0, 2, 3}));
+}
+
+// A sliver with no face across its long edge has nothing to be stitched
+// into: it is left, counted, and the pass ends instead of looping.
+TEST(SliverStrip, ASliverWithNoNeighbourIsLeftBehind) {
+    const manifold::MeshGL m = build({0, 0, 0, 1, 0, 0, 2, 0, 0}, {0, 1, 2});
+    SliverStripReport r;
+    const manifold::MeshGL out = stripSlivers(m, r);
+    EXPECT_EQ(r.leftBehind, 1u);
+    EXPECT_EQ(r.removed, 0u);
+    EXPECT_EQ(r.passes, 1u);
+    EXPECT_EQ(out.triVerts, m.triVerts);
+}
+
+// Two slivers sharing their long edge are each other's only candidate; one
+// is split into the other rather than both being left forever, and the
+// second, consumed by that split, is not visited again.
+TEST(SliverStrip, TwoSliversOnOneLongEdgeFallBackOnEachOther) {
+    const manifold::MeshGL m = build({0, 0, 0, 1, 0, 0, 3, 0, 0, 2, 0, 0}, {0, 1, 2, 0, 2, 3});
+    SliverStripReport r;
+    stripSlivers(m, r);
+    // Pass 1 splits the second at x=1 into two halves; those halves share no
+    // long edge with anything, so pass 2 leaves both and stops.
+    EXPECT_EQ(r.restitched, 1u);
+    EXPECT_EQ(r.removed, 1u);
+    EXPECT_EQ(r.leftBehind, 2u);
+    EXPECT_EQ(r.passes, 2u);
+}

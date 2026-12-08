@@ -339,3 +339,166 @@ TEST(ZipStored, ReadsZip64Archive) {
     EXPECT_EQ(std::string(read.begin(), read.end()), content);
     std::filesystem::remove(path);
 }
+
+namespace {
+
+std::vector<uint8_t> fileBytes(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {});
+}
+
+void putBytes(const std::filesystem::path& p, const std::vector<uint8_t>& b) {
+    std::ofstream f(p, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+}
+
+template <typename T>
+void poke(std::vector<uint8_t>& b, size_t at, T v) {
+    for (size_t i = 0; i < sizeof(T); ++i) b[at + i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFF);
+}
+
+// What reading `bytes` as a ZIP throws, or "" if it reads entry `name`.
+std::string readError(const std::vector<uint8_t>& bytes, const std::string& name = "a.txt") {
+    const auto p = tempPath("probe.zip");
+    putBytes(p, bytes);
+    std::string err;
+    try {
+        readStoredZipEntry(p.string(), name);
+    } catch (const std::runtime_error& e) {
+        err = e.what();
+    }
+    std::filesystem::remove(p);
+    return err;
+}
+
+// One stored entry "a.txt" = "hello", as writeStoredZip lays it out:
+// local header 0..35, data 35..40, central directory 40..91, EOCD 91..113.
+std::vector<uint8_t> helloZip() {
+    const auto p = tempPath("hello.zip");
+    writeStoredZip(p.string(), {ZipEntry{"a.txt", {'h', 'e', 'l', 'l', 'o'}}});
+    std::vector<uint8_t> b = fileBytes(p);
+    std::filesystem::remove(p);
+    return b;
+}
+
+}  // namespace
+
+// Every way the reader refuses a damaged archive says what is wrong, rather
+// than reading past the end of the buffer.
+TEST(ZipStored, DamagedArchivesAreRefusedWithTheReason) {
+    const std::vector<uint8_t> good = helloZip();
+    ASSERT_EQ(good.size(), 113u);
+    ASSERT_EQ(readError(good), "");
+    constexpr size_t cd = 40, eocd = 91;
+
+    EXPECT_NE(readError({}).find("is not a valid ZIP archive"), std::string::npos);
+    EXPECT_NE(readError(std::vector<uint8_t>(10, 0)).find("is not a valid ZIP archive"), std::string::npos);
+    EXPECT_NE(readError(std::vector<uint8_t>(40, 'x')).find("no EOCD"), std::string::npos);
+
+    auto b = good;
+    poke<uint32_t>(b, eocd + 16, 5000);
+    EXPECT_NE(readError(b).find("corrupt central directory offset"), std::string::npos);
+
+    b = good;
+    poke<uint32_t>(b, cd, 0x12345678u);
+    EXPECT_NE(readError(b).find("corrupt central directory entry"), std::string::npos);
+
+    b = good;  // a second entry the directory does not hold runs into the EOCD
+    poke<uint16_t>(b, eocd + 10, 2);
+    EXPECT_NE(readError(b).find("corrupt central directory entry"), std::string::npos);
+
+    b = good;
+    poke<uint16_t>(b, cd + 28, 500);
+    EXPECT_NE(readError(b).find("corrupt central directory entry name"), std::string::npos);
+
+    b = good;
+    poke<uint32_t>(b, cd + 42, 100000);
+    EXPECT_NE(readError(b).find("corrupt local file header for 'a.txt'"), std::string::npos);
+
+    b = good;
+    poke<uint32_t>(b, 0, 0u);
+    EXPECT_NE(readError(b).find("corrupt local file header"), std::string::npos);
+
+    b = good;
+    poke<uint32_t>(b, cd + 20, 1000);
+    EXPECT_NE(readError(b).find("truncated entry 'a.txt'"), std::string::npos);
+
+    // A classic record pointing to ZIP64 with no locator before it.
+    b = good;
+    poke<uint32_t>(b, eocd + 16, 0xFFFFFFFFu);
+    EXPECT_NE(readError(b).find("corrupt central directory offset"), std::string::npos);
+
+    // An archive that is nothing but an end record, too short to hold a locator.
+    std::vector<uint8_t> bare(good.begin() + eocd, good.end());
+    poke<uint16_t>(bare, 10, 0);
+    poke<uint32_t>(bare, 16, 0xFFFFFFFFu);
+    EXPECT_NE(readError(bare).find("corrupt central directory offset"), std::string::npos);
+
+    // A ZIP64 locator pointing past the end, and one pointing at the wrong record.
+    for (uint64_t z64 : {uint64_t{100000}, uint64_t{0}}) {
+        std::vector<uint8_t> z(good.begin(), good.begin() + eocd);
+        putLE<uint32_t>(z, 0x07064b50u);
+        putLE<uint32_t>(z, 0);
+        putLE<uint64_t>(z, z64);
+        putLE<uint32_t>(z, 1);
+        z.insert(z.end(), good.begin() + eocd, good.end());
+        poke<uint32_t>(z, z.size() - 22 + 16, 0xFFFFFFFFu);
+        EXPECT_NE(readError(z).find("corrupt ZIP64 end of central directory"), std::string::npos) << z64;
+    }
+
+    EXPECT_NE(readError(good, "b.txt").find("no entry named 'b.txt'"), std::string::npos);
+    const auto p = tempPath("suffix.zip");
+    putBytes(p, good);
+    EXPECT_EQ(readStoredZipEntryBySuffix(p.string(), ".TXT").size(), 5u);
+    EXPECT_THROW(readStoredZipEntryBySuffix(p.string(), ".model"), std::runtime_error);
+    std::filesystem::remove(p);
+    EXPECT_THROW(readStoredZipEntry(tempPath("missing.zip").string(), "a.txt"), std::runtime_error);
+    EXPECT_THROW(writeStoredZip((tempPath("no_such_dir") / "x.zip").string(), {}), std::runtime_error);
+}
+
+// A trailing archive comment puts the end record before the last 22 bytes.
+TEST(ZipStored, ReadsPastATrailingComment) {
+    std::vector<uint8_t> b = helloZip();
+    poke<uint16_t>(b, 91 + 20, 7);
+    for (char c : std::string("comment")) b.push_back(static_cast<uint8_t>(c));
+    EXPECT_EQ(readError(b), "");
+}
+
+// A ZIP64 extra field carries only the sizes whose classic field is all
+// ones: here the uncompressed size alone. Cut short, it is refused.
+TEST(ZipStored, Zip64ExtraFieldHoldsOnlyTheFieldsMarkedAllOnes) {
+    const std::vector<uint8_t> good = helloZip();
+    const auto withExtra = [&](uint16_t len) {
+        std::vector<uint8_t> z(good.begin(), good.begin() + 91);
+        poke<uint32_t>(z, 40 + 24, 0xFFFFFFFFu);
+        poke<uint16_t>(z, 40 + 30, static_cast<uint16_t>(4 + len));
+        putLE<uint16_t>(z, 0x0001);
+        putLE<uint16_t>(z, len);
+        if (len >= 8) putLE<uint64_t>(z, 5);
+        else
+            for (uint16_t i = 0; i < len; ++i) z.push_back(0);
+        z.insert(z.end(), good.begin() + 91, good.end());
+        poke<uint32_t>(z, z.size() - 22 + 12, static_cast<uint32_t>(51 + 4 + len));
+        return z;
+    };
+    EXPECT_EQ(readError(withExtra(8)), "");
+    EXPECT_NE(readError(withExtra(4)).find("corrupt ZIP64 extra field"), std::string::npos);
+}
+
+// A DEFLATE entry that will not inflate, or inflates to the wrong size.
+TEST(ZipStored, BadDeflateDataIsRefused) {
+    const auto p = tempPath("deflate_bad.zip");
+    writeDeflateZip(p.string(), {ZipEntry{"a.txt", compressibleBytes(4096)}});
+    const std::vector<uint8_t> good = fileBytes(p);
+    std::filesystem::remove(p);
+    ASSERT_EQ(readError(good), "");
+    const size_t cd = good.size() - 22 - 51;
+
+    auto b = good;
+    poke<uint32_t>(b, cd + 24, 4097);
+    EXPECT_NE(readError(b).find("failed to inflate"), std::string::npos);
+
+    b = good;
+    b[35] = 0xFF;  // BFINAL with the reserved block type 3
+    EXPECT_NE(readError(b).find("failed to inflate"), std::string::npos);
+}
