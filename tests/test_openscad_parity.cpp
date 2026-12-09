@@ -647,3 +647,14 @@ TEST(Parity2026_12, ChildrenIndexWarningPointsAtChildren) {
     EXPECT_TRUE(logged(r, "WARNING: Children index (5) out of bounds (1 children) in file <string>, line 2"))
         << (r.log.empty() ? "" : r.log[0]);
 }
+
+// RC1: ERROR: Recursion detected calling function 'g' in file t4d.scad, line 1
+TEST(Parity2026_12, RunawayFunctionRecursionWording) {
+    std::string what;
+    try {
+        run("function g(n) = n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n");
+    } catch (const std::exception& e) {
+        what = e.what();
+    }
+    EXPECT_EQ(what.rfind("ERROR: Recursion detected calling function 'g'", 0), 0u) << what;
+}

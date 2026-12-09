@@ -650,13 +650,13 @@ TEST(BcovVm, ClosureFunctionAndModuleArgumentBinding) {
 
 
 TEST(BcovVm, RunawayRecursionStopsWithAnError) {
-    // RC1 stops each of these too; the module headlines are its own words,
-    // the function ones say "Recursion detected calling function" there.
+    // RC1 stops each of these too, in these words -- except that it names
+    // the literal 'g', the variable holding it.
     const std::vector<std::pair<std::string, std::string>> cases{
         {"g = function(n) n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
-         "ERROR: Recursion too deep while calling function '<function literal>'"},
+         "ERROR: Recursion detected calling function '<function literal>'"},
         {"function g(n) = n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
-         "ERROR: Recursion too deep while calling function 'g'"},
+         "ERROR: Recursion detected calling function 'g'"},
         {"module m(n) { if (n > 0) m(n - 1); }\nm(1000000);\n", "ERROR: Recursion detected calling module 'm'"},
         {"module r(n) { if (n > 0) r(n - 1) children(); else children(); }\nr(1000000) cube(1);\n",
          "ERROR: Recursion detected calling module 'r'"},

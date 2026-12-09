@@ -430,7 +430,7 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     // also grows from cheap, zero-native-cost skipDepthGuard=true pushes,
     // which must not count toward this native-stack-safety ceiling.
     if (!skipDepthGuard && nativeUserCallDepth_ >= kMaxUserCallDepth) {
-        error("Recursion too deep while calling " + std::string(isModule ? "module" : "function") + " '" + name + "'",
+        error("Recursion detected calling " + std::string(isModule ? "module" : "function") + " '" + name + "'",
               declNode);
     }
     if (isModule && moduleCallDepth_ >= kMaxModuleCallDepth) {

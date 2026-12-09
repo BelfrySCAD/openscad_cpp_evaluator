@@ -295,7 +295,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
                              EvalContext& callerCtx, const oscad::Scope* fnScope,
                              const std::shared_ptr<TrailView<Value>>& capturedLet, const oscad::Position* callPos) {
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
-        ev.error("Recursion too deep while calling function '" + name + "'", declNode);
+        ev.error("Recursion detected calling function '" + name + "'", declNode);
     }
     EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, fnScope, nullptr, nullptr, nullptr, capturedLet);
 
@@ -365,7 +365,7 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
                                const oscad::ASTNode& callNode, const std::string* name = nullptr) {
     const std::string& frameName = name ? *name : decl.name->name;
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
-        ev.error("Recursion too deep while calling module '" + frameName + "'", decl);
+        ev.error("Recursion detected calling module '" + frameName + "'", decl);
     }
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
