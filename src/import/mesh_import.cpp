@@ -199,7 +199,7 @@ LoadedMesh loadOff(const std::string& path) {
 
     // The header keyword may carry prefixes (COFF, NOFF, STOFF, ...), and the
     // counts may follow it on the same line, as OpenSCAD accepts.
-    size_t idx = 0;
+    size_t idx = 1; // past the counts, whether or not a keyword precedes them
     std::vector<std::string> counts = lines[0];
     const std::string& kw = counts[0];
     if (kw.size() >= 3 && kw.compare(kw.size() - 3, 3, "OFF") == 0) {
@@ -208,8 +208,6 @@ LoadedMesh loadOff(const std::string& path) {
             if (lines.size() < 2) throw bad("missing the vertex/face count line");
             counts = lines[1];
             idx = 2;
-        } else {
-            idx = 1;
         }
     }
     const auto toInt = [&](const std::string& t) {

@@ -306,7 +306,13 @@ DxfImport loadDxf(const std::string& path, const DxfOptions& opts) {
         if (codeStr.empty()) continue;
         char* end = nullptr;
         const long code = std::strtol(codeStr.c_str(), &end, 10);
-        if (*end != '\0') break;
+        if (*end != '\0') {
+            // OpenSCAD's DxfData warns, then stops reading here, losing the
+            // entity it was in: it keeps one only at the next group code 0.
+            result.warnings.push_back("Illegal ID '" + codeStr + "' in `" + path + "'");
+            cur = Entity{};
+            break;
+        }
 
         if (code == 0) {
             if (!finish(cur)) {
