@@ -795,3 +795,81 @@ TEST(BcovExtensions, ProfileTimeLabelFromNamedOrFirstPositional) {
     EXPECT_EQ(log[1].rfind("PROFILE: P: ", 0), 0u) << log[1];
     EXPECT_EQ(log[2], "ECHO: 5, 6");
 }
+
+TEST(BcovValues, ObjectKeyQuotingSmallNumbersZeroStepRangesAndCallableNames) {
+    // The first three lines as RC1 prints them.
+    EXPECT_EQ(run("echo(object([[\"1a\", 2], [\"a b\", 3], [\"_x\", 4], [\"x1\", 5], [\"\", 6]]));"
+                  "echo(1e-5, 5e-5, 0.00005, 1.5e-5, 123456.5, 1234567, 0.000001);"
+                  "echo([0:0:1], len([for (x=[0:0:1]) x]));"
+                  "echo(-0.0, [1/0, -1/0], 1e100);"),
+              (std::vector<std::string>{
+                  "ECHO: { \"1a\" : 2, \"a b\" : 3, _x : 4, x1 : 5,  : 6 }",
+                  "ECHO: 0.00001, 0.00005, 0.00005, 0.000015, 123457, 1.23457e+6, 1e-6",
+                  "WARNING: Bad range parameter in for statement: too many elements (4294967295)",
+                  "ECHO: [0 : 0 : 1], 0",
+                  "ECHO: 0, [inf, -inf], 1e+100",
+              }));
+    // References and literals are ours: each prints the way it was made.
+    EXPECT_EQ(run("function fz(x) = x; module mz() {} mm = module(x) { cube(x); };"
+                  "echo(function_ref(\"sin\"), function_ref(\"fz\"), module_ref(\"mz\"), module_ref(\"cube\"), mm,"
+                  " function(x) x);"),
+              (std::vector<std::string>{
+                  "ECHO: function sin, function fz, module mz, module cube, module(x) { cube(x); }, function(x) x"}));
+}
+
+TEST(BcovSvgImport, UseCloneCharacterReferencesBadTransformsAndPercentPages) {
+    // <use> by xlink:href and href (a missing id, an id without '#'),
+    // decimal and hex character references, exponents and implicit
+    // line-tos in paths, an <image> beside shapes, malformed transforms, a
+    // percent/em page and a malformed preserveAspectRatio. Checked against RC1.
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"50%\" height=\"2em\" viewBox=\"0 0 20 10\" preserveAspectRatio=\"xFooYMid\">\n  <defs><rect id=\"r\" width=\"2\" height=\"2\"/><circle id=\"c\" r=\"1\"/></defs>\n  <use xlink:href=\"#r\" x=\"5\" y=\"1\"/>\n  <use href=\"#nope\"/>\n  <use href=\"r\"/>\n  <use href=\"#c\" transform=\"translate(10)\" x=\"1\"/>\n  <rect x=\"0\" y=\"0\" width=\"&#51;\" height=\"&#x34;\" fill=\"a&amp;b\"/>\n  <path d=\"M 0 6 L 1e1 6 L 10 7e-0 L 0 7 Z\"/>\n  <path d=\"M0,8-1,9-2,8z\"/>\n  <image x=\"0\" y=\"0\" width=\"1\" height=\"1\" href=\"a.png\"/>\n  <rect transform=\"matrix(1 2 3)\" x=\"15\" y=\"0\" width=\"1\" height=\"1\"/>\n  <rect transform=\"translate(1 2 3) foo(1)\" x=\"17\" y=\"0\" width=\"1\" height=\"1\"/>\n</svg>\n"), 0.9996, -0.353, 4.294, 3.175, 6.058);
+}
+
+namespace {
+
+// Imports `svg` with `args`, returning (area, messages).
+std::pair<double, std::vector<std::string>> importSvgWith(const std::string& svg, const std::string& args) {
+    const auto path = tempPath("bcov_args.svg");
+    std::ofstream(path) << svg;
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"" + args + ");",
+                          [&](const std::string& m) { log.push_back(m.substr(0, m.find(" in file "))); });
+    std::filesystem::remove(path);
+    double area = 0;
+    for (const ColoredBody& b : e.bodies)
+        if (b.section) area += b.section->Area();
+    return {area, log};
+}
+
+using AreaAndLog = std::pair<double, std::vector<std::string>>;
+
+} // namespace
+
+TEST(BcovSvgImport, LayerAndIdFiltersDpiAndBadViewBoxes) {
+    // Areas and the no-match warning checked against RC1.
+    const std::string layers = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" viewBox=\"0 0 -5 5\">\n  <g inkscape:groupmode=\"layer\" inkscape:label=\"L1\"><rect id=\"a\" width=\"2\" height=\"2\"/><rect id=\"b\" x=\"3\" width=\"1\" height=\"1\"/></g>\n  <g inkscape:groupmode=\"layer\" inkscape:label=\"L2\"><rect id=\"a2\" x=\"5\" width=\"3\" height=\"3\"/></g>\n  <g inkscape:groupmode=\"layer\"><rect x=\"9\" width=\"3\" height=\"3\"/></g>\n</svg>\n";
+    EXPECT_EQ(importSvgWith(layers, ", layer=\"L1\""), (AreaAndLog{5, {}}));
+    EXPECT_EQ(importSvgWith(layers, ", id=\"b\", layer=\"L1\""), (AreaAndLog{1, {}}));
+    EXPECT_EQ(importSvgWith(layers, ", id=\"a2\", layer=\"L1\""),
+              (AreaAndLog{0, {"WARNING: import() filter id = \"a2\", layer = \"L1\" did not match anything"}}));
+    // A dpi of 0 falls back to 72 (RC1 words the warning differently).
+    const auto [area, log] = importSvgWith(layers, ", dpi=0");
+    EXPECT_NEAR(area, 23, 1e-9);
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_EQ(log[0].rfind("WARNING: Invalid dpi value given, using default of 72 dpi.", 0), 0u) << log[0];
+    // A viewBox that is not four numbers is none; so is a bad aspect ratio.
+    expectSvg(importSvg(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 a 5" preserveAspectRatio="xMidYMid foo"><rect width="2" height="2"/></svg>)"),
+              4, 0, 1.528, 2, 3.528);
+    expectSvg(importSvg(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 20 5" preserveAspectRatio="a b c"><rect width="2" height="2"/></svg>)"),
+              0.1245, 0, 1.852, 0.353, 2.205);
+}
+
+TEST(BcovSvgImport, AnImageAloneSaysWhyNothingWasImported) {
+    // Ours alone: RC1 imports nothing silently.
+    const auto [area, log] = importSvgWith(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><image x="0" y="0" width="1" height="1" href="a.png"/></svg>)", "");
+    EXPECT_EQ(area, 0);
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_NE(log[0].find("the SVG holds only a bitmap <image>, which has no outline to import"), std::string::npos)
+        << log[0];
+}
