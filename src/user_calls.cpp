@@ -262,7 +262,7 @@ std::optional<EvalContext> Evaluator::isolatedCallCtxFor(const oscad::ASTNode& d
 }
 
 void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
-                               const BoundArgs& bound, EvalContext& childCtx) {
+                               const BoundArgs& bound, EvalContext& childCtx, const EvalContext& callerCtx) {
     std::optional<EvalContext> defaultCtx;
     for (const auto& param : params) {
         const std::string& pname = param->name->name;
@@ -283,10 +283,13 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
         if (!defaultCtx) {
             EvalContext dc;
             dc.scope = childCtx.scope;
-            dc.dyn = childCtx.dyn; // shared -- a default expression can't mutate $-vars
+            // The caller's $-vars, not this call's: OpenSCAD evaluates a default
+            // before the call's own frame exists, so `module q($x=1, y=$x+1)`
+            // called as q() reads $x from the caller (undef at top level).
+            dc.dyn = callerCtx.dyn;
             dc.let_ = childCtx.let_->openChild(/*isolate=*/true); // empty: no caller locals, no sibling params
-            dc.dynPositions = childCtx.dynPositions;
-            dc.dynExplicit = childCtx.dynExplicit;
+            dc.dynPositions = callerCtx.dynPositions;
+            dc.dynExplicit = callerCtx.dynExplicit;
             dc.color = childCtx.color;
             dc.childrenNodes = childCtx.childrenNodes;
             dc.childrenCallerCtx = childCtx.childrenCallerCtx;
@@ -342,7 +345,7 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
             childCtx.let_->set(k, std::move(v));
         }
     }
-    applyDefaults(decl.parameters, bound, childCtx);
+    applyDefaults(decl.parameters, bound, childCtx, ctx);
 
     // OpenSCAD's $parent_modules is the user modules on the stack INCLUDING
     // this one -- 1 in a module called from top level.
@@ -494,7 +497,7 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     EvalContext childCtx = callCtxFor(decl, ctx, fnScope);
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     return evalUserFunctionCore(name, decl, childCtx, callPos, [&]() -> Value {
-        return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx);
+        return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx);
     });
 }
 
@@ -583,7 +586,7 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
     EvalContext childCtx = callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, nullptr, capturedLetTrail(closure));
     const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
     return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos,
-                                 [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx); });
+                                 [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx); });
 }
 
 Value Evaluator::parentModuleName(int idx) const {

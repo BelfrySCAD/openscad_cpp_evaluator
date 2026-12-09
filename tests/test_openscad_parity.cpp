@@ -762,3 +762,30 @@ TEST(Parity2026_12, IsUndefWithTheWrongCountEvaluatesNoArgument) {
     EXPECT_TRUE(logged(r, "WARNING: is_undef() number of parameters does not match: expected 1, found 2"));
     EXPECT_TRUE(logged(r, "ECHO: a = undef"));
 }
+
+// -- Group C (2026-12): scoping, SVG XML ------------------------------------
+
+// A parameter default is evaluated in the DEFINING context before the call's
+// frame exists: it sees neither the call's own arguments nor an earlier
+// parameter, $-named or not; $-variables come from the caller. We let it see
+// both. RC1 for this script:
+//   WARNING: Ignoring unknown variable "$x" in file ..., line 1
+//   WARNING: undefined operation (undefined + number) in file ..., line 1
+//   ECHO: y = undef
+//   ECHO: y = 11, x = 5          (q($x=5) with $x = 10 at top level)
+//   ECHO: y = 4, x = 1           (q() called from w($x=3))
+//   ECHO: f = 11, f2 = 11
+//   ECHO: h = 2                  (the tail-recursive call sees the caller's $q=2)
+TEST(Parity2026_12, ParameterDefaultsSeeTheCallersDollarVarsNotTheCallsOwn) {
+    const Outcome a = run("module q($x=1, y=$x+1) echo(y=y);\nq();\n");
+    EXPECT_TRUE(logged(a, "WARNING: Ignoring unknown variable \"$x\""));
+    EXPECT_TRUE(logged(a, "ECHO: y = undef"));
+    const Outcome b = run("module q($x=1, y=$x+1) echo(y=y, x=$x);\n$x = 10;\nq($x=5);\n"
+                          "module w() q();\nw($x=3);\n"
+                          "function f(y=$x+1) = y;\necho(f=f(), f2=f($x=4));\n"
+                          "function h(n, $q=2, y=$q) = n == 0 ? y : h(n-1);\necho(h=h(3, $q=7));\n");
+    EXPECT_TRUE(logged(b, "ECHO: y = 11, x = 5"));
+    EXPECT_TRUE(logged(b, "ECHO: y = 4, x = 1"));
+    EXPECT_TRUE(logged(b, "ECHO: f = 11, f2 = 11"));
+    EXPECT_TRUE(logged(b, "ECHO: h = 2"));
+}

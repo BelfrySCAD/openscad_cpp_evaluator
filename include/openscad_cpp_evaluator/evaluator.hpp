@@ -982,8 +982,11 @@ private:
     // $-prefixed name bound into dyn just as badly, in the other
     // direction: it always looked unbound, clobbering the real value with
     // undef).
+    // `callerCtx`: a default sees the CALLER's $-variables, not this call's
+    // own $-arguments or earlier $-parameters (OpenSCAD evaluates it in the
+    // defining context before the call's frame exists).
     void applyDefaults(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, const BoundArgs& bound,
-                        EvalContext& childCtx);
+                        EvalContext& childCtx, const EvalContext& callerCtx);
 
 
     // One frame's snapshot: `let` + `$`-prefixed `dyn` entries from `ctx`
