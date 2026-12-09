@@ -63,6 +63,7 @@ std::vector<ColoredBody> toRenderableBodies(const std::vector<ColoredBody>& bodi
             flat.sectionXform = cb.sectionXform;
             flat.role = cb.role;
             flat.exportName = cb.exportName;
+            flat.exportOwners = cb.exportOwners;
             out.push_back(std::move(flat));
         } else {
             out.push_back(cb);

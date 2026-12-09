@@ -19,6 +19,7 @@
 #include <map>
 #include <sstream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 namespace oscadeval {
@@ -237,6 +238,19 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
     std::string build;
     int nextId = 1;
     bool any = false;
+    // Nested export_as() parts: each owner path's component object ids, and
+    // the paths in first-seen order (every prefix is a group too).
+    std::map<std::vector<std::string>, std::vector<int>> components;
+    std::vector<std::vector<std::string>> groups;
+    // Each nested mesh: its top-level part, object id and name, for the
+    // slicer part names below.
+    struct PartName {
+        std::string top;
+        int id;
+        std::string name;
+    };
+    std::vector<PartName> partNames;
+    std::string settings;
 
     for (const ExportObject& o : objects) {
         const size_t triCount = o.tris.size() / 3;
@@ -294,8 +308,46 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
         }
         resources += "</triangles></mesh></object>";
 
-        build += "<item objectid=\"" + std::to_string(objectId) + "\"/>";
         any = true;
+        if (o.owners.empty()) {
+            build += "<item objectid=\"" + std::to_string(objectId) + "\"/>";
+            continue;
+        }
+        components[o.owners].push_back(objectId);
+        partNames.push_back({o.owners[0], objectId, o.name});
+        for (size_t n = 1; n <= o.owners.size(); ++n) {
+            std::vector<std::string> g(o.owners.begin(), o.owners.begin() + n);
+            if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(std::move(g));
+        }
+    }
+
+    // Deepest first, so a group's components are all written (3MF wants an
+    // object defined before it is referenced) and known before it is. The
+    // identity transform is right: every mesh is already in world space.
+    std::stable_sort(groups.begin(), groups.end(),
+                     [](const auto& a, const auto& b) { return a.size() > b.size(); });
+    for (const std::vector<std::string>& g : groups) {
+        const int objectId = nextId++;
+        resources += "<object id=\"" + std::to_string(objectId) + "\" type=\"model\" name=\"" +
+                     xmlEscape(g.back()) + "\"><components>";
+        for (int id : components[g]) resources += "<component objectid=\"" + std::to_string(id) + "\"/>";
+        resources += "</components></object>";
+        if (g.size() == 1) {
+            build += "<item objectid=\"" + std::to_string(objectId) + "\"/>";
+            // OrcaSlicer / Bambu Studio flatten a componented object into one
+            // object of parts and name the parts from this file only (they
+            // ignore the component objects' own names): the object by its
+            // build item's id, each part by its mesh's object id, however
+            // deep. Names only; the rest of their settings keep defaults.
+            settings += "  <object id=\"" + std::to_string(objectId) + "\">\n    <metadata key=\"name\" value=\"" +
+                        xmlEscape(g[0]) + "\"/>\n";
+            for (const PartName& p : partNames)
+                if (p.top == g[0])
+                    settings += "    <part id=\"" + std::to_string(p.id) +
+                                "\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"" + xmlEscape(p.name) +
+                                "\"/>\n    </part>\n";
+            settings += "  </object>\n";
+        } else components[std::vector<std::string>(g.begin(), g.end() - 1)].push_back(objectId);
     }
 
     if (!any) throw std::runtime_error("No geometry to export");
@@ -324,6 +376,10 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
         {"_rels/.rels", toBytes(kRels)},
         {"3D/3dmodel.model", toBytes(model)},
     };
+    // Only a file with nested parts has one, so an unnested file is unchanged.
+    if (!settings.empty())
+        entries.push_back({"Metadata/model_settings.config",
+                           toBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n" + settings + "</config>\n")});
     writeDeflateZip(path, entries);
 }
 
@@ -392,10 +448,11 @@ struct ColorKey {
     bool hasColor = false;
     std::array<float, 4> color{};
     std::optional<std::string> name;
+    std::vector<std::string> owners; // export_as() nesting, outermost first
     bool byColor = true;
 
     bool operator==(const ColorKey& o) const {
-        if (name != o.name) return false;
+        if (name != o.name || owners != o.owners) return false;
         if (!byColor) return true;
         if (perTriangle != o.perTriangle) return false;
         if (perTriangle) return index == o.index;
@@ -493,6 +550,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         std::vector<std::array<float, 4>> triColors;
         std::vector<uint32_t> tris;
         std::optional<std::string> name;
+        std::vector<std::string> owners;
     };
 
     std::vector<Solid> solids;
@@ -521,6 +579,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             obj.color = cb.color.value_or(kDefaultExportColor);
             if (cb.triColors) obj.triColors = resolveThemeColors(*cb.triColors);
             obj.name = cb.exportName.value_or("");
+            obj.owners = cb.exportOwners;
             loose.push_back(std::move(obj));
             if (openParts) openParts->push_back(index);
             continue;
@@ -530,6 +589,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         s.man = *cb.body;
         s.color = cb.color;
         s.name = cb.exportName;
+        s.owners = cb.exportOwners;
         if (cb.triColors) s.triColors = resolveThemeColors(*cb.triColors);
         s.tris = s.man.GetMeshGL().triVerts;
         if (s.tris.empty()) continue;
@@ -547,6 +607,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             k.hasColor = solids[i].color.has_value();
             if (k.hasColor) k.color = *solids[i].color;
             k.name = solids[i].name;
+            k.owners = solids[i].owners;
             k.byColor = splitColors;
             keys.push_back(k);
         }
@@ -665,19 +726,39 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             obj.color = g.color.value_or(kDefaultExportColor);
             obj.triColors = carryTriColors(g.triColors, g.sourceTris, obj.tris);
             obj.name = g.key.name.value_or("");
+            obj.owners = g.key.owners;
             out.push_back(std::move(obj));
         }
     }
     out.insert(out.end(), std::make_move_iterator(loose.begin()), std::make_move_iterator(loose.end()));
 
+    // A part with nested parts is a group (a 3MF object of components), and
+    // its own geometry -- export_as("P") { cube(1); export_as("C") ...; },
+    // the cube -- becomes one of its components rather than a sibling,
+    // since 3MF forbids a mesh and components in one object.
+    std::set<std::vector<std::string>> groups;
+    for (const ExportObject& o : out)
+        for (size_t n = 1; n <= o.owners.size(); ++n) groups.emplace(o.owners.begin(), o.owners.begin() + n);
+    const auto pathOf = [](const ExportObject& o) {
+        std::vector<std::string> p = o.owners;
+        p.push_back(o.name);
+        return p;
+    };
+    for (ExportObject& o : out)
+        if (!o.name.empty() && groups.count(pathOf(o))) o.owners.push_back(o.name);
+
     // A name that came out as several objects -- disconnected pieces,
     // colours, an open shell beside a solid -- is numbered, so every object
-    // in the file is still told apart by name.
-    std::map<std::string, int> total, seen;
+    // in the file is still told apart by name. Counted per part: the same
+    // name under two different parents is two parts, not one numbered.
+    std::map<std::vector<std::string>, int> total, seen;
     for (const ExportObject& o : out)
-        if (!o.name.empty()) ++total[o.name];
-    for (ExportObject& o : out)
-        if (!o.name.empty() && total[o.name] > 1) o.name += "_" + std::to_string(++seen[o.name]);
+        if (!o.name.empty()) ++total[pathOf(o)];
+    for (ExportObject& o : out) {
+        if (o.name.empty()) continue;
+        const std::vector<std::string> p = pathOf(o);
+        if (total[p] > 1) o.name += "_" + std::to_string(++seen[p]);
+    }
     return out;
 }
 

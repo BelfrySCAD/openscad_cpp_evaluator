@@ -26,6 +26,10 @@ struct ExportObject {
     // comes out as several objects. Empty for geometry no export_as()
     // named; each writer then names it as it always has.
     std::string name;
+    // The export_as() path of the part this object belongs to, outermost
+    // first: empty for a top-level object, else a component of that part
+    // (only 3MF writes the nesting; the other writers use `name` alone).
+    std::vector<std::string> owners;
 };
 
 // The implicit top-level union, cut into objects that never overlap.
@@ -128,7 +132,9 @@ void writeAmf(const std::string& path, const std::vector<ExportObject>& objects)
 // actually shrink is stored raw, as any ZIP writer would.
 // Mirrors export.py's write_3mf's XML shape exactly (core + material
 // namespaces, %.6g vertex formatting); throws std::runtime_error if there's
-// no geometry to export.
+// no geometry to export. An object with `owners` is a component of its
+// export_as() part, written as an object of <components>; only top-level
+// objects get a <build> item.
 void writeThreeMf(const std::string& path, const std::vector<ExportObject>& objects);
 
 // -- 2D ------------------------------------------------------------------
