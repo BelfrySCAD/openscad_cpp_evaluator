@@ -573,3 +573,47 @@ TEST(Parity2026_11, OverflowingVolumeIsNotInsideOut) {
                     " faces=[[0,1,2],[0,3,1],[0,2,3],[1,3,2]]);");
     EXPECT_FALSE(logged(r, "inside out"));
 }
+
+// As upstream's isValidDim: the first operand with geometry fixes the
+// dimension even when it is EMPTY, and only a non-empty operand of the other
+// dimension is "Mixing". We skipped the empty cube(0), went 2D and drew the
+// squares. RC1's three warnings, in this order, and nothing drawn.
+TEST(Parity2026_11, AnEmptyFirstOperandStillFixesTheDimension) {
+    Outcome r = run("difference() { cube(0); square(2); square(1); }");
+    ASSERT_EQ(r.log.size(), 3u);
+    EXPECT_TRUE(r.log[0].find("Mixing 2D and 3D objects is not supported") != std::string::npos) << r.log[0];
+    EXPECT_TRUE(r.log[1].find("Ignoring 2D child object for 3D operation") != std::string::npos) << r.log[1];
+    EXPECT_TRUE(r.log[2].find("Ignoring 2D child object for 3D operation") != std::string::npos) << r.log[2];
+    EXPECT_EQ(r.bodies, 0);
+    // An empty operand of the other dimension is dropped, but is not "Mixing".
+    r = run("difference() { cube(2); square(0); }");
+    ASSERT_EQ(r.log.size(), 1u);
+    EXPECT_TRUE(r.log[0].find("Ignoring 2D child object for 3D operation") != std::string::npos) << r.log[0];
+    EXPECT_NEAR(r.volume, 8.0, 1e-9);
+}
+
+// The OFF keyword is optional: a file may open with its counts line, which
+// we read as the first vertex, shifting every face (RC1: 4 facets).
+TEST(Parity2026_11, OffWithoutItsKeywordImports) {
+    const auto path = std::filesystem::temp_directory_path() / "parity_bare.off";
+    std::ofstream(path) << "4 4 0\n0 0 0\n10 0 0\n0 10 0\n0 0 10\n3 0 2 1\n3 0 1 3\n3 0 3 2\n3 1 2 3\n";
+    Outcome r = run("import(\"" + path.generic_string() + "\");");
+    std::filesystem::remove(path);
+    EXPECT_TRUE(r.log.empty());
+    EXPECT_NEAR(r.volume, 1000.0 / 6, 1e-9);
+}
+
+// A group code that is not an integer: OpenSCAD warns, stops reading, and
+// loses the entity it was in (here the triangle); we stopped silently and
+// kept it. RC1 exports the square alone.
+TEST(Parity2026_11, DxfImportStopsAtAnIllegalGroupCode) {
+    const auto path = std::filesystem::temp_directory_path() / "parity_illegal.dxf";
+    std::ofstream(path) << "0\nSECTION\n2\nENTITIES\n"
+                           "0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n0\n20\n10\n"
+                           "0\nLWPOLYLINE\n8\n0\n90\n3\n70\n1\n10\n20\n20\n0\n10\n30\n20\n0\n10\n20\n20\n10\n"
+                           "xyz\nJUNK\n0\nENDSEC\n0\nEOF\n";
+    Outcome r = run("import(\"" + path.generic_string() + "\");");
+    std::filesystem::remove(path);
+    EXPECT_TRUE(logged(r, "WARNING: Illegal ID 'xyz' in `" + path.generic_string() + "'"));
+    EXPECT_NEAR(r.area, 100.0, 1e-9);
+}

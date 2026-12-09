@@ -330,7 +330,29 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
                                        bool keepMixed) {
     const DimRule rule = static_cast<DimRule>(ruleValue);
     int target = rule == DimRule::Only2D ? 2 : rule == DimRule::Only3D ? 3 : 0;
-    bool warnedMixing = false;
+    const auto exempt = [](const ColoredBody& b) {
+        return b.role == BodyRole::Background || b.role == BodyRole::HighlightGhost || dimensionOf(b) == 0;
+    };
+    // As upstream's isValidDim: the first child with geometry fixes the
+    // dimension, even an EMPTY one (cube(0) makes the operation 3D), and
+    // "Mixing" is warned once, before any "Ignoring", and only for a
+    // non-empty child of the other dimension.
+    const auto firstMixed = [&]() -> const CSGNode* {
+        int dim = target;
+        for (CSGNode* child : children) {
+            if (!child) continue;
+            for (ColoredBody& b : child->bodies) {
+                if (exempt(b)) continue;
+                if (dim == 0) dim = dimensionOf(b);
+                else if (dimensionOf(b) != dim && !isEmptyBody(b)) return child;
+            }
+        }
+        return nullptr;
+    };
+    if (rule == DimRule::Group && !keepMixed) {
+        if (const CSGNode* m = firstMixed())
+            warn("Mixing 2D and 3D objects is not supported", m->node ? &m->node->position() : nullptr);
+    }
 
     for (CSGNode* child : children) {
         if (!child) continue;
@@ -338,12 +360,15 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
         kept.reserve(child->bodies.size());
         for (ColoredBody& b : child->bodies) {
             const int dim = dimensionOf(b);
-            if (b.role == BodyRole::Background || b.role == BodyRole::HighlightGhost || dim == 0 || isEmptyBody(b)) {
+            if (exempt(b)) {
                 kept.push_back(std::move(b));
                 continue;
             }
+            // Asked here, of the untransformed child, so the answer rides on
+            // the copies the transforms above make (ColoredBody::knownEmpty).
+            (void)isEmptyBody(b);
             if (target == 0) {
-                target = dim;            // first real child fixes the dimension
+                target = dim;            // first child with geometry fixes the dimension
                 kept.push_back(std::move(b));
                 continue;
             }
@@ -360,10 +385,6 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
                 // warnings included, so a file never holds the mix.
                 kept.push_back(std::move(b));
                 continue;
-            }
-            if (rule == DimRule::Group && !warnedMixing) {
-                warn("Mixing 2D and 3D objects is not supported", pos);
-                warnedMixing = true;
             }
             warn(std::string("Ignoring ") + (dim == 3 ? "3D" : "2D") + " child object for " +
                      (target == 3 ? "3D" : "2D") + " operation",
