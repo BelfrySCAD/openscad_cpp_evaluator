@@ -524,12 +524,13 @@ TEST(BcovDebugSeam, StepDepthSkipsDeeperStopsWithoutCallingTheHook) {
 
 TEST(BcovDebugSeam, ChildTargetsSkipDeclarationsAndNeedForwardedChildren) {
     // Line 3: children() inside w() called with no children -- nothing to aim
-    // at. Line 4: a block of nothing but declarations -- nothing either.
+    // at. Line 4: a block of nothing but assignments -- nothing either (a
+    // child block cannot declare a module or function: a parse error).
     // Line 5: a real child.
     const std::string src = "module w() { children(); }\n"
                             "module d() { cube(1); }\n"
                             "w();\n"
-                            "w() { y = 2; module q() {} function g() = 1; }\n"
+                            "w() { y = 2; z = 3; }\n"
                             "w() d();\n";
     std::vector<std::pair<int, std::optional<std::vector<std::pair<std::string, int>>>>> seen;
     Evaluator* evp = nullptr;
@@ -550,11 +551,10 @@ TEST(BcovDebugSeam, ChildTargetsSkipDeclarationsAndNeedForwardedChildren) {
             for (const auto& [o, l] : *pos) s += " " + std::to_string(l);
         got.push_back(s);
     }
-    // children() forwards every child node, declarations included: those
-    // never stop, so the extra targets are inert. The assignment does stop
-    // (line 4 again) as the forwarded child runs.
-    EXPECT_EQ(got, (std::vector<std::string>{"3:none", "1:none", "4:none", "1: 4 4 4", "4:none", "5: 5", "1: 5",
-                                             "5:none", "2:none"}));
+    // children() forwards every child node, assignments included, and each
+    // assignment stops (line 4, twice) as the forwarded child runs.
+    EXPECT_EQ(got, (std::vector<std::string>{"3:none", "1:none", "4:none", "1: 4 4", "4:none", "4:none", "5: 5",
+                                             "1: 5", "5:none", "2:none"}));
 }
 
 TEST(BcovDebugSeam, FramesInsideNestedCallsAndWritesToNamesNoSlotHolds) {
@@ -650,13 +650,13 @@ TEST(BcovVm, ClosureFunctionAndModuleArgumentBinding) {
 
 
 TEST(BcovVm, RunawayRecursionStopsWithAnError) {
-    // RC1 stops each of these too; the module headlines are its own words,
-    // the function ones say "Recursion detected calling function" there.
+    // RC1 stops each of these too, in these words -- except that it names
+    // the literal 'g', the variable holding it.
     const std::vector<std::pair<std::string, std::string>> cases{
         {"g = function(n) n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
-         "ERROR: Recursion too deep while calling function '<function literal>'"},
+         "ERROR: Recursion detected calling function '<function literal>'"},
         {"function g(n) = n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n",
-         "ERROR: Recursion too deep while calling function 'g'"},
+         "ERROR: Recursion detected calling function 'g'"},
         {"module m(n) { if (n > 0) m(n - 1); }\nm(1000000);\n", "ERROR: Recursion detected calling module 'm'"},
         {"module r(n) { if (n > 0) r(n - 1) children(); else children(); }\nr(1000000) cube(1);\n",
          "ERROR: Recursion detected calling module 'r'"},
@@ -874,8 +874,7 @@ TEST(BcovSvgImport, AnImageAloneSaysWhyNothingWasImported) {
     EXPECT_NE(log[0].find("the SVG holds only a bitmap <image>, which has no outline to import"), std::string::npos)
         << log[0];
 }
-// The same warnings as RC1, which prints both escape warnings first (at
-// parse time); ours come when each literal is first evaluated, once each.
+// RC1 prints both escape warnings first, at parse time, and once each.
 TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
     EXPECT_EQ(run("t = true;"
                   "echo(2 ^ t, t | 5, \"a\" >> 1, t / [1], [1] / [1]);"
@@ -883,6 +882,7 @@ TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
                   "function u(x) = \"\\w\";"
                   "echo(u(1), u(2));"),
               (std::vector<std::string>{
+                  "WARNING: Undefined escape sequence",
                   "WARNING: Undefined escape sequence",
                   "WARNING: undefined operation (number ^ bool)",
                   "WARNING: undefined operation (bool | number)",
@@ -892,7 +892,6 @@ TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
                   "ECHO: undef, undef, undef, undef, undef",
                   "ECHO: \"q0\"",
                   "ECHO: \"q1\"",
-                  "WARNING: Undefined escape sequence",
                   "ECHO: \"w\", \"w\"",
               }));
 }

@@ -617,3 +617,276 @@ TEST(Parity2026_11, DxfImportStopsAtAnIllegalGroupCode) {
     EXPECT_TRUE(logged(r, "WARNING: Illegal ID 'xyz' in `" + path.generic_string() + "'"));
     EXPECT_NEAR(r.area, 100.0, 1e-9);
 }
+
+// -- Group A (2026-12): warning/error text and locations, against 2026.11-RC1 --
+
+// RC1: WARNING: "x" was assigned on line 1 but was overwritten in file t1.scad, line 1
+// (and the same quotes at top level, and around the file in the include
+// form: "a" was assigned on line 1 of "t1c.scad" but was overwritten ...).
+TEST(Parity2026_12, OverwrittenVariableIsQuoted) {
+    Outcome r = run("module m() { x = 1; x = 2; } m();\ny = 1;\ny = 2;\n");
+    EXPECT_TRUE(logged(r, "WARNING: \"x\" was assigned on line 1 but was overwritten in file <string>, line 1"));
+    EXPECT_TRUE(logged(r, "WARNING: \"y\" was assigned on line 2 but was overwritten in file <string>, line 3"));
+}
+
+// RC1: ERROR: Can't open file '.../nope.svg', import() at line 1 -- SVG's
+// reader alone says ERROR; the render goes on (mesh: "WARNING: Can't open
+// import file", DXF: "WARNING: Can't open DXF file", unchanged).
+TEST(Parity2026_12, MissingSvgImportIsAnError) {
+    const auto path = (std::filesystem::temp_directory_path() / "parity_missing.svg").generic_string();
+    std::filesystem::remove(path);
+    Outcome r = run("import(\"" + path + "\");\ncube(1);\n");
+    EXPECT_TRUE(logged(r, "ERROR: Can't open file '" + path + "', import() at line 1")) << (r.log.empty() ? "" : r.log[0]);
+    EXPECT_NEAR(r.volume, 1.0, 1e-9);
+}
+
+// RC1: WARNING: Children index (5) out of bounds (1 children) in file t3.scad, line 2
+// -- the children() line, not the m() call on line 4.
+TEST(Parity2026_12, ChildrenIndexWarningPointsAtChildren) {
+    Outcome r = run("module m() {\n  children(5);\n}\nm() cube(1);\n");
+    EXPECT_TRUE(logged(r, "WARNING: Children index (5) out of bounds (1 children) in file <string>, line 2"))
+        << (r.log.empty() ? "" : r.log[0]);
+}
+
+// RC1: ERROR: Recursion detected calling function 'g' in file t4d.scad, line 1
+TEST(Parity2026_12, RunawayFunctionRecursionWording) {
+    std::string what;
+    try {
+        run("function g(n) = n == 0 ? 0 : 1 + g(n - 1);\necho(g(1000000));\n");
+    } catch (const std::exception& e) {
+        what = e.what();
+    }
+    EXPECT_EQ(what.rfind("ERROR: Recursion detected calling function 'g'", 0), 0u) << what;
+}
+
+// RC1: WARNING: Negative parent module index (-1) not allowed in file t5.scad, line 1
+TEST(Parity2026_12, NegativeParentModuleIndex) {
+    Outcome r = run("echo(parent_module(-1));\n");
+    EXPECT_TRUE(logged(r, "WARNING: Negative parent module index (-1) not allowed in file <string>, line 1"));
+    EXPECT_FALSE(logged(r, "greater than"));
+}
+
+// RC1 counts a zero step as ascending (RangeType::numValues): [0:0:1/0]
+// warns "Bad range parameter in for statement: too many elements
+// (4294967295)" and gives []; [0:0:-5], [5:0:0] and [0:0:0] give [] silently.
+TEST(Parity2026_12, ZeroStepRangeCountsAsAscending) {
+    Outcome r = run("echo([for (i=[0:0:1/0]) i]);");
+    EXPECT_TRUE(logged(r, "WARNING: Bad range parameter in for statement: too many elements (4294967295)"));
+    for (const char* range : {"[0:0:-5]", "[5:0:0]", "[0:0:0]"}) {
+        r = run(std::string("echo([for (i=") + range + ") i]);");
+        ASSERT_EQ(r.log.size(), 1u) << range << ": " << r.log[0];
+        EXPECT_EQ(r.log[0], "ECHO: []") << range;
+    }
+}
+
+// -- Group B: builtin function semantics ------------------------------------
+
+// An unnamed object() argument that is neither object nor list warns and
+// gives undef -- undef included; we skipped undef silently. RC1:
+//   WARNING: object(Argument 0 <undefined>) An unnamed argument must be either
+//   <object> or <list>, it is <undefined>.  in file t1.scad, line 1
+//   ECHO: a = undef
+TEST(Parity2026_12, ObjectRejectsAnUndefUnnamedArgument) {
+    Outcome r = run("echo(a=object(undef, a=1));");
+    EXPECT_TRUE(logged(r, "WARNING: object(Argument 0 <undefined>) An unnamed argument must be either <object> or"
+                          " <list>, it is <undefined>."));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+}
+
+// Vectors compare element by element with `<`, and a pair of elements that
+// does not order makes the whole comparison undef, warning with the element's
+// index -- we answered silently. Equal elements are not skipped first, so
+// [undef] < [undef] warns too. RC1, for the lines below:
+//   WARNING: undefined operation (string < number)
+//   	in vector comparison at index 1 in file t2.scad, line 1
+//   ECHO: a = undef
+//   WARNING: undefined operation (number < string)
+//   	in vector comparison at index 1 in file t2.scad, line 2
+//   ECHO: b = undef
+//   WARNING: undefined operation (string < number)
+//   	in vector comparison at index 1
+//   	in vector comparison at index 0 in file t2.scad, line 3
+//   ECHO: c = undef
+//   ECHO: d = true
+//   WARNING: operation undefined (undefined < undefined)
+//   	in vector comparison at index 0 in file t2.scad, line 5
+//   ECHO: e = undef
+//   WARNING: operation undefined (object <= object) in file t2.scad, line 6
+//   ECHO: f = undef
+TEST(Parity2026_12, VectorComparisonWarnsOnAnUnorderedElement) {
+    Outcome r = run("echo(a=[1,\"a\"] < [1,2]);\n"
+                    "echo(b=[1,\"a\"] <= [1,2]);\n"
+                    "echo(c=[[1,\"a\"]] < [[1,2]]);\n"
+                    "echo(d=[1,\"a\"] < [2,2]);\n"
+                    "echo(e=[undef] >= [undef]);\n"
+                    "echo(f=object() <= object());\n");
+    ASSERT_EQ(r.log.size(), 11u);
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (string < number)\n\tin vector comparison at index 1 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (number < string)\n\tin vector comparison at index 1 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (string < number)\n\tin vector comparison at index 1\n"
+                          "\tin vector comparison at index 0 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: operation undefined (undefined < undefined)\n\tin vector comparison at index 0"));
+    EXPECT_TRUE(logged(r, "WARNING: operation undefined (object <= object) in file"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: c = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: d = true"));
+}
+
+// A builtin function reads its arguments in order, names ignored -- a $-name
+// included, which we dropped as a $-override. RC1:
+//   WARNING: max() parameter could not be converted: argument 0: expected
+//   number, found vector ([3, 4]) in file t3.scad, line 1
+//   ECHO: a = undef
+//   WARNING: len() number of parameters does not match: expected 1, found 2 in file t3.scad, line 2
+//   ECHO: b = undef
+//   ECHO: c = "13"
+TEST(Parity2026_12, BuiltinFunctionCountsADollarArgument) {
+    Outcome r = run("echo(a=max([3,4], $fn=3));\n"
+                    "echo(b=len([1,2], $fn=3));\n"
+                    "echo(c=str(1, $fn=3));\n");
+    EXPECT_TRUE(logged(r, "WARNING: max() parameter could not be converted: argument 0: expected number,"
+                          " found vector ([3, 4])"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+    EXPECT_TRUE(logged(r, "WARNING: len() number of parameters does not match: expected 1, found 2"));
+    EXPECT_TRUE(logged(r, "ECHO: b = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: c = \"13\""));
+}
+
+// is_undef() with other than one argument evaluates none of them, so an
+// unknown variable among them says nothing. RC1, the whole log:
+//   WARNING: is_undef() number of parameters does not match: expected 1, found 2 in file t4.scad, line 1
+//   ECHO: a = undef
+TEST(Parity2026_12, IsUndefWithTheWrongCountEvaluatesNoArgument) {
+    Outcome r = run("echo(a=is_undef(nope, 2));");
+    ASSERT_EQ(r.log.size(), 2u);
+    EXPECT_TRUE(logged(r, "WARNING: is_undef() number of parameters does not match: expected 1, found 2"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+}
+
+// -- Group C (2026-12): scoping, SVG XML ------------------------------------
+
+// A parameter default is evaluated in the DEFINING context before the call's
+// frame exists: it sees neither the call's own arguments nor an earlier
+// parameter, $-named or not; $-variables come from the caller. We let it see
+// both. RC1 for this script:
+//   WARNING: Ignoring unknown variable "$x" in file ..., line 1
+//   WARNING: undefined operation (undefined + number) in file ..., line 1
+//   ECHO: y = undef
+//   ECHO: y = 11, x = 5          (q($x=5) with $x = 10 at top level)
+//   ECHO: y = 4, x = 1           (q() called from w($x=3))
+//   ECHO: f = 11, f2 = 11
+//   ECHO: h = 2                  (the tail-recursive call sees the caller's $q=2)
+TEST(Parity2026_12, ParameterDefaultsSeeTheCallersDollarVarsNotTheCallsOwn) {
+    const Outcome a = run("module q($x=1, y=$x+1) echo(y=y);\nq();\n");
+    EXPECT_TRUE(logged(a, "WARNING: Ignoring unknown variable \"$x\""));
+    EXPECT_TRUE(logged(a, "ECHO: y = undef"));
+    const Outcome b = run("module q($x=1, y=$x+1) echo(y=y, x=$x);\n$x = 10;\nq($x=5);\n"
+                          "module w() q();\nw($x=3);\n"
+                          "function f(y=$x+1) = y;\necho(f=f(), f2=f($x=4));\n"
+                          "function h(n, $q=2, y=$q) = n == 0 ? y : h(n-1);\necho(h=h(3, $q=7));\n");
+    EXPECT_TRUE(logged(b, "ECHO: y = 11, x = 5"));
+    EXPECT_TRUE(logged(b, "ECHO: y = 4, x = 1"));
+    EXPECT_TRUE(logged(b, "ECHO: f = 11, f2 = 11"));
+    EXPECT_TRUE(logged(b, "ECHO: h = 2"));
+}
+
+// libxml2 refuses a file that is not well-formed, so OpenSCAD imports
+// nothing; we read past these and imported the rect. RC1 gives, for each:
+//   ERROR: Error parsing file '.../parity_bad.svg', import() at line 1
+TEST(Parity2026_12, SvgThatIsNotWellFormedXmlIsAParseError) {
+    const auto path = std::filesystem::temp_directory_path() / "parity_bad.svg";
+    for (const char* body : {
+             R"(<rect hidden x="0" y="0" width="5" height="5"/>)",            // attribute with no value
+             R"(<rect x="0" y="0" width="5" height="5" id="&#X41;"/>)",      // uppercase &#X
+             R"(<rect x=0 y="0" width="5" height="5"/>)",                    // unquoted value
+             R"(<rect x="0" x="1" y="0" width="5" height="5"/>)",            // duplicate attribute
+             R"(<rect x="0" y="0" width="5" height="5" id="a&b"/>)",         // bare '&'
+             R"(<rect x="0" y="0" width="5" height="5" id="&foo;"/>)",       // undefined entity
+             R"(<rect x="0' y="0" width="5" height="5"/>)",                  // mismatched quote
+             R"(<rect x="0" y="0" width="5" height="5" id="a<b"/>)",         // '<' in a value
+             R"(<rect x="0"y="0" width="5" height="5"/>)",                   // no space between attributes
+             R"(<rect x="0" y="0" width="5" height="5" id="&#0;"/>)",        // not an XML Char
+             R"(<g>a & b<rect x="0" y="0" width="5" height="5"/></g>)",      // bare '&' in text
+         }) {
+        std::ofstream(path) << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)" << body
+                            << "</svg>\n";
+        const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
+        EXPECT_NE(err.find("ERROR: Error parsing file '"), std::string::npos) << body << "\n" << err;
+    }
+    std::ofstream(path) << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)"
+                        << R"(<rect x="0" y="0" width="5" height="5"/></svg>junk)" << "\n";  // text after the root
+    EXPECT_NE(importFailure("import(\"" + path.generic_string() + "\");").find("ERROR: Error parsing file '"),
+              std::string::npos);
+    // ... but an entity the DOCTYPE's internal subset declares is fine, and
+    // that subset's own '>'s do not end the DOCTYPE (RC1 imports the 5x5 rect).
+    std::ofstream(path) << "<!DOCTYPE svg [\n <!ENTITY w \"5\">\n]>\n"
+                        << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)"
+                        << R"(<rect x="0" y="0" width="&w;" height="5"/></svg>)" << "\n";
+    const Outcome ok = run("import(\"" + path.generic_string() + "\");");
+    EXPECT_NEAR(ok.area, 25.0, 1e-6);
+    std::filesystem::remove(path);
+}
+
+// -- Group D (2026-12) -------------------------------------------------------
+
+// Undefined string escapes are a lexer warning: OpenSCAD gives one per escape
+// as each file is parsed, in source order, whether or not the string is ever
+// evaluated -- the main file (an include where it is included, between the
+// reassignment warnings the parser also gives), then each used file once,
+// however often it is used. We warned when a literal was first evaluated, so
+// f()'s never warned and the rest came in run order. RC1, on these files
+// named main.scad/u.scad/i.scad:
+//   WARNING: Undefined escape sequence in file main.scad, line 4
+//   WARNING: Undefined escape sequence in file main.scad, line 5
+//   WARNING: Undefined escape sequence in file main.scad, line 5
+//   WARNING: Undefined escape sequence in file i.scad, line 1
+//   WARNING: "a" was assigned on line 2 but was overwritten in file main.scad, line 7
+//   WARNING: Undefined escape sequence in file u.scad, line 1
+//   ECHO: "start"
+//   ECHO: "uq", "uq"
+TEST(Parity2026_12, UndefinedEscapesWarnAtParseTimeInSourceOrder) {
+    const auto u = tempPath("u.scad"), i = tempPath("i.scad"), main = tempPath("main.scad");
+    std::ofstream(u) << "function uf() = \"u\\q\";\n";
+    std::ofstream(i) << "iv = \"inc\\q\";\n";
+    const std::string useLine = "use <" + u.filename().string() + ">\n";
+    std::ofstream(main) << "echo(\"start\");\n"
+                           "a = 1;\n" + useLine +
+                               "function f() = \"\\q\";\n"
+                               "s = \"two \\q and \\w\";\n"
+                               "include <" + i.filename().string() + ">\n"
+                               "a = 2;\n" + useLine +
+                               "echo(uf(), uf());\n";
+    // Twice on one Evaluator's worth of state: each run is a fresh OpenSCAD
+    // process, so each prints its own set.
+    for (int run = 0; run < 2; ++run) {
+        std::vector<std::string> log;
+        auto echo = [&](const std::string& m) {
+            const size_t at = m.find(" in file ");
+            const size_t line = m.find(", line ");
+            if (at == std::string::npos) return log.push_back(m);
+            const std::string file = std::filesystem::path(m.substr(at + 9, line - at - 9)).filename().string();
+            log.push_back(m.substr(0, at) + " " + file + m.substr(line));
+        };
+        oscad::ParsedProgram program = oscad::getProgramFromFile(main.string());
+        ResolvedUseScopes used = resolveUseScopes(program.nodes, main.string(), echo);
+        Evaluator ev(echo);
+        ev.setUsedFileGlobals(used.usedFileGlobals);
+        EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+        ev.evaluate(used.processedNodes, ctx);
+        const std::string esc = "WARNING: Undefined escape sequence ";
+        EXPECT_EQ(log, (std::vector<std::string>{
+                           esc + main.filename().string() + ", line 4",
+                           esc + main.filename().string() + ", line 5",
+                           esc + main.filename().string() + ", line 5",
+                           esc + i.filename().string() + ", line 1",
+                           "WARNING: \"a\" was assigned on line 2 but was overwritten " + main.filename().string() + ", line 7",
+                           esc + u.filename().string() + ", line 1",
+                           "ECHO: \"start\"",
+                           "ECHO: \"uq\", \"uq\"",
+                       }))
+            << "run " << run;
+    }
+    std::filesystem::remove(u);
+    std::filesystem::remove(i);
+    std::filesystem::remove(main);
+}

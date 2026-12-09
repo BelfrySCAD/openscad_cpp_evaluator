@@ -280,7 +280,7 @@ struct VmFrame {
 // the body to completion. Replaces runCompiledFunctionFromBoundTrampoline
 // (retired): tail hops are handled inside the shared VM driver.
 Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, const BoundArgs& bound,
-                                    EvalContext& childCtx);
+                                    EvalContext& childCtx, const EvalContext& callerCtx);
 
 // Runs a bare statement-context chunk (see tryCompileStatementExpr,
 // bytecode_compiler.hpp) -- no parameters to bind, no defaults, never

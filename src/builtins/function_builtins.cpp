@@ -924,8 +924,6 @@ Value mergeObjectArgs(Evaluator& ev, const std::vector<std::pair<std::optional<s
         }
         const ListPtr* l = std::get_if<ListPtr>(&v);
         if (!l || !*l) {
-            // undef is accepted and contributes nothing, as upstream.
-            if (std::holds_alternative<std::monostate>(v)) continue;
             ev.warn(argPrefix + "<" + oscTypeName(v) + ">) An unnamed argument must be either <object> or"
                                  " <list>, it is <" + oscTypeName(v) + ">. ",
                     pos);
@@ -1272,9 +1270,8 @@ Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vect
             if (a->kind() == oscad::NodeKind::PositionalArgument) {
                 v = args.findPositional(k++);
             } else {
-                const std::string& n = static_cast<const oscad::NamedArgument&>(*a).name->name;
-                if (isConfigVariable(n)) continue;  // a $-override, not an argument
-                v = args.findNamed(n);
+                // A $-name too: max([3,4], $fn=3) is max([3,4], 3) upstream.
+                v = args.findNamed(static_cast<const oscad::NamedArgument&>(*a).name->name);
             }
             ordered.setPositional(out++, v ? *v : Value{});
         }
@@ -1548,6 +1545,10 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             // silent undef.
             const Value* given = args.findPositional(0);
             const int index = given ? static_cast<int>(toDoubleLenient(*given)) : 1;
+            if (index < 0) {
+                ev.warn("Negative parent module index (" + std::to_string(index) + ") not allowed", &node.position());
+                return Value{};
+            }
             Value r = ev.parentModuleName(index);
             if (std::holds_alternative<std::monostate>(r)) {
                 ev.warn("Parent module index (" + std::to_string(index) +

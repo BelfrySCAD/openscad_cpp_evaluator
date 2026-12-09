@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 
@@ -67,7 +68,7 @@ struct XmlNode {
     std::string tag;
     std::vector<std::pair<std::string, std::string>> attrs;
     std::vector<XmlNode> children;
-    bool closed = true; // false: the file ended, or the wrong tag closed, before this one's end tag
+    bool closed = true; // false: not well-formed in this subtree -- unclosed or mismatched tag, bad attribute or reference
 
     const std::string* findAttr(const std::string& name) const {
         for (const auto& [k, v] : attrs) {
@@ -103,7 +104,12 @@ void appendUtf8(std::string& out, unsigned long cp) {
 // breaks become spaces (attribute-value normalisation), then entity and
 // character references are decoded -- so `&#10;` survives as a real line
 // break, which matters, since libsvg's number parser rejects one.
-std::string decodeAttrValue(const std::string& s) {
+// General entities a DOCTYPE's internal subset declares (`<!ENTITY w "5">`),
+// name -> replacement text. libxml2 expands these; references to any other
+// non-predefined name are an error.
+using Entities = std::map<std::string, std::string>;
+
+std::string decodeAttrValue(const std::string& s, const Entities& ents) {
     std::string out;
     out.reserve(s.size());
     static const std::pair<const char*, char> named[] = {
@@ -121,8 +127,16 @@ std::string decodeAttrValue(const std::string& s) {
             }
             if (done) continue;
             const size_t semi = s.find(';', i);
+            if (semi != std::string::npos) {
+                const auto it = ents.find(s.substr(i + 1, semi - i - 1));
+                if (it != ents.end()) {
+                    out += it->second;
+                    i = semi + 1;
+                    continue;
+                }
+            }
             if (s.compare(i, 2, "&#") == 0 && semi != std::string::npos) {
-                const bool hex = i + 2 < s.size() && (s[i + 2] == 'x' || s[i + 2] == 'X');
+                const bool hex = i + 2 < s.size() && s[i + 2] == 'x';
                 const std::string digits = s.substr(i + (hex ? 3 : 2), semi - i - (hex ? 3 : 2));
                 char* end = nullptr;
                 const unsigned long cp = std::strtoul(digits.c_str(), &end, hex ? 16 : 10);
@@ -139,6 +153,30 @@ std::string decodeAttrValue(const std::string& s) {
     return out;
 }
 
+// True if every '&' in s[b, e) starts a reference libxml2 accepts: one of
+// the five predefined entities, or `&#N;`/`&#xH;` (lowercase x only) naming
+// an XML Char. Anything else -- a bare '&', `&foo;`, `&#X41;`, `&#0;` -- makes
+// the whole file "Error parsing file" in OpenSCAD. A name the DOCTYPE
+// declares (`ents`) is accepted too.
+bool validRefs(const std::string& s, size_t b, size_t e, const Entities& ents) {
+    for (size_t i = s.find('&', b); i < e; i = s.find('&', i + 1)) {
+        const size_t semi = s.find(';', i);
+        if (semi >= e) return false;
+        const std::string ref = s.substr(i + 1, semi - i - 1);
+        if (ref == "amp" || ref == "lt" || ref == "gt" || ref == "quot" || ref == "apos" || ents.count(ref)) continue;
+        if (ref.size() < 2 || ref[0] != '#') return false;
+        const bool hex = ref[1] == 'x';
+        const std::string digits = ref.substr(hex ? 2 : 1);
+        if (digits.empty() || digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
+            return false;
+        const unsigned long cp = digits.size() > 8 ? 0 : std::strtoul(digits.c_str(), nullptr, hex ? 16 : 10);
+        const bool isChar = cp == 0x9 || cp == 0xA || cp == 0xD || (cp >= 0x20 && cp <= 0xD7FF) ||
+                            (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF);
+        if (!isChar) return false;
+    }
+    return true;
+}
+
 void skipWs(const std::string& s, size_t& i) {
     while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
 }
@@ -147,7 +185,7 @@ void skipWs(const std::string& s, size_t& i) {
 // (which must be '<' of an opening tag), advancing `i` past its closing
 // tag. Returns nullopt for a construct that isn't a real element (comment,
 // prolog, DOCTYPE, CDATA-only content) -- the caller skips and retries.
-std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
+std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& ents) {
     if (s.compare(i, 4, "<!--") == 0) {
         const size_t end = s.find("-->", i);
         i = (end == std::string::npos) ? s.size() : end + 3;
@@ -164,7 +202,18 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
         return std::nullopt;
     }
     if (s.compare(i, 2, "<!") == 0) {
-        const size_t end = s.find('>', i);
+        // A DOCTYPE's internal subset `[ ... ]` holds '>'s of its own, so the
+        // declaration ends at the first '>' after its closing ']'.
+        size_t end = s.find('>', i);
+        const size_t open = s.find('[', i);
+        if (open < end) {
+            const size_t close = s.find(']', open);
+            static const std::regex entity(R"re(<!ENTITY\s+([^\s%]+)\s+(?:"([^"]*)"|'([^']*)')\s*>)re");
+            const std::string subset = s.substr(open, close == std::string::npos ? std::string::npos : close - open);
+            for (std::sregex_iterator m(subset.begin(), subset.end(), entity), none; m != none; ++m)
+                ents.emplace((*m)[1], (*m)[2].matched ? (*m)[2].str() : (*m)[3].str()); // first declaration wins
+            end = close == std::string::npos ? close : s.find('>', close);
+        }
         i = (end == std::string::npos) ? s.size() : end + 1;
         return std::nullopt;
     }
@@ -190,29 +239,34 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
         }
         const size_t attrNameStart = i;
         while (i < s.size() && s[i] != '=' && !std::isspace(static_cast<unsigned char>(s[i])) && s[i] != '>' && s[i] != '/') ++i;
-        if (i == attrNameStart) {
-            // A character no attribute can start with -- a '/' not followed by
-            // '>', a stray '=' -- consumed nothing, and without this the loop
-            // came straight back to it forever: a PDF (all "/Type /Catalog")
-            // or a malformed `<a / b>` hung import() for good.
-            ++i;
-            continue;
-        }
+        // libxml2 rejects an attribute with no `="..."` (`<rect hidden .../>`),
+        // an unquoted or unterminated value, a '<' or bad reference inside one,
+        // a repeated name, and no space before the next attribute -- each one
+        // fails the whole file, which import() reports as "Error parsing file".
+        // A stray character (a '/' not before '>', a lone '=') is an error too,
+        // and must not loop: a PDF (all "/Type /Catalog") once hung import().
         const std::string attrName = s.substr(attrNameStart, i - attrNameStart);
         skipWs(s, i);
-        std::string attrValue;
-        if (i < s.size() && s[i] == '=') {
-            ++i;
-            skipWs(s, i);
-            if (i < s.size() && (s[i] == '"' || s[i] == '\'')) {
-                const char quote = s[i++];
-                const size_t valStart = i;
-                while (i < s.size() && s[i] != quote) ++i;
-                attrValue = decodeAttrValue(s.substr(valStart, i - valStart));
-                if (i < s.size()) ++i;
-            }
+        if (attrName.empty() || i >= s.size() || s[i] != '=') {
+            node.closed = false;
+            i = s.size();
+            break;
         }
-        if (!attrName.empty()) node.attrs.emplace_back(attrName, attrValue);
+        ++i;
+        skipWs(s, i);
+        const size_t valStart = i + 1;
+        const size_t valEnd = (i < s.size() && (s[i] == '"' || s[i] == '\'')) ? s.find(s[i], valStart) : std::string::npos;
+        bool dup = false;
+        for (const auto& a : node.attrs) dup = dup || a.first == attrName;
+        if (valEnd == std::string::npos || s.find('<', valStart) < valEnd || !validRefs(s, valStart, valEnd, ents) || dup ||
+            (valEnd + 1 < s.size() && !std::isspace(static_cast<unsigned char>(s[valEnd + 1])) && s[valEnd + 1] != '>' &&
+             s[valEnd + 1] != '/')) {
+            node.closed = false;
+            i = s.size();
+            break;
+        }
+        node.attrs.emplace_back(attrName, decodeAttrValue(s.substr(valStart, valEnd - valStart), ents));
+        i = valEnd + 1;
     }
 
     if (!selfClosing) {
@@ -223,6 +277,7 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
                 node.closed = false;
                 break;
             }
+            if (!validRefs(s, i, nextLt, ents)) node.closed = false; // text: `a & b`
             i = nextLt;
             if (s.compare(i, 2, "</") == 0) {
                 const size_t end = s.find('>', i);
@@ -232,7 +287,7 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
                 i = (end == std::string::npos) ? s.size() : end + 1;
                 break;
             }
-            std::optional<XmlNode> child = parseElement(s, i);
+            std::optional<XmlNode> child = parseElement(s, i, ents);
             if (child) {
                 if (!child->closed) node.closed = false;
                 node.children.push_back(std::move(*child));
@@ -243,13 +298,21 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i) {
 }
 
 std::optional<XmlNode> parseXmlRoot(const std::string& text) {
-    size_t i = 0;
+    // Only whitespace, comments, PIs and a DOCTYPE may surround the root
+    // element; any other text there (`junk<svg>`, `</svg>junk`) fails the
+    // file in libxml2. A UTF-8 byte-order mark may open it.
+    size_t i = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    std::optional<XmlNode> root;
+    Entities ents;
     for (;;) {
-        const size_t lt = text.find('<', i);
-        if (lt == std::string::npos) return std::nullopt;
-        i = lt;
-        std::optional<XmlNode> el = parseElement(text, i);
-        if (el) return el;
+        skipWs(text, i);
+        if (i >= text.size()) return root;
+        if (text[i] != '<' || (root && text.compare(i, 2, "<!") != 0 && text.compare(i, 2, "<?") != 0)) {
+            if (root) root->closed = false;
+            return root;
+        }
+        std::optional<XmlNode> el = parseElement(text, i, ents);
+        if (el) root = std::move(el);
     }
 }
 

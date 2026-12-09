@@ -493,10 +493,9 @@ public:
                 return;
             case NodeKind::StringLiteral: {
                 const auto& lit = static_cast<const oscad::StringLiteral&>(node);
-                int undefinedEscapes = 0;
-                Value v{unescapeStringLiteral(lit.val, &undefinedEscapes)};
-                if (undefinedEscapes) chunk_.undefinedEscapeLiterals.emplace_back(&lit, undefinedEscapes);
-                out.push_back({Op::PushConst, internConst(std::move(v)), 0, nullptr});
+                // Its undefined escapes were warned about when the file was
+                // loaded (warnUndefinedEscapes, eval_use.hpp).
+                out.push_back({Op::PushConst, internConst(Value{unescapeStringLiteral(lit.val)}), 0, nullptr});
                 return;
             }
             case NodeKind::UndefinedLiteral:
@@ -824,15 +823,26 @@ public:
                                           /*warnIfUndef=*/false);
                     site.argNames.push_back(std::nullopt);
                 } else {
+                    // The builtin is_undef() with other than one argument
+                    // only warns about the count, evaluating none of them
+                    // (upstream's builtin_is_undef), so is_undef(nope, 2)
+                    // must not also warn about `nope`. Each argument still
+                    // counts, as an undef placeholder.
+                    const bool skipArgs = site.builtinId == BuiltinFnId::IsUndef && n.arguments.size() != 1;
                     for (const auto& argPtr : n.arguments) {
+                        const oscad::Expression* expr;
                         if (argPtr->kind() == NodeKind::NamedArgument) {
                             auto& a = static_cast<const oscad::NamedArgument&>(*argPtr);
-                            compileExpr(*a.expr, out, scope); // an argument is never tail
+                            expr = a.expr.get();
                             site.argNames.push_back(a.name->name);
                         } else {
-                            auto& a = static_cast<const oscad::PositionalArgument&>(*argPtr);
-                            compileExpr(*a.expr, out, scope);
+                            expr = static_cast<const oscad::PositionalArgument&>(*argPtr).expr.get();
                             site.argNames.push_back(std::nullopt);
+                        }
+                        if (skipArgs) {
+                            out.push_back({Op::PushConst, internConst(Value{}), 0, nullptr});
+                        } else {
+                            compileExpr(*expr, out, scope); // an argument is never tail
                         }
                     }
                 }

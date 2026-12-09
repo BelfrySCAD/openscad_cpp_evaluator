@@ -223,7 +223,11 @@ static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
 // so a call made FROM a default value (rare, but not disallowed by the
 // grammar) still gets the full no-native-recursion treatment, not just
 // function bodies specifically.
-void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmFrame& frame) {
+//
+// `callerCtx` supplies the $-variables a default sees: the caller's, never
+// this call's own $-arguments or earlier $-parameters (see applyDefaults).
+void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmFrame& frame,
+                                  const EvalContext& callerCtx) {
     for (size_t i = 0; i < chunk.params.size(); ++i) {
         if (frame.bound[i]) continue;
         const CompiledChunk::Param& p = chunk.params[i];
@@ -246,6 +250,10 @@ void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmF
             defaultFrame->iterLists.assign(static_cast<size_t>(chunk.numIterLists), IterList{});
             defaultFrame->ctxChain.clear();
             defaultFrame->ctxChain.push_back(frame.ctxChain.back());
+            EvalContext& dc = defaultFrame->ctxChain.back();
+            dc.dyn = callerCtx.dyn;
+            dc.dynPositions = callerCtx.dynPositions;
+            dc.dynExplicit = callerCtx.dynExplicit;
             defaultFrame->tailHopGuard = 0;
             defaultFrame->hopEligible = false; // call-boundary-free, see VmFrame::hopEligible
             const size_t floor = ev.vmCallStack_.size();
@@ -295,7 +303,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
                              EvalContext& callerCtx, const oscad::Scope* fnScope,
                              const std::shared_ptr<TrailView<Value>>& capturedLet, const oscad::Position* callPos) {
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
-        ev.error("Recursion too deep while calling function '" + name + "'", declNode);
+        ev.error("Recursion detected calling function '" + name + "'", declNode);
     }
     EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, fnScope, nullptr, nullptr, nullptr, capturedLet);
 
@@ -318,7 +326,7 @@ void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const osc
     } else {
         bindBoundArgsIntoFrame(chunk, *fargs.bound, *frame);
     }
-    applyCompiledDefaultsToFrame(ev, chunk, *frame);
+    applyCompiledDefaultsToFrame(ev, chunk, *frame, callerCtx);
 
     // enterUserCall's own bodyCtx must point at frame->ctxChain's OWN
     // storage (stable on two counts: this VmFrame lives behind a
@@ -365,7 +373,7 @@ void pushBracketedModuleFrame(Evaluator& ev, const CompiledChunk& chunk, const o
                                const oscad::ASTNode& callNode, const std::string* name = nullptr) {
     const std::string& frameName = name ? *name : decl.name->name;
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
-        ev.error("Recursion too deep while calling module '" + frameName + "'", decl);
+        ev.error("Recursion detected calling module '" + frameName + "'", decl);
     }
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
@@ -1006,7 +1014,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             f.stack.clear();
                             bindBoundArgsIntoFrame(*calleeChunk, bound, f);
                         }
-                        applyCompiledDefaultsToFrame(ev, *calleeChunk, f);
+                        applyCompiledDefaultsToFrame(ev, *calleeChunk, f, ctx);
                         // continue via the outer while -- re-fetches this
                         // same (now-mutated) frame from its new pc=0.
                     } else {
@@ -1060,7 +1068,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             f.iterLists.assign(static_cast<size_t>(calleeChunk->numIterLists), IterList{});
                             f.ctxChain.push_back(std::move(*hopCtx));
                             bindBoundArgsIntoFrame(*calleeChunk, bound, f);
-                            applyCompiledDefaultsToFrame(ev, *calleeChunk, f);
+                            applyCompiledDefaultsToFrame(ev, *calleeChunk, f, ctx);
                         } else {
                             const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
                             pushBracketedCallFrame(ev, *ev.lookupCompiledLiteralChunk(funcNode), funcNode,
@@ -1192,7 +1200,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     warnUnexpectedBuiltinArgs(ev, *callNode);
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     auto [args, effCtx] = resolveCallArgs(ev, *callNode, scopedCtx);
-                    std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx);
+                    std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx, &callNode->position());
                     if (!fwd) {
                         // No forwarded children in scope / empty / index
                         // out of range -- a silent no-op, exactly matching
@@ -1573,7 +1581,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
                             const oscad::Position* firstPos = *firstPosEntry;
                             const int firstLine = firstPos ? firstPos->line : 0;
-                            ev.warn(name + " was assigned on line " + std::to_string(firstLine) + " but was overwritten",
+                            ev.warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten",
                                     ins.pos);
                         }
                         ctx.let_->set(name, std::move(v));
@@ -1666,7 +1674,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
 } // namespace
 
 Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, const BoundArgs& bound,
-                                    EvalContext& childCtx) {
+                                    EvalContext& childCtx, const EvalContext& callerCtx) {
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
     frame->setCode(chunk.bodyCode);
@@ -1684,7 +1692,7 @@ Value runCompiledFunctionFromBound(Evaluator& ev, const CompiledChunk& chunk, co
                                 // callStack_.back() this call -- see
                                 // VmFrame::hopEligible.
     bindBoundArgsIntoFrame(chunk, bound, *frame);
-    applyCompiledDefaultsToFrame(ev, chunk, *frame);
+    applyCompiledDefaultsToFrame(ev, chunk, *frame, callerCtx);
     const size_t floor = ev.vmCallStack_.size();
     pushVmFrame(ev, std::move(frame));
     ev.vmCallBrackets_.emplace_back(std::nullopt);

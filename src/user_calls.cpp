@@ -15,7 +15,7 @@ const CompiledChunk* Evaluator::lookupOrCompileChunk(const oscad::FunctionDeclar
         auto chunk = tryCompileFunction(decl, scopeTable_, coverage_);
         if (!chunk) cannotCompile(decl);
         it = chunkCache_.emplace(&decl, std::move(chunk)).first;
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;
@@ -39,7 +39,7 @@ const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDe
         auto chunk = tryCompileModuleBody(decl, scopeTable_, coverage_);
         if (!chunk) cannotCompile(decl);
         it = moduleChunkCache_.emplace(&decl, std::move(chunk)).first;
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;
@@ -59,7 +59,7 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
     if (it == stmtExprChunkCache_.end()) {
         it = stmtExprChunkCache_.emplace(&node, tryCompileStatementExpr(node, scopeOfNode(node), scopeTable_, coverage_)).first;
         if (!it->second) cannotCompile(node);
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         // Register the literals it contains, as lookupOrCompileChunk does,
         // so a later call to such a closure value finds its chunk.
         flattenNestedLiterals(*it->second);
@@ -78,7 +78,7 @@ const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vect
     if (it == childrenListChunkCache_.end()) {
         it = childrenListChunkCache_.emplace(key, tryCompileChildrenList(children, scopeTable_, scopeOfNode(*first), coverage_)).first;
         if (!it->second) cannotCompile(*first);
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;
@@ -262,7 +262,7 @@ std::optional<EvalContext> Evaluator::isolatedCallCtxFor(const oscad::ASTNode& d
 }
 
 void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params,
-                               const BoundArgs& bound, EvalContext& childCtx) {
+                               const BoundArgs& bound, EvalContext& childCtx, const EvalContext& callerCtx) {
     std::optional<EvalContext> defaultCtx;
     for (const auto& param : params) {
         const std::string& pname = param->name->name;
@@ -283,10 +283,13 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
         if (!defaultCtx) {
             EvalContext dc;
             dc.scope = childCtx.scope;
-            dc.dyn = childCtx.dyn; // shared -- a default expression can't mutate $-vars
+            // The caller's $-vars, not this call's: OpenSCAD evaluates a default
+            // before the call's own frame exists, so `module q($x=1, y=$x+1)`
+            // called as q() reads $x from the caller (undef at top level).
+            dc.dyn = callerCtx.dyn;
             dc.let_ = childCtx.let_->openChild(/*isolate=*/true); // empty: no caller locals, no sibling params
-            dc.dynPositions = childCtx.dynPositions;
-            dc.dynExplicit = childCtx.dynExplicit;
+            dc.dynPositions = callerCtx.dynPositions;
+            dc.dynExplicit = callerCtx.dynExplicit;
             dc.color = childCtx.color;
             dc.childrenNodes = childCtx.childrenNodes;
             dc.childrenCallerCtx = childCtx.childrenCallerCtx;
@@ -342,7 +345,7 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
             childCtx.let_->set(k, std::move(v));
         }
     }
-    applyDefaults(decl.parameters, bound, childCtx);
+    applyDefaults(decl.parameters, bound, childCtx, ctx);
 
     // OpenSCAD's $parent_modules is the user modules on the stack INCLUDING
     // this one -- 1 in a module called from top level.
@@ -430,7 +433,7 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     // also grows from cheap, zero-native-cost skipDepthGuard=true pushes,
     // which must not count toward this native-stack-safety ceiling.
     if (!skipDepthGuard && nativeUserCallDepth_ >= kMaxUserCallDepth) {
-        error("Recursion too deep while calling " + std::string(isModule ? "module" : "function") + " '" + name + "'",
+        error("Recursion detected calling " + std::string(isModule ? "module" : "function") + " '" + name + "'",
               declNode);
     }
     if (isModule && moduleCallDepth_ >= kMaxModuleCallDepth) {
@@ -494,7 +497,7 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
     EvalContext childCtx = callCtxFor(decl, ctx, fnScope);
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     return evalUserFunctionCore(name, decl, childCtx, callPos, [&]() -> Value {
-        return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx);
+        return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx);
     });
 }
 
@@ -583,7 +586,7 @@ Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs 
     EvalContext childCtx = callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, nullptr, capturedLetTrail(closure));
     const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
     return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos,
-                                 [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx); });
+                                 [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx); });
 }
 
 Value Evaluator::parentModuleName(int idx) const {
@@ -596,7 +599,8 @@ Value Evaluator::parentModuleName(int idx) const {
     return Value{modules[static_cast<size_t>(revIdx)]};
 }
 
-std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(const CallArgs& args, EvalContext& ctx) {
+std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(const CallArgs& args, EvalContext& ctx,
+                                                                                  const oscad::Position* where) {
     Value idxArg = getArg(args, 0, "index", Value{});
     // children(undef) is a bad index, not children(): OpenSCAD tells the two
     // apart by whether an index was passed at all.
@@ -696,7 +700,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
         bool tooMany = false;
         const IterableValues iter = expandIterable(idxArg, [&](size_t count) {
             warn("Bad range parameter for children: too many elements (" + std::to_string(count) + ")",
-                 currentWarnEntry());
+                 where);
             tooMany = true;
         });
         if (tooMany) return std::nullopt;
@@ -706,7 +710,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
         // are OpenSCAD's own wording.
         warn("Bad parameter type (" + fmtValue(idxArg) +
                  ") for children, only accept: empty, number, vector, range",
-             currentWarnEntry());
+             where);
         return std::nullopt;
     }
 
@@ -723,7 +727,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
             const SharedString* s = std::get_if<SharedString>(&v);
             warn("Bad parameter type (" + (s ? s->str() : fmtValue(v)) +
                      ") for children, only accept: empty, number, vector, range.",
-                 currentWarnEntry());
+                 where);
             continue;
         }
         // Truncates, matching the reference: children([1.7]) is child 1.
@@ -734,7 +738,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
             // return silently.
             warn("Children index (" + fmtValue(v) + ") out of bounds (" +
                      std::to_string(geoNodes.size()) + " children)",
-                 currentWarnEntry());
+                 where);
             continue;
         }
         picked.push_back(geoNodes[static_cast<size_t>(idx)]);
@@ -773,7 +777,7 @@ bool Evaluator::isSeparatingChildrenCall(const oscad::ASTNode& stmt) {
 std::optional<std::vector<const oscad::ASTNode*>> Evaluator::expandSeparatingChildren(const oscad::ModularCall& call,
                                                                                        EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(*this, call, ctx);
-    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, effCtx);
+    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, effCtx, &call.position());
     if (!fwd) return std::vector<const oscad::ASTNode*>{};  // selects nothing -> no statements at all
     if (!fwd->separate) {
         // ponytail: `separate` written but falsey -- tell the caller to run
@@ -829,8 +833,8 @@ std::vector<const oscad::ASTNode*> Evaluator::expandChildStatements(
     return out;
 }
 
-void Evaluator::builtinChildren(const CallArgs& args, EvalContext& ctx) {
-    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, ctx);
+void Evaluator::builtinChildren(const CallArgs& args, EvalContext& ctx, const oscad::Position* where) {
+    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, ctx, where);
     if (!fwd) return;
     evalChildren(fwd->nodes, fwd->evalCtx);
 }

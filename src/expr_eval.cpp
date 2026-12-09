@@ -29,31 +29,79 @@ bool isNumber(const Value& v) { return std::holds_alternative<double>(v); }
 // `type() == Type::NUMBER` gate (bool is a distinct type, never coerced).
 std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(std::trunc(std::get<double>(v))); }
 
-// Ordering for oscComparable()-gated pairs only (same-type number/number,
-// string/string, vector/vector, or bool/bool) -- mirrors Python's native
-// `<` for these specific paired types, including NaN behavior (`nan < x`
-// and `x < nan` are both false). Returns nullopt if a list/list comparison
-// hits a pair of nested elements that themselves aren't oscComparable --
-// mirrors Python's TypeError-caught-to-undef path one level down (no
-// "undefined operation" warning at that depth; only the top-level gate in
-// applyBinaryOp's Greater/LessThan cases warns).
-std::optional<bool> valueLess(const Value& a, const Value& b) {
-    if (const bool* ba = std::get_if<bool>(&a)) return static_cast<int>(*ba) < static_cast<int>(std::get<bool>(b));
-    if (const double* da = std::get_if<double>(&a)) return *da < std::get<double>(b);
-    if (const SharedString* sa = std::get_if<SharedString>(&a)) return *sa < std::get<SharedString>(b);
+enum class Ord { Lt, Gt, Le, Ge };
 
+template <class T>
+bool ordered(Ord op, const T& x, const T& y) {
+    switch (op) {
+    case Ord::Lt: return x < y;
+    case Ord::Gt: return y < x;
+    case Ord::Le: return x < y || x == y; // false for NaN, as x <= y
+    case Ord::Ge: return y < x || x == y;
+    }
+    return false;
+}
+
+std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err);
+
+// The reference's VectorType::operator< (Value.cc): lexicographic, each
+// element pair compared with `<` -- equal elements are NOT skipped first, so
+// [undef] < [undef] warns -- and an unordered pair makes the whole result
+// undef, its message gaining "in vector comparison at index i" per level.
+std::optional<bool> vectorLess(const Value& a, const Value& b, std::string& err) {
+    static const ListItems kEmpty;
     const ListPtr& la = std::get<ListPtr>(a);
     const ListPtr& lb = std::get<ListPtr>(b);
-    static const ListItems kEmpty;
     const auto& ia = la ? la->items : kEmpty;
     const auto& ib = lb ? lb->items : kEmpty;
     const size_t n = std::min(ia.size(), ib.size());
     for (size_t i = 0; i < n; ++i) {
-        if (oscEqual(ia[i], ib[i])) continue;
-        if (!oscComparable(ia[i], ib[i])) return std::nullopt;
-        return valueLess(ia[i], ib[i]);
+        const double* da = std::get_if<double>(&ia[i]);
+        const double* db = std::get_if<double>(&ib[i]);
+        if (da && db) {  // the common case, kept cheap
+            if (*da < *db) return true;
+            if (*db < *da) return false;
+            continue;
+        }
+        const auto lt = oscOrder(Ord::Lt, ia[i], ib[i], err);
+        if (!lt) {
+            err += "\n\tin vector comparison at index " + std::to_string(i);
+            return std::nullopt;
+        }
+        if (*lt) return true;
+        std::string ignored;
+        if (oscOrder(Ord::Lt, ib[i], ia[i], ignored).value_or(false)) return false;
     }
     return ia.size() < ib.size();
+}
+
+// `<`/`>`/`<=`/`>=` as the reference's less_visitor & co. (Value.cc):
+// same-type numbers/strings/bools compare directly; vectors through
+// vectorLess (`a > b` is `b < a`, `a <= b` is `!(b < a)`, `a >= b` is
+// `!(a < b)`). Anything else is undef with `err` set: different types are
+// "undefined operation (A op B)", same-type undef/object/function the
+// reference's own reversed "operation undefined (A op A)". Verified against
+// OpenSCAD 2026.11-RC1. Ranges, which the reference orders, still warn.
+std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err) {
+    if (const double* da = std::get_if<double>(&a)) {
+        if (const double* db = std::get_if<double>(&b)) return ordered(op, *da, *db);
+    }
+    static constexpr const char* kSym[] = {" < ", " > ", " <= ", " >= "};
+    const char* sym = kSym[static_cast<int>(op)];
+    if (a.index() != b.index()) {
+        err = "undefined operation (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
+        return std::nullopt;
+    }
+    if (const bool* ba = std::get_if<bool>(&a)) return ordered(op, *ba, std::get<bool>(b));
+    if (const SharedString* sa = std::get_if<SharedString>(&a)) return ordered(op, *sa, std::get<SharedString>(b));
+    if (std::holds_alternative<ListPtr>(a)) {
+        const bool swap = op == Ord::Gt || op == Ord::Le;
+        const auto lt = swap ? vectorLess(b, a, err) : vectorLess(a, b, err);
+        if (!lt) return std::nullopt;
+        return (op == Ord::Lt || op == Ord::Gt) ? *lt : !*lt;
+    }
+    err = "operation undefined (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
+    return std::nullopt;
 }
 
 } // namespace
@@ -88,11 +136,6 @@ void Evaluator::warn(const std::string& message, const oscad::Position* position
         return;
     }
     emitWarning(formatWarning(message, position, callStack_));
-}
-
-void Evaluator::warnUndefinedEscapes(const oscad::StringLiteral& lit, int count) {
-    if (!undefinedEscapesWarned_.insert(&lit).second) return;
-    for (int k = 0; k < count; ++k) warn("Undefined escape sequence", &lit.position());
 }
 
 void Evaluator::emitWarning(const std::string& formatted) {
@@ -279,6 +322,15 @@ Value Evaluator::applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value
         }
         return result;
     };
+    const auto order = [&](Ord op) -> Value {
+        if (const double* da = std::get_if<double>(&a)) {
+            if (const double* db = std::get_if<double>(&b)) return Value{ordered(op, *da, *db)};
+        }
+        std::string err;
+        if (const auto r = oscOrder(op, a, b, err)) return Value{*r};
+        warn(err, &pos);
+        return Value{};
+    };
     switch (kind) {
         // Arithmetic warns exactly when the top-level result is undef, and
         // never otherwise -- verified case-by-case against OpenSCAD
@@ -341,38 +393,10 @@ Value Evaluator::applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value
             return Value{oscEqual(a, b)};
         case NodeKind::InequalityOp:
             return Value{!oscEqual(a, b)};
-        case NodeKind::GreaterThanOp: {
-            if (!oscComparable(a, b)) {
-                warn("undefined operation (" + oscTypeName(a) + " > " + oscTypeName(b) + ")", &pos);
-                return Value{};
-            }
-            auto gt = valueLess(b, a);
-            return gt ? Value{*gt} : Value{};
-        }
-        case NodeKind::GreaterThanOrEqualOp: {
-            if (!oscComparable(a, b)) {
-                warn("undefined operation (" + oscTypeName(a) + " >= " + oscTypeName(b) + ")", &pos);
-                return Value{};
-            }
-            auto gt = valueLess(b, a);
-            return gt ? Value{*gt || oscEqual(a, b)} : Value{};
-        }
-        case NodeKind::LessThanOp: {
-            if (!oscComparable(a, b)) {
-                warn("undefined operation (" + oscTypeName(a) + " < " + oscTypeName(b) + ")", &pos);
-                return Value{};
-            }
-            auto lt = valueLess(a, b);
-            return lt ? Value{*lt} : Value{};
-        }
-        case NodeKind::LessThanOrEqualOp: {
-            if (!oscComparable(a, b)) {
-                warn("undefined operation (" + oscTypeName(a) + " <= " + oscTypeName(b) + ")", &pos);
-                return Value{};
-            }
-            auto lt = valueLess(a, b);
-            return lt ? Value{*lt || oscEqual(a, b)} : Value{};
-        }
+        case NodeKind::GreaterThanOp: return order(Ord::Gt);
+        case NodeKind::GreaterThanOrEqualOp: return order(Ord::Ge);
+        case NodeKind::LessThanOp: return order(Ord::Lt);
+        case NodeKind::LessThanOrEqualOp: return order(Ord::Le);
         // Real OpenSCAD added these in PR #4833 (merged 2025-03-14, "Bitwise
         // operators. Fixes #3345."): both operands truncate-to-int64 (real
         // OpenSCAD's own Value::toInteger()/toInt64(), Value.cc), operate in

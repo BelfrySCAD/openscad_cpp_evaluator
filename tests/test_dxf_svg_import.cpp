@@ -316,14 +316,15 @@ TEST(SvgImport, RectProducesExpectedArea) {
 
 // A character no attribute can start with -- here a '/' not followed by '>'
 // -- used to stop the attribute scan without consuming anything, and the
-// loop came back to it forever. The rect after it must still be read.
+// loop came back to it forever. It is not well-formed XML, so RC1 rejects
+// the file ("ERROR: Error parsing file '.../stray.svg', import() at line 1");
+// the point here is that it ends, as that error.
 TEST(SvgImport, StrayCharactersInATagDoNotHang) {
     const auto path = tempPath("stray.svg");
     writeFile(path, R"(<svg xmlns="http://www.w3.org/2000/svg"><g / =x><rect x="0" y="0" width="4" height="3"/></g></svg>)");
-    Evaluated e = evalSrc("import(\"" + path.generic_string() + "\");");
+    const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
     std::filesystem::remove(path);
-    ASSERT_EQ(e.bodies.size(), 1u);
-    EXPECT_NEAR(e.bodies[0].section->Area(), 12.0, 1e-6);
+    EXPECT_NE(err.find("ERROR: Error parsing file '"), std::string::npos) << err;
 }
 
 // A PDF under an .svg name is what hung for good: every "/Name" in it hit

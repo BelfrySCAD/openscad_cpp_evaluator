@@ -526,7 +526,7 @@ public:
     // top. Public for the same reason tagGenerated() is (a free function
     // needs to call it on the Evaluator& it's handed). Mirrors
     // _builtin_children/_eval_children_lazy.
-    void builtinChildren(const CallArgs& args, EvalContext& ctx);
+    void builtinChildren(const CallArgs& args, EvalContext& ctx, const oscad::Position* where);
 
     // The "which nodes, evaluated against what context" half of
     // builtinChildren, shared with Op::CallChildren's runtime handler
@@ -554,7 +554,10 @@ public:
         // one back into its own `children(k)` statement.
         std::vector<size_t> pickedIndices;
     };
-    std::optional<ChildrenForward> prepareChildrenForward(const CallArgs& args, EvalContext& ctx);
+    // `where` is the children() call itself, where its index warnings point
+    // (as OpenSCAD's do), not the module call that reached it.
+    std::optional<ChildrenForward> prepareChildrenForward(const CallArgs& args, EvalContext& ctx,
+                                                          const oscad::Position* where);
 
     // A child-statement block with every `children(..., separate=true)`
     // replaced by one synthetic `children(k)` statement per child it
@@ -597,10 +600,6 @@ public:
     // Public: builtins/import.cpp's not-manifold warning is emitted from a
     // free function, same reasoning as tagGenerated()/builtinChildren().
     void warn(const std::string& message, const oscad::Position* position);
-    // OpenSCAD's lexer warns "Undefined escape sequence" once per bad escape
-    // in the source. This warns for a literal the first time it is
-    // evaluated or compiled, and never again for that literal.
-    void warnUndefinedEscapes(const oscad::StringLiteral& lit, int count);
     // The unexpected-argument warnings, which a passing assert still prints.
     void warnAssertArgs(const std::vector<std::unique_ptr<oscad::Argument>>& arguments, const AssertLayout& layout);
     // A failed (or condition-less) assert, once every non-condition argument
@@ -616,11 +615,10 @@ public:
             if (assignments[j]->name->name == assignments[i]->name->name) return true;
         return false;
     }
-    std::unordered_set<const oscad::StringLiteral*> undefinedEscapesWarned_;
-    // Warnings a chunk's compile found, given once it is built: undefined
-    // string escapes, and reassignments its statement lists merged.
-    void warnUndefinedEscapes(const CompiledChunk& chunk) {
-        for (const auto& [lit, n] : chunk.undefinedEscapeLiterals) warnUndefinedEscapes(*lit, n);
+    // The reassignments a chunk's statement lists merged, warned once it is
+    // built. (Undefined string escapes are warned when the file loads:
+    // warnUndefinedEscapes, eval_use.hpp.)
+    void warnReassignments(const CompiledChunk& chunk) {
         for (const Reassignment& r : chunk.reassignments) warnReassignment(r);
     }
     // Hands one already-formatted warning line to echoFn_, recording it in
@@ -979,8 +977,11 @@ private:
     // $-prefixed name bound into dyn just as badly, in the other
     // direction: it always looked unbound, clobbering the real value with
     // undef).
+    // `callerCtx`: a default sees the CALLER's $-variables, not this call's
+    // own $-arguments or earlier $-parameters (OpenSCAD evaluates it in the
+    // defining context before the call's frame exists).
     void applyDefaults(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, const BoundArgs& bound,
-                        EvalContext& childCtx);
+                        EvalContext& childCtx, const EvalContext& callerCtx);
 
 
     // One frame's snapshot: `let` + `$`-prefixed `dyn` entries from `ctx`
