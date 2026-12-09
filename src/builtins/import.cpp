@@ -315,7 +315,10 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
     if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         // A missing file warns and imports nothing, as in OpenSCAD; it
         // aborted the whole render. Warned at generate, where OpenSCAD does,
-        // so it follows the script's echoes.
+        // so it follows the script's echoes. SVG's reader alone calls it an
+        // ERROR (RC1: "ERROR: Can't open file '...', import() at line 1").
+        if (ext == ".svg")
+            return failed("Can't open file '" + path + "', import() at line " + std::to_string(node.position().line));
         params["kind"] = Value{std::string("missing")};
         params["path"] = Value{path};
         params["dxf"] = Value{ext == ".dxf"};

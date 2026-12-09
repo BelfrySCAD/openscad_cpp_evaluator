@@ -628,3 +628,14 @@ TEST(Parity2026_12, OverwrittenVariableIsQuoted) {
     EXPECT_TRUE(logged(r, "WARNING: \"x\" was assigned on line 1 but was overwritten in file <string>, line 1"));
     EXPECT_TRUE(logged(r, "WARNING: \"y\" was assigned on line 2 but was overwritten in file <string>, line 3"));
 }
+
+// RC1: ERROR: Can't open file '.../nope.svg', import() at line 1 -- SVG's
+// reader alone says ERROR; the render goes on (mesh: "WARNING: Can't open
+// import file", DXF: "WARNING: Can't open DXF file", unchanged).
+TEST(Parity2026_12, MissingSvgImportIsAnError) {
+    const auto path = (std::filesystem::temp_directory_path() / "parity_missing.svg").generic_string();
+    std::filesystem::remove(path);
+    Outcome r = run("import(\"" + path + "\");\ncube(1);\n");
+    EXPECT_TRUE(logged(r, "ERROR: Can't open file '" + path + "', import() at line 1")) << (r.log.empty() ? "" : r.log[0]);
+    EXPECT_NEAR(r.volume, 1.0, 1e-9);
+}
