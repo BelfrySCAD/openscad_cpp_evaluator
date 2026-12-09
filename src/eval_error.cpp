@@ -2,7 +2,10 @@
 
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
+#include "openscad_cpp_parser/utf8_path.hpp"
+
 #include <algorithm>
+#include <filesystem>
 
 namespace oscadeval {
 
@@ -16,10 +19,35 @@ void Evaluator::error(const std::string& msg, const oscad::ASTNode& node, const 
     throw EvalError(formatError(msg, &pos, callStack_, innermostFrame));
 }
 
-std::string locSuffix(const oscad::Position* pos) {
-    if (pos == nullptr) return "";
-    return " in file " + pos->origin + ", line " + std::to_string(pos->line);
+namespace {
+// ponytail: per-thread, set by resolveUseScopes(); a host evaluating on
+// several threads gets one root per thread, which is what it wants.
+thread_local std::string tDocumentRoot;
+} // namespace
+
+void setDocumentRoot(const std::string& mainFile) {
+    // OpenSCAD's fs_absolute(...).parent_path(): lexical, not canonical.
+    tDocumentRoot = mainFile.empty()
+                        ? std::string()
+                        : oscad::utf8FromPath(std::filesystem::absolute(oscad::pathFromUtf8(mainFile)).parent_path());
 }
+
+const std::string& documentRoot() { return tDocumentRoot; }
+
+std::string relativeTo(const std::string& path, const std::string& base) {
+    const std::filesystem::path p = oscad::pathFromUtf8(path);
+    if (base.empty() || !p.is_absolute()) return path;
+    std::error_code ec;
+    const std::filesystem::path rel = std::filesystem::relative(p, oscad::pathFromUtf8(base), ec);
+    return ec || rel.empty() ? path : oscad::utf8GenericFromPath(rel);
+}
+
+std::string locSuffix(const oscad::Position* pos, const std::string& base) {
+    if (pos == nullptr) return "";
+    return " in file " + relativeTo(pos->origin, base) + ", line " + std::to_string(pos->line);
+}
+
+std::string locSuffix(const oscad::Position* pos) { return locSuffix(pos, tDocumentRoot); }
 
 std::vector<std::string> traceLines(const oscad::Position* nodePosition,
                                      const std::vector<CallStackFrame>& callStack,
@@ -109,7 +137,7 @@ std::string formatWarning(const std::string& msg, const oscad::Position* nodePos
         const bool sameSpot = entry != nullptr && nodePosition != nullptr &&
                                entry->origin == nodePosition->origin && entry->line == nodePosition->line;
         if (entry != nullptr && !sameSpot) {
-            full += ", from " + entry->origin + ", line " + std::to_string(entry->line);
+            full += ", from " + relativeTo(entry->origin, documentRoot()) + ", line " + std::to_string(entry->line);
         }
     }
 

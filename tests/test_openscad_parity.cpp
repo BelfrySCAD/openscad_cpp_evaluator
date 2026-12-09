@@ -970,3 +970,46 @@ TEST(Parity2026_12, ModuleBodyReassignmentsWarnAtParseTime) {
     std::filesystem::remove(inc);
     std::filesystem::remove(main);
 }
+
+// ---- Group F: file paths in messages ----
+
+// OpenSCAD names a file in a message relative to the main file's directory
+// (Location::toRelativeString(documentRoot), fs::relative), except the
+// lexer's warnings, which pass no docPath and so come out relative to the
+// working directory. RC1, run from other/ as `-o x.echo ../proj/main.scad`:
+//   WARNING: Undefined escape sequence in file ../proj/main.scad, line 3
+//   WARNING: Ignoring unknown variable "u_inc" in file sub/inc.scad, line 1
+//   ECHO: undef
+//   WARNING: Ignoring unknown variable "u_main" in file main.scad, line 2
+//   ECHO: undef
+TEST(Parity2026_12, MessagesNameFilesRelativeToTheMainFilesDirectory) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "oscad_parity_paths";
+    fs::remove_all(root);
+    fs::create_directories(root / "proj" / "sub");
+    fs::create_directories(root / "other");
+    std::ofstream(root / "proj" / "main.scad") << "include <sub/inc.scad>\necho(u_main);\ns = \"\\q\";\n";
+    std::ofstream(root / "proj" / "sub" / "inc.scad") << "echo(u_inc);\n";
+    const fs::path cwd = fs::current_path();
+    fs::current_path(root / "other");
+    std::vector<std::string> log;
+    auto echo = [&](const std::string& m) { log.push_back(m); };
+    {
+        const std::string main = "../proj/main.scad";
+        oscad::ParsedProgram program = oscad::getProgramFromFile(main);
+        ResolvedUseScopes used = resolveUseScopes(program.nodes, main, echo);
+        Evaluator ev(echo);
+        ev.setUsedFileGlobals(used.usedFileGlobals);
+        EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+        ev.evaluate(used.processedNodes, ctx);
+    }
+    fs::current_path(cwd);
+    fs::remove_all(root);
+    EXPECT_EQ(log, (std::vector<std::string>{
+                       "WARNING: Undefined escape sequence in file ../proj/main.scad, line 3",
+                       "WARNING: Ignoring unknown variable \"u_inc\" in file sub/inc.scad, line 1",
+                       "ECHO: undef",
+                       "WARNING: Ignoring unknown variable \"u_main\" in file main.scad, line 2",
+                       "ECHO: undef",
+                   }));
+}

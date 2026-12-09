@@ -49,9 +49,23 @@ struct CallStackFrame {
     const EvalContext* bodyCtx = nullptr;
 };
 
-// " in file {origin}, line {line}" -- "" if pos is null. Mirrors the Python
-// reference's Evaluator._loc.
+// " in file {origin}, line {line}" -- "" if pos is null. The file is named
+// relative to the document root (see setDocumentRoot), as OpenSCAD's
+// Location::toRelativeString does; `base` overrides that root.
 std::string locSuffix(const oscad::Position* pos);
+std::string locSuffix(const oscad::Position* pos, const std::string& base);
+
+// `path` relative to directory `base` as std::filesystem::relative gives it
+// (symlinks resolved), as OpenSCAD's fs_uncomplete; unchanged if `path` is
+// not absolute, `base` is empty, or there is no relative path.
+std::string relativeTo(const std::string& path, const std::string& base);
+
+// The directory messages name files relative to: OpenSCAD's document root,
+// the main file's directory. Per thread, set by resolveUseScopes() from the
+// main file, so every entry point (CLI, bindings, tests) gets it with no
+// extra call. Empty: absolute paths.
+void setDocumentRoot(const std::string& mainFile);
+const std::string& documentRoot();
 
 // Builds the TRACE lines for an error/warning, walking the call stack
 // innermost-first (mirrors Evaluator._trace_lines):

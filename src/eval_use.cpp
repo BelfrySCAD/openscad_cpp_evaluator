@@ -300,8 +300,7 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
         if (!warnIt) return;
         std::string msg = "\"" + r.name + "\" was assigned on line " + std::to_string(r.first->line);
         if (!where.empty()) {
-            const fs::path rel = oscad::pathFromUtf8(where).lexically_relative(oscad::pathFromUtf8(main).parent_path());
-            msg += " of \"" + (rel.empty() ? where : oscad::utf8GenericFromPath(rel)) + "\"";   // quoted: upstream streams an fs::path
+            msg += " of \"" + relativeTo(where, documentRoot()) + "\"";   // quoted: upstream streams an fs::path
         }
         // Keyed where the parser reduces the assignment, after its own escapes.
         out.emplace_back(r.here->end_offset, formatWarning(msg + " but was overwritten", r.here, {}));
@@ -316,7 +315,7 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
         for (const auto& [lit, count] : scan.found)
             for (int k = 0; k < count; ++k)
                 lines.emplace_back(lit->position().start_offset,
-                                   formatWarning("Undefined escape sequence", &lit->position(), {}));
+                                   "WARNING: Undefined escape sequence" + locSuffix(&lit->position(), "."));   // the lexer's: cwd-relative
         for (const Reassignment& r : scan.reassigned) reassignment(r, lines);
         std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (; next < found.size() && found[next].here == &n->position(); ++next) reassignment(found[next], lines);
@@ -479,6 +478,7 @@ ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& own
                                     const std::function<void(const std::string&)>& logFn) {
     // One table for the whole resolution, handed to the root scope at the
     // end so it lives exactly as long as the scopes it points into.
+    setDocumentRoot(currentFile);
     auto table = std::make_unique<oscad::ScopeTable>();
     ParseWarnings parseWarnings;
     ResolvedUseScopes result = resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table, parseWarnings);
