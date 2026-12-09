@@ -1,4 +1,6 @@
 #include "openscad_cpp_evaluator/export.hpp"
+#include "openscad_cpp_evaluator/mesh_import.hpp"
+#include "openscad_cpp_evaluator/zip_stored.hpp"
 
 #include "test_helpers.hpp"
 
@@ -27,6 +29,24 @@ std::vector<std::string> warningsOf(const std::string& code) {
     std::vector<std::string> log;
     evaluateSrc(code, [&](const std::string& m) { log.push_back(m); });
     return log;
+}
+
+size_t countOf(const std::string& s, const std::string& sub) {
+    size_t n = 0;
+    for (size_t at = s.find(sub); at != std::string::npos; at = s.find(sub, at + 1)) ++n;
+    return n;
+}
+
+// The 3MF model XML for `code`, written through exportModel.
+std::string threeMfOf(const std::string& code, bool components = false) {
+    Evaluated e = evaluateSrc(code);
+    const std::string path = tempPath("export_as_nested.3mf").string();
+    writeThreeMf(path, splitBodiesForExport(e.bodies, nullptr, components));
+    const std::vector<uint8_t> bytes = readStoredZipEntry(path, "3D/3dmodel.model");
+    EXPECT_EQ(loadThreeMf(path).tris.size() > 0, true);
+    std::filesystem::remove(path);
+    const std::string xml(bytes.begin(), bytes.end());
+    return xml.substr(xml.find("<resources>"));
 }
 
 std::string slurp(const std::filesystem::path& p) {
@@ -68,9 +88,60 @@ TEST(ExportAs, PiecesOfOnePartAreNumbered) {
     EXPECT_EQ(split(R"(export_as("leg") cube(1);)"), (std::vector<std::string>{"leg"}));
 }
 
-TEST(ExportAs, InnerNameWins) {
-    EXPECT_EQ(split(R"(export_as("kit") { export_as("jar") cube(1); translate([5,0,0]) cube(1); })"),
-              (std::vector<std::string>{"jar", "kit"}));
+TEST(ExportAs, InnerNameIsAPartOfTheOuter) {
+    Evaluated e = evaluateSrc(R"(export_as("kit") { export_as("jar") cube(1); translate([5,0,0]) cube(1); })");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies);
+    ASSERT_EQ(objs.size(), 2u);
+    EXPECT_EQ(objs[0].name, "jar");
+    EXPECT_EQ(objs[0].owners, (std::vector<std::string>{"kit"}));
+    // kit's own cube is a part of kit, not a sibling of it.
+    EXPECT_EQ(objs[1].name, "kit");
+    EXPECT_EQ(objs[1].owners, (std::vector<std::string>{"kit"}));
+}
+
+TEST(ExportAs, ThreeMfNestsPartsAsComponents) {
+    const std::string xml = threeMfOf(
+        R"(export_as("kit") { cube(1); translate([5,0,0]) export_as("jar") { cube(1); translate([0,5,0]) export_as("lid") cube(1); } })");
+    // Meshes 2 (kit's own), 4 (jar's own), 6 (lid); then jar's group 7 =
+    // {4, 6} (deepest first), then kit 8 = {2, 7}. Only kit is placed.
+    EXPECT_NE(xml.find("<object id=\"7\" type=\"model\" name=\"jar\"><components><component objectid=\"4\"/>"
+                       "<component objectid=\"6\"/></components></object>"),
+              std::string::npos)
+        << xml;
+    EXPECT_NE(xml.find("<object id=\"8\" type=\"model\" name=\"kit\"><components><component objectid=\"2\"/>"
+                       "<component objectid=\"7\"/></components></object>"),
+              std::string::npos)
+        << xml;
+    EXPECT_NE(xml.find("<build><item objectid=\"8\"/></build>"), std::string::npos) << xml;
+}
+
+TEST(ExportAs, ThreeMfFlatNamesAreUnchanged) {
+    const std::string xml =
+        threeMfOf(R"(export_as("jar") cube(1); export_as("lid") translate([5,0,0]) cube(1); translate([9,0,0]) cube(1);)");
+    EXPECT_EQ(countOf(xml, "<components>"), 0u);
+    EXPECT_NE(xml.find("<build><item objectid=\"2\"/><item objectid=\"4\"/><item objectid=\"6\"/></build>"),
+              std::string::npos)
+        << xml;
+}
+
+TEST(ExportAs, PiecesAreNumberedWithinAPart) {
+    const std::string code =
+        R"(export_as("a") export_as("leg") { cube(1); translate([5,0,0]) cube(1); } export_as("b") translate([0,9,0]) export_as("leg") cube(1);)";
+    // leg under a and leg under b are two parts: neither is numbered for the
+    // other, but a's leg in two pieces is.
+    EXPECT_EQ(split(code), (std::vector<std::string>{"leg", "leg"}));
+    EXPECT_EQ(split(code, /*components=*/true), (std::vector<std::string>{"leg_1", "leg_2", "leg"}));
+    const std::string xml = threeMfOf(code, /*components=*/true);
+    EXPECT_EQ(countOf(xml, "<item objectid="), 2u) << xml;
+}
+
+TEST(ExportAs, DuplicateWarningIsKeyedByPath) {
+    EXPECT_FALSE(anyContains(
+        warningsOf(R"(export_as("a") export_as("leg") cube(1); export_as("b") translate([0,9,0]) export_as("leg") cube(1);)"),
+        "used more than once"));
+    EXPECT_TRUE(anyContains(
+        warningsOf(R"(export_as("a") { export_as("leg") cube(1); translate([0,9,0]) export_as("leg") cube(1); })"),
+        "export_as(\"leg\") is used more than once"));
 }
 
 TEST(ExportAs, NameInsideAMergingOperationWarns) {

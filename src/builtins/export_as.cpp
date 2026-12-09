@@ -12,8 +12,8 @@ namespace oscadeval {
 // object in a file that holds several (3MF, OBJ, AMF); see
 // splitBodiesForExport. The name rides on ColoredBody::exportName, which
 // every transform, color() and modifier carries along because they copy the
-// body. An inner export_as() keeps its own name: only unnamed bodies take
-// this one.
+// body. An inner export_as() keeps its own name and becomes a part of this
+// one: its bodies record this name as an owner (outermost first).
 CSGParams resolveExportAs(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
     CSGParams params;
@@ -35,6 +35,7 @@ std::vector<ColoredBody> generateExportAs(Evaluator&, const CSGParams& params,
     const SharedString& name = std::get<SharedString>(it->second);
     for (ColoredBody& b : result) {
         if (!b.exportName) b.exportName = name;
+        else b.exportOwners.insert(b.exportOwners.begin(), name);
     }
     return result;
 }
@@ -53,9 +54,10 @@ bool keepsChildBodies(const CSGNode& n) {
 }
 
 void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& nodes, const CSGNode* merger,
-                  std::map<std::string, int>& uses) {
+                  std::vector<std::string>& path, std::map<std::vector<std::string>, int>& uses) {
     for (const std::unique_ptr<CSGNode>& c : nodes) {
         const CSGNode* childMerger = merger;
+        bool pushed = false;
         if (c->isBuiltin && c->kind == "export_as") {
             auto it = c->params.find("name");
             if (it != c->params.end() && c->node) {
@@ -64,24 +66,32 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& no
                     ev.warn("export_as(\"" + name + "\") is inside " + merger->kind + "(), which merges it with " +
                                 "its siblings, so the name is lost",
                             &c->node->position());
-                } else if (++uses[name] == 2) {
-                    ev.warn("export_as(\"" + name + "\") is used more than once; those parts are merged into one " +
-                                "part named \"" + name + "\"",
-                            &c->node->position());
+                } else {
+                    // Keyed by the full nesting path: one part name under
+                    // two different parents is two parts.
+                    path.push_back(name);
+                    pushed = true;
+                    if (++uses[path] == 2) {
+                        ev.warn("export_as(\"" + name + "\") is used more than once; those parts are merged into " +
+                                    "one part named \"" + name + "\"",
+                                &c->node->position());
+                    }
                 }
             }
         } else if (!merger && !keepsChildBodies(*c)) {
             childMerger = c.get();
         }
-        walkExportAs(ev, c->children, childMerger, uses);
+        walkExportAs(ev, c->children, childMerger, path, uses);
+        if (pushed) path.pop_back();
     }
 }
 
 } // namespace
 
 void Evaluator::checkExportNames(const std::vector<std::unique_ptr<CSGNode>>& tree) {
-    std::map<std::string, int> uses;
-    walkExportAs(*this, tree, nullptr, uses);
+    std::vector<std::string> path;
+    std::map<std::vector<std::string>, int> uses;
+    walkExportAs(*this, tree, nullptr, path, uses);
 }
 
 } // namespace oscadeval

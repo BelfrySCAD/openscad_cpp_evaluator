@@ -2204,15 +2204,29 @@ formats have no object names and ignore it. Geometry outside any `export_as()` i
   children's bodies carries it: transforms, `color()`, the modifiers, `render()`, `profile_time()`,
   user modules. An op that **builds** a new body (any boolean, hull, extrude, ...) drops it, and
   `checkExportNames` warns about an `export_as()` inside one, read off the resolved tree so a
-  ManifoldCache hit warns the same. An inner `export_as()` keeps its name; the outer one names only
-  what is still unnamed.
+  ManifoldCache hit warns the same. An inner `export_as()` keeps its name and becomes a **part** of
+  the outer one, to any depth (BelfrySCAD #1193): the outer name goes on the body's
+  `exportOwners` (outermost first), copied wherever `exportName` is.
+- **Nested parts in 3MF**: every mesh is an `<object>` as before, but one inside a part gets no
+  `<build><item>`; each part that has nested parts is an `<object>` of `<components>` (identity
+  transform -- the meshes are already in world space), written deepest first, and only a top-level
+  one is placed. A part's own geometry (`export_as("P") { cube(1); export_as("C") ...; }`, the
+  cube) is a mesh component of P, since 3MF forbids mesh and components in one object
+  (`splitBodiesForExport` moves it under P via `ExportObject::owners`). Unnested files are
+  byte-for-byte unchanged. OBJ and AMF ignore `owners` and write leaf names, so one name under two
+  parents appears twice there. OrcaSlicer 2.4.2 (checked with `--export-3mf`) loads a top-level part
+  as ONE object whose meshes are its parts, deeper levels flattened into it (it has only
+  object/part), but names the parts after the object (`kit`, `kit_2`, ...), not the component
+  names: it takes part names only from its own `Metadata/model_settings.config`, which we do not
+  write. An unnested file still loads as one object per name.
 - **Export** (`splitBodiesForExport`): the name is part of the object key, so a named part is its own
   object whatever the colour options say, and two touching same-coloured parts no longer weld. With
   colours split, colour still keys inside a name. A named part is split into its connected pieces
   only when `splitComponents` is on, like unnamed geometry (BelfrySCAD D#1186; it used to split
   always), and a name that ends up as several objects (pieces, colours, an open shell beside a
-  solid) is numbered `name_1`, `name_2`, ... so every object stays told apart. The same name on two
-  `export_as()` calls warns and merges them into one part: touching uses weld, and disjoint ones are
+  solid) is numbered `name_1`, `name_2`, ... so every object stays told apart (counted per full
+  nesting path). The same path on two `export_as()` calls warns and merges them into one part (one
+  name under two different parents does not): touching uses weld, and disjoint ones are
   one object, or numbered pieces when split.
 - A missing or empty name warns and leaves the children unnamed. Not upstream: OpenSCAD has no
   `export_as()` and drops an unknown module's children, so a portable script guards on
