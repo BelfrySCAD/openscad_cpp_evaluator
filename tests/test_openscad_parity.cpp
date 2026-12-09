@@ -789,3 +789,40 @@ TEST(Parity2026_12, ParameterDefaultsSeeTheCallersDollarVarsNotTheCallsOwn) {
     EXPECT_TRUE(logged(b, "ECHO: f = 11, f2 = 11"));
     EXPECT_TRUE(logged(b, "ECHO: h = 2"));
 }
+
+// libxml2 refuses a file that is not well-formed, so OpenSCAD imports
+// nothing; we read past these and imported the rect. RC1 gives, for each:
+//   ERROR: Error parsing file '.../parity_bad.svg', import() at line 1
+TEST(Parity2026_12, SvgThatIsNotWellFormedXmlIsAParseError) {
+    const auto path = std::filesystem::temp_directory_path() / "parity_bad.svg";
+    for (const char* body : {
+             R"(<rect hidden x="0" y="0" width="5" height="5"/>)",            // attribute with no value
+             R"(<rect x="0" y="0" width="5" height="5" id="&#X41;"/>)",      // uppercase &#X
+             R"(<rect x=0 y="0" width="5" height="5"/>)",                    // unquoted value
+             R"(<rect x="0" x="1" y="0" width="5" height="5"/>)",            // duplicate attribute
+             R"(<rect x="0" y="0" width="5" height="5" id="a&b"/>)",         // bare '&'
+             R"(<rect x="0" y="0" width="5" height="5" id="&foo;"/>)",       // undefined entity
+             R"(<rect x="0' y="0" width="5" height="5"/>)",                  // mismatched quote
+             R"(<rect x="0" y="0" width="5" height="5" id="a<b"/>)",         // '<' in a value
+             R"(<rect x="0"y="0" width="5" height="5"/>)",                   // no space between attributes
+             R"(<rect x="0" y="0" width="5" height="5" id="&#0;"/>)",        // not an XML Char
+             R"(<g>a & b<rect x="0" y="0" width="5" height="5"/></g>)",      // bare '&' in text
+         }) {
+        std::ofstream(path) << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)" << body
+                            << "</svg>\n";
+        const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
+        EXPECT_NE(err.find("ERROR: Error parsing file '"), std::string::npos) << body << "\n" << err;
+    }
+    std::ofstream(path) << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)"
+                        << R"(<rect x="0" y="0" width="5" height="5"/></svg>junk)" << "\n";  // text after the root
+    EXPECT_NE(importFailure("import(\"" + path.generic_string() + "\");").find("ERROR: Error parsing file '"),
+              std::string::npos);
+    // ... but an entity the DOCTYPE's internal subset declares is fine, and
+    // that subset's own '>'s do not end the DOCTYPE (RC1 imports the 5x5 rect).
+    std::ofstream(path) << "<!DOCTYPE svg [\n <!ENTITY w \"5\">\n]>\n"
+                        << R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)"
+                        << R"(<rect x="0" y="0" width="&w;" height="5"/></svg>)" << "\n";
+    const Outcome ok = run("import(\"" + path.generic_string() + "\");");
+    EXPECT_NEAR(ok.area, 25.0, 1e-6);
+    std::filesystem::remove(path);
+}
