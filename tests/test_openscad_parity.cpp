@@ -731,3 +731,23 @@ TEST(Parity2026_12, VectorComparisonWarnsOnAnUnorderedElement) {
     EXPECT_TRUE(logged(r, "ECHO: c = undef"));
     EXPECT_TRUE(logged(r, "ECHO: d = true"));
 }
+
+// A builtin function reads its arguments in order, names ignored -- a $-name
+// included, which we dropped as a $-override. RC1:
+//   WARNING: max() parameter could not be converted: argument 0: expected
+//   number, found vector ([3, 4]) in file t3.scad, line 1
+//   ECHO: a = undef
+//   WARNING: len() number of parameters does not match: expected 1, found 2 in file t3.scad, line 2
+//   ECHO: b = undef
+//   ECHO: c = "13"
+TEST(Parity2026_12, BuiltinFunctionCountsADollarArgument) {
+    Outcome r = run("echo(a=max([3,4], $fn=3));\n"
+                    "echo(b=len([1,2], $fn=3));\n"
+                    "echo(c=str(1, $fn=3));\n");
+    EXPECT_TRUE(logged(r, "WARNING: max() parameter could not be converted: argument 0: expected number,"
+                          " found vector ([3, 4])"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+    EXPECT_TRUE(logged(r, "WARNING: len() number of parameters does not match: expected 1, found 2"));
+    EXPECT_TRUE(logged(r, "ECHO: b = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: c = \"13\""));
+}

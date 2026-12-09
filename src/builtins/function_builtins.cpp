@@ -1270,9 +1270,8 @@ Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vect
             if (a->kind() == oscad::NodeKind::PositionalArgument) {
                 v = args.findPositional(k++);
             } else {
-                const std::string& n = static_cast<const oscad::NamedArgument&>(*a).name->name;
-                if (isConfigVariable(n)) continue;  // a $-override, not an argument
-                v = args.findNamed(n);
+                // A $-name too: max([3,4], $fn=3) is max([3,4], 3) upstream.
+                v = args.findNamed(static_cast<const oscad::NamedArgument&>(*a).name->name);
             }
             ordered.setPositional(out++, v ? *v : Value{});
         }
