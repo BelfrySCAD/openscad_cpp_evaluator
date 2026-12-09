@@ -130,7 +130,7 @@ void Evaluator::warn(const std::string& message, const oscad::Position* position
         const bool sameSpot = position != nullptr && generateWarnEntry->origin == position->origin &&
                                generateWarnEntry->line == position->line;
         if (!sameSpot) {
-            out += ", from " + generateWarnEntry->origin + ", line " + std::to_string(generateWarnEntry->line);
+            out += ", from " + relativeTo(generateWarnEntry->origin, documentRoot()) + ", line " + std::to_string(generateWarnEntry->line);
         }
         emitWarning(out);
         return;

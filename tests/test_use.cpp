@@ -199,7 +199,7 @@ TEST(IncludeReassignment, IncludeOverwritingTheMainFileWarnsNamingIt) {
     evalFile(main, [&](const std::string& m) { out.push_back(m); });
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[0], "WARNING: \"a\" was assigned on line 1 of \"" + main.filename().string() +
-                          "\" but was overwritten in file " + lib.string() + ", line 1");
+                          "\" but was overwritten in file " + lib.filename().string() + ", line 1");   // both named from the main file's directory
     EXPECT_EQ(out[1], "ECHO: a = 1");
     std::filesystem::remove(lib);
     std::filesystem::remove(main);

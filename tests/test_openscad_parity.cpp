@@ -890,3 +890,126 @@ TEST(Parity2026_12, UndefinedEscapesWarnAtParseTimeInSourceOrder) {
     std::filesystem::remove(i);
     std::filesystem::remove(main);
 }
+
+// -- Group E -----------------------------------------------------------------
+
+// A name assigned twice in a module body (or in an if/else, for or child
+// block within one) warns as the file is parsed, as RC1's parser does --
+// whether or not the module is ever called, once however often it is, and in
+// source order among the file's other parse-time warnings. We warned only
+// once a module's code was compiled, so an uncalled module never warned.
+// A body in an included file follows the top level's included-file rules
+// (`im2`'s same-line pair is silent). RC1 (2026.11) on these files:
+//   WARNING: Undefined escape sequence in file main.scad, line 4
+//   WARNING: "x" was assigned on line 3 but was overwritten in file main.scad, line 5
+//   WARNING: "y" was assigned on line 6 but was overwritten in file main.scad, line 6
+//   WARNING: "h" was assigned on line 6 but was overwritten in file main.scad, line 7
+//   WARNING: "z" was assigned on line 8 but was overwritten in file main.scad, line 8
+//   WARNING: "w" was assigned on line 9 but was overwritten in file main.scad, line 9
+//   WARNING: "r" was assigned on line 1 of "inc.scad" but was overwritten in file inc.scad, line 2
+//   WARNING: "a" was assigned on line 12 but was overwritten in file main.scad, line 13
+//   WARNING: Undefined escape sequence in file main.scad, line 15
+//   WARNING: "q" was assigned on line 15 but was overwritten in file main.scad, line 15
+//   WARNING: "p" was assigned on line 1 of "lib.scad" but was overwritten in file lib.scad, line 2
+//   WARNING: Undefined escape sequence in file lib.scad, line 2
+TEST(Parity2026_12, ModuleBodyReassignmentsWarnAtParseTime) {
+    const auto lib = tempPath("lib.scad"), inc = tempPath("inc.scad"), main = tempPath("main.scad");
+    std::ofstream(lib) << "module lm() { p = 1;\n  p = 2; s = \"\\q\"; }\nmodule lm2() { t = 1; t = 2; }\n";
+    std::ofstream(inc) << "module im() { r = 1;\n  r = 2; }\nmodule im2() { v = 1; v = 2; }\n";
+    std::ofstream(main) << "use <" + lib.filename().string() + ">\n"
+                           "module m() {\n"
+                           "  x = 1;\n"
+                           "  s = \"\\q\";\n"
+                           "  x = 2;\n"
+                           "  if (true) { y = 1; y = 2; } else { h = 1;\n"
+                           "    h = 2; }\n"
+                           "  for (i = [0:1]) { z = 1; { z = 2; } }\n"
+                           "  module inner() { w = 1; w = 2; }\n"
+                           "}\n"
+                           "include <" + inc.filename().string() + ">\n"
+                           "a = 1;\n"
+                           "a = 2;\n"
+                           "m(); m(); m();\n"
+                           "module never() { q = 1; q = \"\\w\"; }\n";
+    std::vector<std::string> log;
+    auto echo = [&](const std::string& m) {
+        const size_t at = m.find(" in file ");
+        const size_t line = m.find(", line ");
+        if (at == std::string::npos) return log.push_back(m);
+        const std::string file = std::filesystem::path(m.substr(at + 9, line - at - 9)).filename().string();
+        log.push_back(m.substr(0, at) + " " + file + m.substr(line));
+    };
+    oscad::ParsedProgram program = oscad::getProgramFromFile(main.string());
+    ResolvedUseScopes used = resolveUseScopes(program.nodes, main.string(), echo);
+    Evaluator ev(echo);
+    ev.setUsedFileGlobals(used.usedFileGlobals);
+    EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+    ev.evaluate(used.processedNodes, ctx);
+    const std::string M = main.filename().string(), I = inc.filename().string(), L = lib.filename().string();
+    const std::string esc = "WARNING: Undefined escape sequence ";
+    auto re = [](const std::string& name, int was, const std::string& of, const std::string& file, int line) {
+        return "WARNING: \"" + name + "\" was assigned on line " + std::to_string(was) +
+               (of.empty() ? "" : " of \"" + of + "\"") + " but was overwritten " + file + ", line " +
+               std::to_string(line);
+    };
+    EXPECT_EQ(log, (std::vector<std::string>{
+                       esc + M + ", line 4",
+                       re("x", 3, "", M, 5),
+                       re("y", 6, "", M, 6),
+                       re("h", 6, "", M, 7),
+                       re("z", 8, "", M, 8),
+                       re("w", 9, "", M, 9),
+                       re("r", 1, I, I, 2),
+                       re("a", 12, "", M, 13),
+                       esc + M + ", line 15",
+                       re("q", 15, "", M, 15),
+                       re("p", 1, L, L, 2),
+                       esc + L + ", line 2",
+                   }));
+    std::filesystem::remove(lib);
+    std::filesystem::remove(inc);
+    std::filesystem::remove(main);
+}
+
+// ---- Group F: file paths in messages ----
+
+// OpenSCAD names a file in a message relative to the main file's directory
+// (Location::toRelativeString(documentRoot), fs::relative), except the
+// lexer's warnings, which pass no docPath and so come out relative to the
+// working directory. RC1, run from other/ as `-o x.echo ../proj/main.scad`:
+//   WARNING: Undefined escape sequence in file ../proj/main.scad, line 3
+//   WARNING: Ignoring unknown variable "u_inc" in file sub/inc.scad, line 1
+//   ECHO: undef
+//   WARNING: Ignoring unknown variable "u_main" in file main.scad, line 2
+//   ECHO: undef
+TEST(Parity2026_12, MessagesNameFilesRelativeToTheMainFilesDirectory) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "oscad_parity_paths";
+    fs::remove_all(root);
+    fs::create_directories(root / "proj" / "sub");
+    fs::create_directories(root / "other");
+    std::ofstream(root / "proj" / "main.scad") << "include <sub/inc.scad>\necho(u_main);\ns = \"\\q\";\n";
+    std::ofstream(root / "proj" / "sub" / "inc.scad") << "echo(u_inc);\n";
+    const fs::path cwd = fs::current_path();
+    fs::current_path(root / "other");
+    std::vector<std::string> log;
+    auto echo = [&](const std::string& m) { log.push_back(m); };
+    {
+        const std::string main = "../proj/main.scad";
+        oscad::ParsedProgram program = oscad::getProgramFromFile(main);
+        ResolvedUseScopes used = resolveUseScopes(program.nodes, main, echo);
+        Evaluator ev(echo);
+        ev.setUsedFileGlobals(used.usedFileGlobals);
+        EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+        ev.evaluate(used.processedNodes, ctx);
+    }
+    fs::current_path(cwd);
+    fs::remove_all(root);
+    EXPECT_EQ(log, (std::vector<std::string>{
+                       "WARNING: Undefined escape sequence in file ../proj/main.scad, line 3",
+                       "WARNING: Ignoring unknown variable \"u_inc\" in file sub/inc.scad, line 1",
+                       "ECHO: undef",
+                       "WARNING: Ignoring unknown variable \"u_main\" in file main.scad, line 2",
+                       "ECHO: undef",
+                   }));
+}

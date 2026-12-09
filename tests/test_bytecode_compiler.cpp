@@ -27,11 +27,12 @@ namespace {
 // multi-echo script's full output can be asserted in one go.
 std::string runCapturingEcho(const std::string& code) {
     std::string captured;
-    Evaluator ev([&](const std::string& msg) {
+    EchoFn echo = [&](const std::string& msg) {
         if (!captured.empty()) captured += "\n";
         captured += msg;
-    });
-    auto ast = parseSrc(code);
+    };
+    Evaluator ev(echo);
+    auto ast = parseSrc(code, echo);
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.resolveTree(ast, ctx);
