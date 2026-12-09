@@ -242,6 +242,15 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
     // the paths in first-seen order (every prefix is a group too).
     std::map<std::vector<std::string>, std::vector<int>> components;
     std::vector<std::vector<std::string>> groups;
+    // Each nested mesh: its top-level part, object id and name, for the
+    // slicer part names below.
+    struct PartName {
+        std::string top;
+        int id;
+        std::string name;
+    };
+    std::vector<PartName> partNames;
+    std::string settings;
 
     for (const ExportObject& o : objects) {
         const size_t triCount = o.tris.size() / 3;
@@ -305,6 +314,7 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
             continue;
         }
         components[o.owners].push_back(objectId);
+        partNames.push_back({o.owners[0], objectId, o.name});
         for (size_t n = 1; n <= o.owners.size(); ++n) {
             std::vector<std::string> g(o.owners.begin(), o.owners.begin() + n);
             if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(std::move(g));
@@ -322,8 +332,22 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
                      xmlEscape(g.back()) + "\"><components>";
         for (int id : components[g]) resources += "<component objectid=\"" + std::to_string(id) + "\"/>";
         resources += "</components></object>";
-        if (g.size() == 1) build += "<item objectid=\"" + std::to_string(objectId) + "\"/>";
-        else components[std::vector<std::string>(g.begin(), g.end() - 1)].push_back(objectId);
+        if (g.size() == 1) {
+            build += "<item objectid=\"" + std::to_string(objectId) + "\"/>";
+            // OrcaSlicer / Bambu Studio flatten a componented object into one
+            // object of parts and name the parts from this file only (they
+            // ignore the component objects' own names): the object by its
+            // build item's id, each part by its mesh's object id, however
+            // deep. Names only; the rest of their settings keep defaults.
+            settings += "  <object id=\"" + std::to_string(objectId) + "\">\n    <metadata key=\"name\" value=\"" +
+                        xmlEscape(g[0]) + "\"/>\n";
+            for (const PartName& p : partNames)
+                if (p.top == g[0])
+                    settings += "    <part id=\"" + std::to_string(p.id) +
+                                "\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"" + xmlEscape(p.name) +
+                                "\"/>\n    </part>\n";
+            settings += "  </object>\n";
+        } else components[std::vector<std::string>(g.begin(), g.end() - 1)].push_back(objectId);
     }
 
     if (!any) throw std::runtime_error("No geometry to export");
@@ -352,6 +376,10 @@ void writeThreeMf(const std::string& path, const std::vector<ExportObject>& obje
         {"_rels/.rels", toBytes(kRels)},
         {"3D/3dmodel.model", toBytes(model)},
     };
+    // Only a file with nested parts has one, so an unnested file is unchanged.
+    if (!settings.empty())
+        entries.push_back({"Metadata/model_settings.config",
+                           toBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n" + settings + "</config>\n")});
     writeDeflateZip(path, entries);
 }
 

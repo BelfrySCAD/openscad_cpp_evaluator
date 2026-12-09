@@ -37,16 +37,27 @@ size_t countOf(const std::string& s, const std::string& sub) {
     return n;
 }
 
-// The 3MF model XML for `code`, written through exportModel.
-std::string threeMfOf(const std::string& code, bool components = false) {
+// The 3MF model XML for `code` from <resources> on, and its slicer part
+// names (Metadata/model_settings.config), "" when it has none.
+std::pair<std::string, std::string> threeMfFilesOf(const std::string& code, bool components = false) {
     Evaluated e = evaluateSrc(code);
     const std::string path = tempPath("export_as_nested.3mf").string();
     writeThreeMf(path, splitBodiesForExport(e.bodies, nullptr, components));
     const std::vector<uint8_t> bytes = readStoredZipEntry(path, "3D/3dmodel.model");
+    std::string settings;
+    try {
+        const std::vector<uint8_t> b = readStoredZipEntry(path, "Metadata/model_settings.config");
+        settings.assign(b.begin(), b.end());
+    } catch (const std::runtime_error&) {
+    }
     EXPECT_EQ(loadThreeMf(path).tris.size() > 0, true);
     std::filesystem::remove(path);
     const std::string xml(bytes.begin(), bytes.end());
-    return xml.substr(xml.find("<resources>"));
+    return {xml.substr(xml.find("<resources>")), settings};
+}
+
+std::string threeMfOf(const std::string& code, bool components = false) {
+    return threeMfFilesOf(code, components).first;
 }
 
 std::string slurp(const std::filesystem::path& p) {
@@ -115,10 +126,29 @@ TEST(ExportAs, ThreeMfNestsPartsAsComponents) {
     EXPECT_NE(xml.find("<build><item objectid=\"8\"/></build>"), std::string::npos) << xml;
 }
 
+TEST(ExportAs, ThreeMfNamesNestedPartsForTheSlicer) {
+    const auto [xml, settings] = threeMfFilesOf(
+        R"(export_as("kit") { cube(1); translate([5,0,0]) export_as("jar") { cube(1); translate([0,5,0]) export_as("lid") cube(1); } })");
+    // The placed object by its id, every mesh under it (however deep) by
+    // its own id, each with its leaf name.
+    EXPECT_EQ(settings, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n"
+                        "  <object id=\"8\">\n    <metadata key=\"name\" value=\"kit\"/>\n"
+                        "    <part id=\"2\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"kit\"/>\n    </part>\n"
+                        "    <part id=\"4\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"jar\"/>\n    </part>\n"
+                        "    <part id=\"6\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"lid\"/>\n    </part>\n"
+                        "  </object>\n</config>\n");
+    // Split pieces keep their numbered names.
+    const std::string legs =
+        threeMfFilesOf(R"(export_as("a") export_as("leg") { cube(1); translate([5,0,0]) cube(1); })", true).second;
+    EXPECT_NE(legs.find("value=\"leg_1\""), std::string::npos) << legs;
+    EXPECT_NE(legs.find("value=\"leg_2\""), std::string::npos) << legs;
+}
+
 TEST(ExportAs, ThreeMfFlatNamesAreUnchanged) {
     const std::string xml =
         threeMfOf(R"(export_as("jar") cube(1); export_as("lid") translate([5,0,0]) cube(1); translate([9,0,0]) cube(1);)");
     EXPECT_EQ(countOf(xml, "<components>"), 0u);
+    EXPECT_EQ(threeMfFilesOf(R"(export_as("jar") cube(1); translate([5,0,0]) cube(1);)").second, "");
     EXPECT_NE(xml.find("<build><item objectid=\"2\"/><item objectid=\"4\"/><item objectid=\"6\"/></build>"),
               std::string::npos)
         << xml;

@@ -2214,11 +2214,16 @@ formats have no object names and ignore it. Geometry outside any `export_as()` i
   cube) is a mesh component of P, since 3MF forbids mesh and components in one object
   (`splitBodiesForExport` moves it under P via `ExportObject::owners`). Unnested files are
   byte-for-byte unchanged. OBJ and AMF ignore `owners` and write leaf names, so one name under two
-  parents appears twice there. OrcaSlicer 2.4.2 (checked with `--export-3mf`) loads a top-level part
-  as ONE object whose meshes are its parts, deeper levels flattened into it (it has only
-  object/part), but names the parts after the object (`kit`, `kit_2`, ...), not the component
-  names: it takes part names only from its own `Metadata/model_settings.config`, which we do not
-  write. An unnested file still loads as one object per name.
+  parents appears twice there.
+- **Slicer part names**: OrcaSlicer 2.4.2 (and Bambu Studio, same format) loads a top-level part as
+  ONE object whose meshes are its parts, deeper levels flattened into it, but ignores the component
+  objects' names. So a file with nested parts also gets `Metadata/model_settings.config`, names
+  only: `<object id=TOP>` (the build item's object) with `<metadata key="name">`, and one
+  `<part id=MESH subtype="normal_part">` per mesh under it, however deep, keyed by that mesh's own
+  object id (Orca matches by id, not order; checked) and named with its leaf name (`jar`, `lid`,
+  `legs_1`, the part's own geometry by the part's name) -- leaf rather than `jar/lid`, to match the
+  3MF object names, OBJ and AMF. Orca round-trips it with no warning and the same objects, parts
+  and placement as without it. A file with no nesting writes no config and stays byte-identical.
 - **Export** (`splitBodiesForExport`): the name is part of the object key, so a named part is its own
   object whatever the colour options say, and two touching same-coloured parts no longer weld. With
   colours split, colour still keys inside a name. A named part is split into its connected pieces
