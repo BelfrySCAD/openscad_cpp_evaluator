@@ -985,3 +985,165 @@ TEST(BcovVm, AssertWithChildrenAndCallsOfNonCallableVariables) {
               }));
 }
 
+
+TEST(BcovValues, EscapesTiesObjectKeysAndOperandShapes) {
+    EXPECT_EQ(run("echo(\"\\x4g|\\x4G|\\xAf|é|\\uZZZZ|\\ud83d|\\U110000|\\U01F600\");"
+                  "echo(1.0000051, 2.0000049, 1.2345650001);"
+                  "echo(object(), object([[\"é\", 1], [\"x_1\", 2], [\"a-b\", 3]]));"
+                  "echo([1/0:0:1]);"
+                  "echo([true] + [1], [1] + [true]);"
+                  "echo([1, 2] * [\"a\", [1]], [[1]] * [\"a\"], [[1, 2], 5] * [[1], [2]]);"
+                  "echo(\"a\" | 1, 1 & \"a\", \"a\" << 1, 1 >> \"a\", 1 << -1, 1 << 64);"
+                  "echo([1, 2][-1], [1, 2][1.5]);"
+                  "echo(is_undef(1, 2), is_undef(x = 1));"
+                  "echo([each []], [for (i = [0:1]) each [], 1]);"
+                  "echo(-[1, \"a\"], -\"a\", ![], !object(), ![1]);"),
+              (std::vector<std::string>{
+                  "WARNING: Undefined escape sequence",
+                  "WARNING: Undefined escape sequence",
+                  "WARNING: Undefined escape sequence",
+                  "WARNING: Undefined escape sequence",
+                  "ECHO: \"x4g|x4G|xAf|é|uZZZZ| | |😀\"",
+                  "ECHO: 1.00001, 2, 1.23457",
+                  "ECHO: { }, { \"é\" : 1, x_1 : 2, \"a-b\" : 3 }",
+                  "ECHO: [inf : 0 : 1]",
+                  "ECHO: [undef], [undef]",
+                  "WARNING: undefined vector*vector multiplication where first elements are types number and string",
+                  "WARNING: undefined vector*vector multiplication where first elements are types vector and string",
+                  "WARNING: matrix*matrix left operand row length does not match right operand row count (0 != 2) at row 1",
+                  "ECHO: undef, undef, undef",
+                  "WARNING: undefined operation (string | number)",
+                  "WARNING: undefined operation (number & string)",
+                  "WARNING: undefined operation (string << number)",
+                  "WARNING: undefined operation (number >> string)",
+                  "WARNING: negative shift",
+                  "WARNING: shift too large",
+                  "ECHO: undef, undef, undef, undef, undef, undef",
+                  "ECHO: undef, 2",
+                  "WARNING: is_undef() number of parameters does not match: expected 1, found 2",
+                  "ECHO: undef, false",
+                  "ECHO: [], [1]",
+                  "WARNING: undefined operation (-string)",
+                  "ECHO: [-1, undef], undef, true, true, false",
+              }));
+}
+
+TEST(BcovUserCalls, ChildrenIndexNamedUnknownArgsAndDollarLiteralParams) {
+    EXPECT_EQ(run("module pm() echo(parent_module(5));"
+                  "pm();"
+                  "module ci() children(index = 0);"
+                  "ci() echo(\"ci\");"
+                  "module cn() children(foo = 1);"
+                  "cn() echo(\"cn\");"
+                  "children();"
+                  "g = function($a) $a + 1;"
+                  "echo(g(3));"
+                  "echo(g());"),
+              (std::vector<std::string>{
+                  "WARNING: Parent module index (5) greater than the number of modules on the stack",
+                  "ECHO: undef",
+                  "ECHO: \"ci\"",
+                  "WARNING: variable \"foo\" not specified as parameter",
+                  "ECHO: \"cn\"",
+                  "ECHO: 4",
+                  "WARNING: undefined operation (undefined + number)",
+                  "ECHO: undef",
+              }));
+}
+
+
+TEST(BcovUserCalls, OursOnlyFunctionRefOverflowAndSeparateWithoutChildren) {
+    // function_ref() and children(separate=) are ours: a named argument then
+    // two positionals overflow the parameters; a separating forward with no
+    // children, or at top level, contributes nothing.
+    EXPECT_EQ(run("function f(a, b) = [a, b];\n"
+                  "echo(function_ref(\"f\")(b = 1, 2, 3));\n"
+                  "module cs() { union() children(separate = true); }\n"
+                  "cs();\n"
+                  "children(separate = true);\n"),
+              (std::vector<std::string>{"WARNING: Too many unnamed arguments supplied", "ECHO: [2, 1]"}));
+}
+
+TEST(BcovVm, DollarDefaultsDuplicateParametersAndRandsUnderWrappers) {
+    // RC1: the same echoes. A repeated parameter name binds every copy.
+    EXPECT_EQ(run("function fd($a = 2, b) = [$a, b];\necho(fd(), fd(b = 1));\n"
+                  "module md($a = 3) echo($a);\nmd();\n"
+                  "function dd($x, $x) = $x;\necho(dd(5));\n"
+                  "function de(x, x) = x;\necho(de(6));\n"
+                  "module dm($y, $y) echo($y);\ndm(7);\n"),
+              (std::vector<std::string>{"ECHO: [2, undef], [2, 1]", "ECHO: 3", "ECHO: 5", "ECHO: 6", "ECHO: 7"}));
+    // rands() under a transform, a nested transform, color(), a modifier and
+    // render(): each node is built, and RC1 places all five cubes at x 0..1.
+    Evaluated e = evalSrc("module r() {\n"
+                          "    translate([rands(0, 0, 1)[0], 0, 0]) cube(1);\n"
+                          "    translate([1, 0, 0]) translate([rands(0, 0, 1)[0], 0, 0]) cube(1);\n"
+                          "    color(\"red\") translate([rands(0, 0, 1)[0], 0, 0]) cube(1);\n"
+                          "    # translate([rands(0, 0, 1)[0], 0, 0]) cube(1);\n"
+                          "    render() translate([rands(0, 0, 1)[0], 0, 0]) cube(1);\n"
+                          "}\nr();\n");
+    double volume = 0, minX = 1e9, maxX = -1e9;
+    for (const ColoredBody& b : e.bodies) {
+        if (!b.body) continue;
+        volume += b.body->Volume();
+        minX = std::min(minX, b.body->BoundingBox().min.x);
+        maxX = std::max(maxX, b.body->BoundingBox().max.x);
+    }
+    EXPECT_EQ(minX, 0);
+    EXPECT_EQ(maxX, 2);
+    EXPECT_NEAR(volume, 5, 1e-9);  // five unit cubes, not yet unioned
+}
+
+TEST(BcovVm, AssertWithAnExtraArgumentWarnsThenFails) {
+    std::vector<std::string> log;
+    try {
+        evalSrc("module a() assert(false, \"msg\", 3);\na();\n",
+                [&](const std::string& m) { log.push_back(m.substr(0, m.find(" in file "))); });
+    } catch (const std::exception& e) {
+        log.push_back(std::string(e.what()).substr(0, std::string(e.what()).find(" in file ")));
+    }
+    EXPECT_EQ(log, (std::vector<std::string>{"WARNING: Too many unnamed arguments supplied",
+                                             "ERROR: Assertion 'false' failed: \"msg\""}));
+}
+
+TEST(BcovFunctionBuiltins, ZeroTurnsEmptyOrdSearchShapesUnorderedLookupAndBadChr) {
+    EXPECT_EQ(run("echo(sin(180), sin(-180), cos(90), cos(270), sin(0));"
+                  "echo(ord(\"\"), pow(0, 2), pow(0, -1));"
+                  "echo(search(\"a\", \"aba\", 0), search([5, 1], [1, 2]), search(\"a\", [[\"a\"], [1], \"b\"], 0, 1));"
+                  "echo(search(match_value = \"a\", string_or_vector = \"abc\"), search(\"x\", [\"a\", [\"x\"]], 0, 0));"
+                  "echo(lookup(1.5, [[3, 30], [2, 20], [0, 0]]), lookup(2.5, [[3, 30], [2, 20], [4, 40]]));"
+                  "echo(cross([1, \"a\", 0], [0, 1, 0]), cross([0/0, 0, 0], [1, 0, 0]));"
+                  "echo(chr(0), chr(55296), chr(1114112), chr(65));"),
+              (std::vector<std::string>{
+                  "ECHO: 0, 0, 0, 0, 0",
+                  "ECHO: undef, 0, inf",
+                  "WARNING: Invalid entry in search vector at index 0, required number of values in the entry: 2. Invalid entry: [\"a\"]",
+                  "ECHO: [[0, 2]], [[], 0], []",
+                  "WARNING: Invalid entry in search vector at index 0, required number of values in the entry: 1. Invalid entry: \"a\"",
+                  "ECHO: [0], []",
+                  "ECHO: 15, 25",
+                  "WARNING: Invalid value in parameter vector for cross()",
+                  "WARNING: Invalid value (NaN) in parameter vector for cross()",
+                  "ECHO: undef, undef",
+                  "ECHO: \"\", \"\", \"\", \"A\"",
+              }));
+}
+
+
+TEST(BcovSvgImport, WhitespaceQuotingBadTransformArgsPageUnitsAndAspectRatios) {
+    // Each checked against RC1, except k1's arc with ry=0, which follows the
+    // SVG spec (a straight line) where RC1 puts a vertex at the origin: RC1
+    // gives 7.25 there. The rest: tab/newline/CR in attributes, single quotes,
+    // T with no Q before it, an empty polygon, a <use>/<image>/unnamed shape
+    // in <defs>, wrong argument counts for transforms, a hidden <image>, a
+    // percent/em page with no viewBox, a negative viewBox, malformed
+    // preserveAspectRatio values, and a width with a leading space.
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><rect x=\"20\" width=\"1\" height=\"1\"/><rect x='0' width=\"2\" height=\"1\"/><path d=\"M0 3\tL1 3\nL1 4\rz\"/><path d=\"M0 6 T 2 8 L 0 8 z\"/><path d=\"M3 0 A 1 0 0 0 1 5 2 L 3 2 z\"/><polygon points=\"\"/><defs><rect width=\"9\" height=\"9\"/><use href=\"#q\"/><image width=\"1\" height=\"1\"/></defs></svg>"), 7.5, 0, -8, 21, 0); // k1
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><rect x=\"20\" width=\"1\" height=\"1\"/><rect transform=\"scale(1 2 3)\" width=\"1\" height=\"1\"/><rect transform=\"rotate(1 2)\" x=\"2\" width=\"1\" height=\"1\"/><rect transform=\"skewX(1 2)\" x=\"4\" width=\"1\" height=\"1\"/><rect transform=\"skewY(1 2)\" x=\"6\" width=\"1\" height=\"1\"/><g style=\"display:none\"><image width=\"1\" height=\"1\"/></g></svg>"), 5, 0, -1, 21, 0); // k2
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10%\" height=\"2em\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 1, 20, -1, 21, 0); // k3
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 5 -5\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 1, 20, 2.528, 21, 3.528); // k4
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 40 5\" preserveAspectRatio=\"xMidYMi\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 0.0078, 1.764, 1.896, 1.852, 1.984); // k5
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 40 5\" preserveAspectRatio=\"yMidxMid\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 0.0078, 1.764, 1.896, 1.852, 1.984); // k6
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 40 5\" preserveAspectRatio=\"xMidXMid\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 0.0078, 1.764, 1.896, 1.852, 1.984); // k7
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 40 5\" preserveAspectRatio=\"xMidYFoo\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 0.0078, 1.764, 1.896, 1.852, 1.984); // k8
+    expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\" 10\" height=\"10\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 1, 20, 2.528, 21, 3.528); // k9
+}
