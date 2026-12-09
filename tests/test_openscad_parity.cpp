@@ -658,3 +658,10 @@ TEST(Parity2026_12, RunawayFunctionRecursionWording) {
     }
     EXPECT_EQ(what.rfind("ERROR: Recursion detected calling function 'g'", 0), 0u) << what;
 }
+
+// RC1: WARNING: Negative parent module index (-1) not allowed in file t5.scad, line 1
+TEST(Parity2026_12, NegativeParentModuleIndex) {
+    Outcome r = run("echo(parent_module(-1));\n");
+    EXPECT_TRUE(logged(r, "WARNING: Negative parent module index (-1) not allowed in file <string>, line 1"));
+    EXPECT_FALSE(logged(r, "greater than"));
+}

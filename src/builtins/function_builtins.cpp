@@ -1548,6 +1548,10 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             // silent undef.
             const Value* given = args.findPositional(0);
             const int index = given ? static_cast<int>(toDoubleLenient(*given)) : 1;
+            if (index < 0) {
+                ev.warn("Negative parent module index (" + std::to_string(index) + ") not allowed", &node.position());
+                return Value{};
+            }
             Value r = ev.parentModuleName(index);
             if (std::holds_alternative<std::monostate>(r)) {
                 ev.warn("Parent module index (" + std::to_string(index) +
