@@ -751,3 +751,14 @@ TEST(Parity2026_12, BuiltinFunctionCountsADollarArgument) {
     EXPECT_TRUE(logged(r, "ECHO: b = undef"));
     EXPECT_TRUE(logged(r, "ECHO: c = \"13\""));
 }
+
+// is_undef() with other than one argument evaluates none of them, so an
+// unknown variable among them says nothing. RC1, the whole log:
+//   WARNING: is_undef() number of parameters does not match: expected 1, found 2 in file t4.scad, line 1
+//   ECHO: a = undef
+TEST(Parity2026_12, IsUndefWithTheWrongCountEvaluatesNoArgument) {
+    Outcome r = run("echo(a=is_undef(nope, 2));");
+    ASSERT_EQ(r.log.size(), 2u);
+    EXPECT_TRUE(logged(r, "WARNING: is_undef() number of parameters does not match: expected 1, found 2"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+}
