@@ -665,3 +665,16 @@ TEST(Parity2026_12, NegativeParentModuleIndex) {
     EXPECT_TRUE(logged(r, "WARNING: Negative parent module index (-1) not allowed in file <string>, line 1"));
     EXPECT_FALSE(logged(r, "greater than"));
 }
+
+// RC1 counts a zero step as ascending (RangeType::numValues): [0:0:1/0]
+// warns "Bad range parameter in for statement: too many elements
+// (4294967295)" and gives []; [0:0:-5], [5:0:0] and [0:0:0] give [] silently.
+TEST(Parity2026_12, ZeroStepRangeCountsAsAscending) {
+    Outcome r = run("echo([for (i=[0:0:1/0]) i]);");
+    EXPECT_TRUE(logged(r, "WARNING: Bad range parameter in for statement: too many elements (4294967295)"));
+    for (const char* range : {"[0:0:-5]", "[5:0:0]", "[0:0:0]"}) {
+        r = run(std::string("echo([for (i=") + range + ") i]);");
+        ASSERT_EQ(r.log.size(), 1u) << range << ": " << r.log[0];
+        EXPECT_EQ(r.log[0], "ECHO: []") << range;
+    }
+}

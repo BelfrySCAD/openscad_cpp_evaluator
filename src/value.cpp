@@ -665,10 +665,12 @@ std::optional<size_t> rangeElementCount(const OscRange& r) {
     // [] with no warning there. BOSL2 reaches exactly that through
     // list_rotate() on an empty list, where ((n % 0) + 0) % 0 is NaN.
     constexpr double kCap = 4294967295.0;
-    // A zero step between finite bounds never reaches its end: the
-    // reference counts it as its uint32 ceiling, so iterating one warns
-    // "too many elements (4294967295)" rather than yielding [] silently.
-    if (r.step == 0.0 && std::isfinite(r.start) && std::isfinite(r.end)) return static_cast<size_t>(kCap);
+    // A zero step never reaches its end: the reference (RangeType::
+    // numValues) counts it as ascending, so it is the uint32 ceiling --
+    // "too many elements (4294967295)" -- when start < end, an infinite end
+    // included (`[0:0:1/0]`), and empty, silently, otherwise (`[0:0:0]`,
+    // `[5:0:0]`, a NaN bound).
+    if (r.step == 0.0) return r.start < r.end ? std::optional<size_t>(static_cast<size_t>(kCap)) : std::nullopt;
     if (r.isEmpty()) return std::nullopt;
 
     const double count = std::floor((r.end - r.start) / r.step + 1e-10) + 1.0;
