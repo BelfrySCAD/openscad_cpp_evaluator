@@ -1341,3 +1341,48 @@ TEST(CliDebugRepl, AliasesAndStepsThroughCallsInOneSession) {
     std::filesystem::remove(src);
     std::filesystem::remove(out);
 }
+
+// "finish" out of f() past the return of the g() it calls (a deeper return,
+// which must not be reported), the single-letter quit/restart aliases, a
+// blank line before anything repeatable, and set values with a stray quote.
+TEST(CliDebugRepl, FinishPastANestedReturnAndShortAliases) {
+    auto src = writeScript("fin.scad", "function g(x) = x * 2;\n"
+                                       "function f(x) = g(x) + 1;\n"
+                                       "a = f(1);\n"
+                                       "echo(a);\n");
+    auto out = src.parent_path() / "fin_out.stl";
+    std::filesystem::remove(out);
+    std::istringstream stdin_ = feedInput({"", "b 2", "r", "c", "fin", "set p=\"abc", "set q=abc\"", "p p", "r",
+                                           "q"});
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_), 1);
+    const std::string log = stdout_.str();
+    // One returned value only -- f's, not g's.
+    EXPECT_NE(log.find("(scad-dbg) Value returned is $1 = 3\n"), std::string::npos) << log;
+    EXPECT_EQ(log.find("Value returned is $2"), std::string::npos) << log;
+    EXPECT_NE(log.find("p will be set to undef on resume\n(scad-dbg) q will be set to undef on resume\n"),
+              std::string::npos) << log;
+    // "r" while paused starts over: break-on-first stops at line 3 again,
+    // and "q" there quits without exporting.
+    const size_t first = log.find("Breakpoint hit at fin.scad:3");
+    ASSERT_NE(first, std::string::npos) << log;
+    EXPECT_NE(log.find("Breakpoint hit at fin.scad:3", first + 1), std::string::npos) << log;
+    EXPECT_FALSE(std::filesystem::exists(out));
+    std::filesystem::remove(src);
+}
+
+// breakpoint() stops even under "continue", with no breakpoint set.
+TEST(CliDebugRepl, BreakpointBuiltinStopsAContinue) {
+    auto src = writeScript("forced.scad", "a = 1;\nbreakpoint();\necho(a);\n");
+    auto out = src.parent_path() / "forced_out.stl";
+    std::filesystem::remove(out);
+    std::istringstream stdin_ = feedInput({"r", "c", "c"});
+    std::ostringstream stdout_, stderr_;
+    runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_);
+    const std::string log = stdout_.str();
+    EXPECT_NE(log.find("Breakpoint hit at forced.scad:1"), std::string::npos) << log;
+    EXPECT_NE(log.find("Breakpoint hit at forced.scad:2"), std::string::npos) << log;
+    EXPECT_NE(log.find("ECHO: 1"), std::string::npos) << log;
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}

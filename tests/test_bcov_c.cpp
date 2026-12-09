@@ -3,6 +3,7 @@
 // echo/warning text below was checked against OpenSCAD 2026.11-RC1 unless a
 // comment says the behaviour is ours alone.
 
+#include "openscad_cpp_evaluator/eval_use.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include "test_helpers.hpp"
@@ -872,4 +873,70 @@ TEST(BcovSvgImport, AnImageAloneSaysWhyNothingWasImported) {
     ASSERT_EQ(log.size(), 1u);
     EXPECT_NE(log[0].find("the SVG holds only a bitmap <image>, which has no outline to import"), std::string::npos)
         << log[0];
+}
+// The same warnings as RC1, which prints both escape warnings first (at
+// parse time); ours come when each literal is first evaluated, once each.
+TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
+    EXPECT_EQ(run("t = true;"
+                  "echo(2 ^ t, t | 5, \"a\" >> 1, t / [1], [1] / [1]);"
+                  "for (i = [0:1]) echo(str(\"\\q\", i));"
+                  "function u(x) = \"\\w\";"
+                  "echo(u(1), u(2));"),
+              (std::vector<std::string>{
+                  "WARNING: Undefined escape sequence",
+                  "WARNING: undefined operation (number ^ bool)",
+                  "WARNING: undefined operation (bool | number)",
+                  "WARNING: undefined operation (string >> number)",
+                  "WARNING: undefined operation (bool / vector)",
+                  "WARNING: undefined operation (vector / vector)",
+                  "ECHO: undef, undef, undef, undef, undef",
+                  "ECHO: \"q0\"",
+                  "ECHO: \"q1\"",
+                  "WARNING: Undefined escape sequence",
+                  "ECHO: \"w\", \"w\"",
+              }));
+}
+
+
+TEST(BcovUserCalls, GlobalsOfTwoUsedFilesEachReadByTheirOwnFunctions) {
+    // RC1: ECHO: 3, 1.
+    const auto a = tempPath("use_a.scad");
+    const auto b = tempPath("use_b.scad");
+    const auto main = tempPath("use_main.scad");
+    std::ofstream(a) << "ga = 1;\nfunction fa() = ga;\n";
+    std::ofstream(b) << "gb = 2;\nfunction fb() = gb + 1;\n";
+    std::ofstream(main) << "use <" + a.generic_string() + ">\nuse <" + b.generic_string() + ">\necho(fb(), fa());\n";
+    std::vector<std::string> log;
+    const EchoFn echo = [&](const std::string& m) { log.push_back(m); };
+    auto ast = oscad::getASTFromFile(main.string());
+    ResolvedUseScopes used = resolveUseScopes(ast, main.string(), echo);
+    Evaluator ev(echo);
+    ev.setUsedFileGlobals(used.usedFileGlobals);
+    EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+    ev.evaluate(used.processedNodes, ctx);
+    EXPECT_EQ(log, (std::vector<std::string>{"ECHO: 3, 1"}));
+    for (const auto& p : {a, b, main}) std::filesystem::remove(p);
+}
+
+TEST(BcovProfiling, RecursionThroughAlternatingSitesGetsANodePerLevel) {
+    // f recurses from line 2 (even n) and line 3 (odd n), alternately, so no
+    // level is a direct self-call of its parent's site; and line 4 calls it
+    // twice, at two columns.
+    Evaluator ev(EchoFn{}, nullptr, nullptr, DebugHooks{}, /*profiling=*/true);
+    auto ast = parseSrc("function f(n) = n <= 0 ? 0 :\n"
+                        "    n % 2 == 0 ? 1 + f(n - 1) :\n"
+                        "    1 + f(n - 1);\n"
+                        "x = f(4) + f(3);\n");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_TRUE(ev.profileResult.has_value());
+    const ProfileResult& r = *ev.profileResult;
+    // <toplevel>, then f(4)'s chain of 5 and f(3)'s of 4.
+    ASSERT_EQ(r.paths.size(), 10u);
+    EXPECT_EQ(r.paths[0].children.size(), 2u);
+    std::map<int, int> callsByLine;
+    for (const CallSiteProfile& s : r.callSites) callsByLine[s.callLine] += s.callCount;
+    EXPECT_EQ(callsByLine, (std::map<int, int>{{2, 3}, {3, 4}, {4, 2}}));
+    for (size_t i = 1; i < r.paths.size(); ++i) EXPECT_EQ(r.paths[i].callCount, 1) << i;
 }
