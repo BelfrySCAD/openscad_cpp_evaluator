@@ -921,22 +921,67 @@ TEST(BcovUserCalls, GlobalsOfTwoUsedFilesEachReadByTheirOwnFunctions) {
 TEST(BcovProfiling, RecursionThroughAlternatingSitesGetsANodePerLevel) {
     // f recurses from line 2 (even n) and line 3 (odd n), alternately, so no
     // level is a direct self-call of its parent's site; and line 4 calls it
-    // twice, at two columns.
+    // twice, at two columns, and line 5 once more.
     Evaluator ev(EchoFn{}, nullptr, nullptr, DebugHooks{}, /*profiling=*/true);
     auto ast = parseSrc("function f(n) = n <= 0 ? 0 :\n"
                         "    n % 2 == 0 ? 1 + f(n - 1) :\n"
                         "    1 + f(n - 1);\n"
-                        "x = f(4) + f(3);\n");
+                        "x = f(4) + f(3);\n"
+                        "y = f(1);\n");
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.evaluate(ast, ctx);
     ASSERT_TRUE(ev.profileResult.has_value());
     const ProfileResult& r = *ev.profileResult;
-    // <toplevel>, then f(4)'s chain of 5 and f(3)'s of 4.
-    ASSERT_EQ(r.paths.size(), 10u);
-    EXPECT_EQ(r.paths[0].children.size(), 2u);
+    // <toplevel>, then f(4)'s chain of 5, f(3)'s of 4 and f(1)'s of 2.
+    ASSERT_EQ(r.paths.size(), 12u);
+    EXPECT_EQ(r.paths[0].children.size(), 3u);
     std::map<int, int> callsByLine;
     for (const CallSiteProfile& s : r.callSites) callsByLine[s.callLine] += s.callCount;
-    EXPECT_EQ(callsByLine, (std::map<int, int>{{2, 3}, {3, 4}, {4, 2}}));
+    EXPECT_EQ(callsByLine, (std::map<int, int>{{2, 3}, {3, 5}, {4, 2}, {5, 1}}));
     for (size_t i = 1; i < r.paths.size(); ++i) EXPECT_EQ(r.paths[i].callCount, 1) << i;
 }
+
+TEST(BcovCompiler, EmptyLoopBodiesDynamicLetsAndRecursiveLetLiterals) {
+    EXPECT_EQ(run("module e() { for (i = [0:1]) {} intersection_for (i = [0:1]) {} echo(\"e\"); }"
+                  "e();"
+                  "module l() { let($v = 2) echo($v); let(a = 1, a = 2) echo(a); }"
+                  "l();"
+                  "function lc() = [for (i = [0:0]) let($w = i + 5, b = 1, b = 2) [$w, b]];"
+                  "echo(lc());"
+                  "c = true;"
+                  "echo(let(g = c ? function(n) n <= 0 ? 0 : 1 + g(n - 1) : function(n) -1) g(3));"
+                  "echo(let(g = /* note */ function(n) n <= 0 ? 0 : 2 + g(n - 1)) g(3));"
+                  "echo(let(g = c ? function(n) 1 : 5) g(0));"
+                  "function h(a) = [a, $zz];"
+                  "echo(h(1, $zz = 3));"),
+              (std::vector<std::string>{
+                  "ECHO: \"e\"",
+                  "ECHO: 2",
+                  "WARNING: Ignoring duplicate variable assignment \"a\" = 2",
+                  "ECHO: 1",
+                  "WARNING: Ignoring duplicate variable assignment \"b\" = 2",
+                  "ECHO: [[5, 1]]",
+                  "ECHO: 3",
+                  "ECHO: 6",
+                  "ECHO: 1",
+                  "ECHO: [1, 3]",
+              }));
+}
+
+
+TEST(BcovVm, AssertWithChildrenAndCallsOfNonCallableVariables) {
+    EXPECT_EQ(run("module m() { assert(true) echo(\"child\"); }"
+                  "m();"
+                  "function k(a) = let(q = 5) q(a);"
+                  "echo(k(1));"
+                  "module w() { z = 3; z(); }"
+                  "w();"),
+              (std::vector<std::string>{
+                  "ECHO: \"child\"",
+                  "WARNING: Ignoring unknown function 'q'",
+                  "ECHO: undef",
+                  "WARNING: Ignoring unknown module 'z'",
+              }));
+}
+
