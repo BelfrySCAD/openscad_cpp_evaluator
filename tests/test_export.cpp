@@ -1,6 +1,8 @@
 #include "openscad_cpp_evaluator/export.hpp"
 
 #include "openscad_cpp_evaluator/evaluator.hpp"
+#include "openscad_cpp_evaluator/mesh_import.hpp"
+#include "openscad_cpp_evaluator/zip_stored.hpp"
 
 #include "test_helpers.hpp"
 
@@ -1156,4 +1158,396 @@ TEST(ExportPly, PerTriangleColourAfterAnotherObjectIndexesItsOwnVertices) {
     for (int k = 0; k < 12; ++k) EXPECT_EQ(seen[12 + k], 4 + k);
     in.close();  // Windows refuses to remove a file that is still open
     std::filesystem::remove(path);
+}
+
+// -- the multi-object writers, from hand-built objects ----------------------
+
+namespace {
+
+const std::array<float, 4> kRed = {1, 0, 0, 1}, kBlue = {0, 0, 1, 1}, kGreenHalf = {0, 1, 0, 0.5f};
+
+ExportObject tetraObject(float x) {
+    ExportObject o;
+    o.verts = {x, 0, 0, x + 1, 0, 0, x, 1, 0, x, 0, 1};
+    o.tris = {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2};
+    return o;
+}
+
+// A tetrahedron coloured red, red, blue, red face by face, with a name
+// holding XML's special characters and spaces; a half-transparent green
+// one; and an object with no triangles at all, which every writer skips.
+std::vector<ExportObject> threeObjects() {
+    ExportObject a = tetraObject(0);
+    a.name = "a <b> & \"c\"";
+    a.triColors = {kRed, kRed, kBlue, kRed};
+    ExportObject b = tetraObject(5);
+    b.color = kGreenHalf;
+    ExportObject empty;
+    return {a, b, empty};
+}
+
+}  // namespace
+
+TEST(ExportWriters, ObjRunsOfColourAndATranslucentMaterial) {
+    // No extension, and a dot in the directory name that is not one: the
+    // .mtl goes beside it as model.mtl.
+    const auto dir = tempPath("dir.v2");
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "model").string();
+    writeObj(path, threeObjects());
+    const std::string obj = readText(path);
+    const std::string mtl = readText((dir / "model.mtl").string());
+    std::filesystem::remove_all(dir);
+
+    EXPECT_NE(obj.find("mtllib model.mtl\n"), std::string::npos);
+    EXPECT_NE(obj.find("o a_<b>_&_\"c\"\n"), std::string::npos);
+    EXPECT_NE(obj.find("o object_2\n"), std::string::npos);
+    // Red faces 1-2, blue 3, red again 4: a usemtl only where it changes.
+    EXPECT_NE(obj.find("usemtl color_1\nf 1 3 2\nf 1 2 4\nusemtl color_2\nf 2 3 4\nusemtl color_1\nf 1 4 3\n"),
+              std::string::npos)
+        << obj;
+    EXPECT_NE(obj.find("usemtl color_3\nf 5 7 6\n"), std::string::npos) << obj;
+    EXPECT_EQ(mtl,
+              "newmtl color_1\nKd 1 0 0\n\nnewmtl color_2\nKd 0 0 1\n\nnewmtl color_3\nKd 0 1 0\nd 0.5\n\n"
+              "newmtl color_4\nKd 0.8 0.8 0.8\n\n");  // the empty object's default grey
+}
+
+TEST(ExportWriters, PlyUnweldsOnlyThePerTriangleColouredObject) {
+    const std::string path = tempPath("three.ply").string();
+    writePly(path, threeObjects());
+    const std::string ply = readText(path);
+    std::remove(path.c_str());
+    EXPECT_NE(ply.find("element vertex 16\n"), std::string::npos);  // 4 faces x 3, then 4
+    EXPECT_NE(ply.find("element face 8\n"), std::string::npos);
+}
+
+TEST(ExportWriters, VrmlAndX3dCarryFaceColoursAndTransparency) {
+    const std::string wrlPath = tempPath("three.wrl").string(), x3dPath = tempPath("three.x3d").string();
+    writeVrml(wrlPath, threeObjects());
+    writeX3d(x3dPath, threeObjects());
+    const std::string wrl = readText(wrlPath), x3d = readText(x3dPath);
+
+    EXPECT_NE(wrl.find("colorPerVertex FALSE\n    color Color {\n      color [\n        1 0 0,\n        0 0 1,\n"),
+              std::string::npos)
+        << wrl;
+    EXPECT_NE(wrl.find("colorIndex [\n      0,\n      0,\n      1,\n      0,\n    ]"), std::string::npos);
+    EXPECT_EQ(countOf(wrl, "transparency 0.5\n"), 1u);
+    EXPECT_NE(x3d.find("colorPerVertex=\"false\" colorIndex=\"0 0 1 0\""), std::string::npos) << x3d;
+    EXPECT_NE(x3d.find("<Color color=\"1 0 0 0 0 1\" />"), std::string::npos);
+    EXPECT_EQ(countOf(x3d, "transparency=\"0.5\""), 1u);
+
+    // Both read back as the two tetrahedra; the empty object adds nothing.
+    for (const LoadedMesh& m : {loadVrml(wrlPath), loadX3d(x3dPath)}) {
+        EXPECT_EQ(m.verts.size(), 8u);
+        EXPECT_EQ(m.tris.size(), 8u);
+    }
+    std::remove(wrlPath.c_str());
+    std::remove(x3dPath.c_str());
+}
+
+TEST(ExportWriters, AmfSplitsColoursIntoVolumesAndEscapesTheName) {
+    const std::string path = tempPath("three.amf").string();
+    writeAmf(path, threeObjects());
+    const std::string amf = readText(path);
+    EXPECT_NE(amf.find("<metadata type=\"name\">a &lt;b&gt; &amp; &quot;c&quot;</metadata>"), std::string::npos);
+    EXPECT_NE(amf.find("<color><r>0</r><g>1</g><b>0</b><a>0.5</a></color>"), std::string::npos) << amf;
+    EXPECT_EQ(countOf(amf, "<volume materialid="), 3u);  // red + blue, green; none for the empty one
+    EXPECT_EQ(countOf(amf, "<object id="), 3u);
+    const LoadedMesh m = loadAmf(path);
+    EXPECT_EQ(m.tris.size(), 8u);
+    std::remove(path.c_str());
+}
+
+TEST(ExportWriters, ThreeMfPaintsTrianglesAndSkipsAnEmptyObject) {
+    const std::string path = tempPath("three.3mf").string();
+    writeThreeMf(path, threeObjects());
+    const std::vector<uint8_t> bytes = readStoredZipEntry(path, "3D/3dmodel.model");
+    const std::string model(bytes.begin(), bytes.end());
+    EXPECT_NE(model.find("name=\"a &lt;b&gt; &amp; &quot;c&quot;\""), std::string::npos);
+    EXPECT_NE(model.find("<m:color color=\"#FF0000FF\"/><m:color color=\"#0000FFFF\"/>"), std::string::npos) << model;
+    EXPECT_NE(model.find("<m:color color=\"#00FF0080\"/>"), std::string::npos);
+    EXPECT_EQ(countOf(model, "p1=\"1\""), 1u);  // the one blue face
+    EXPECT_EQ(countOf(model, "<item objectid="), 2u);
+    EXPECT_EQ(loadThreeMf(path).tris.size(), 8u);
+    std::remove(path.c_str());
+
+    EXPECT_THROW(writeThreeMf(path, {ExportObject{}}), std::runtime_error);
+}
+
+TEST(ExportWriters, PovSkipsAnEmptyObjectAndCarriesFilter) {
+    const std::string path = tempPath("three.pov").string();
+    writePov(path, threeObjects());
+    const std::string pov = readText(path);
+    std::remove(path.c_str());
+    EXPECT_EQ(countOf(pov, "mesh2 {"), 2u);
+    EXPECT_NE(pov.find("texture_list { 2"), std::string::npos);
+    EXPECT_NE(pov.find("color rgbf <0, 1, 0, 0.5>"), std::string::npos) << pov;
+    EXPECT_THROW(writePov(path, {ExportObject{}}), std::runtime_error);
+}
+
+// Every writer says which file it could not open, rather than writing
+// nothing silently.
+TEST(ExportWriters, AnUnwritablePathIsAnError) {
+    const std::string dir = (tempPath("no_such_dir") / "out").string();
+    const std::vector<ExportObject> objs = threeObjects();
+    const std::vector<ColoredBody> solid = evalToBodies("cube(1);");
+    const std::vector<ColoredBody> flat = evalToBodies("square(1);");
+    const auto refuses = [&](auto write, const std::string& ext) {
+        try {
+            write(dir + ext);
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("for writing"), std::string::npos) << ext << ": " << e.what();
+            return;
+        }
+        ADD_FAILURE() << ext << " wrote to a missing directory";
+    };
+    refuses([&](const std::string& p) { writeObj(p, objs); }, ".obj");
+    refuses([&](const std::string& p) { writePly(p, objs); }, ".ply");
+    refuses([&](const std::string& p) { writeVrml(p, objs); }, ".wrl");
+    refuses([&](const std::string& p) { writeX3d(p, objs); }, ".x3d");
+    refuses([&](const std::string& p) { writeAmf(p, objs); }, ".amf");
+    refuses([&](const std::string& p) { writeThreeMf(p, objs); }, ".3mf");
+    refuses([&](const std::string& p) { writePov(p, objs); }, ".pov");
+    refuses([&](const std::string& p) { writeStl(p, solid); }, ".stl");
+    refuses([&](const std::string& p) { exportModel(p, solid); }, ".stl");
+    ExportOptions ascii;
+    ascii.asciiStl = true;
+    refuses([&](const std::string& p) { exportModel(p, solid, ascii); }, ".stl");
+    refuses([&](const std::string& p) { exportModel(p, solid); }, ".off");
+    refuses([&](const std::string& p) { writeSvg(p, flat); }, ".svg");
+    refuses([&](const std::string& p) { writeDxf(p, flat); }, ".dxf");
+    refuses([&](const std::string& p) { writePdf(p, flat); }, ".pdf");
+}
+
+// -- exportModel's routing, from evaluated scripts --------------------------
+
+namespace {
+
+// A `%` cube at the origin (scenery, never written), a solid cube at x=3,
+// and a translucent red open shell -- two faces of a tetrahedron at x=10,
+// which Manifold rejects, so it is drawn and written as-is.
+const char* kSceneryCubeAndShell =
+    "%cube(1); translate([3,0,0]) cube(1);"
+    "color(\"red\", 0.5) polyhedron(points=[[10,0,0],[11,0,0],[10,1,0],[10,0,1]], faces=[[0,1,2],[0,3,1]]);";
+
+}  // namespace
+
+TEST(ExportModelRouting, ScenerySkippedAndAnOpenShellWrittenAsIs) {
+    const std::vector<ColoredBody> bodies = evalToBodies(kSceneryCubeAndShell);
+
+    const std::string stl = tempPath("shell.stl").string();
+    std::vector<std::string> w = exportModel(stl, bodies);
+    const StlSummary s = readStl(stl);
+    std::remove(stl.c_str());
+    EXPECT_EQ(s.triangleCount, 14u);  // the cube's 12 and the shell's 2
+    EXPECT_FLOAT_EQ(s.minX, 3.0f);    // not the % cube at 0
+    EXPECT_TRUE(anyContains(w, "part 3 is not a closed solid")) << ::testing::PrintToString(w);
+    EXPECT_TRUE(anyContains(w, "exported mesh")) << ::testing::PrintToString(w);
+
+    const std::string tmf = tempPath("shell.3mf").string();
+    w = exportModel(tmf, bodies);
+    const std::vector<uint8_t> bytes = readStoredZipEntry(tmf, "3D/3dmodel.model");
+    std::remove(tmf.c_str());
+    const std::string model(bytes.begin(), bytes.end());
+    EXPECT_EQ(countOf(model, "<item objectid="), 2u);
+    EXPECT_NE(model.find("#FF000080"), std::string::npos);  // the shell keeps its colour
+    EXPECT_TRUE(anyContains(w, "part 3 is not a closed solid")) << ::testing::PrintToString(w);
+}
+
+TEST(ExportModelRouting, FormatOptionExtensionsAndEmptyModels) {
+    const std::vector<ColoredBody> cube = evalToBodies("cube(1);");
+    ExportOptions off;
+    off.format = "off";  // no dot, and it overrides the name's
+    const std::string dat = tempPath("cube.dat").string();
+    exportModel(dat, cube, off);
+    EXPECT_EQ(readText(dat).substr(0, 4), "OFF\n");
+    std::remove(dat.c_str());
+
+    ExportOptions ascii;
+    ascii.asciiStl = true;
+    const std::string stl = tempPath("cube_ascii.stl").string();
+    exportModel(stl, cube, ascii);
+    const std::string text = readText(stl);
+    std::remove(stl.c_str());
+    EXPECT_EQ(text.rfind("solid OpenSCAD_Model\n", 0), 0u);
+    EXPECT_EQ(countOf(text, "facet normal"), 12u);
+
+    const auto error = [](const std::string& path, const std::vector<ColoredBody>& b) -> std::string {
+        try {
+            exportModel(path, b);
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    };
+    EXPECT_EQ(error(tempPath("x.xyz").string(), cube), "Unsupported export format '.xyz'");
+    EXPECT_EQ(error((tempPath("dir.d") / "noext").string(), cube), "Unsupported export format ''");
+    for (const char* ext : {".stl", ".3mf", ".off"})
+        EXPECT_EQ(error(tempPath(std::string("e") + ext).string(), {}), "Current top level object is empty.") << ext;
+    for (const char* ext : {".svg", ".pdf", ".dxf"})
+        EXPECT_EQ(error(tempPath(std::string("e") + ext).string(), {}), "Current top level object is not a 2D object.")
+            << ext;
+    EXPECT_EQ(error(tempPath("flat.stl").string(), evalToBodies("square(1);")),
+              "Current top level object is not a 3D object.");
+}
+
+// 2D first: a 2D file, the 3D object dropped and said so.
+TEST(ExportModelRouting, A3dObjectAfterA2dOneIsDroppedFromA2dFile) {
+    const std::string svg = tempPath("mixed.svg").string();
+    const std::vector<std::string> w = exportModel(svg, evalToBodies("square(2); cube(1);"));
+    std::remove(svg.c_str());
+    EXPECT_EQ(w, (std::vector<std::string>{"Mixing 2D and 3D objects is not supported",
+                                           "Ignoring 3D child object for 2D operation"}));
+}
+
+// Later bodies claim overlapping volume from earlier ones of another colour.
+// A body wholly inside a later one is gone; the two-tone body, cut by a
+// later one, loses its per-triangle colours (they index a triangle list
+// the cut rewrote); disjoint same-coloured bodies are one object, or one
+// per piece when components are split. Bodies lie off every side of the
+// first, so each of the bounding-box tests decides "disjoint" somewhere.
+TEST(ExportSplit, LaterBodiesClaimVolumeAndDisjointOnesAreLeftAlone) {
+    const std::vector<ColoredBody> bodies = evalToBodies(
+        "color(\"white\") translate([0.25,0.25,0.25]) cube(0.5);"
+        "union() { color(\"red\") cube(1); color(\"blue\") translate([1,0,0]) cube(1); }"
+        "color(\"green\") translate([0,0,5]) cube(1); color(\"green\") translate([0,0,-5]) cube(1);"
+        "color(\"yellow\") translate([0,5,0]) cube(1); color(\"yellow\") translate([0,-5,0]) cube(1);"
+        "color(\"cyan\") translate([5,0,0]) cube(1); color(\"cyan\") translate([-5,0,0]) cube(1);"
+        "translate([0,0,10]) cube(1);"
+        "color(\"magenta\") translate([1.5,0,0]) cube(1);");
+    ASSERT_TRUE(bodies[1].triColors.has_value());
+
+    const std::vector<ExportObject> merged = splitBodiesForExport(bodies);
+    // two-tone, green, yellow, cyan, uncoloured, magenta; white swallowed.
+    ASSERT_EQ(merged.size(), 6u);
+    EXPECT_TRUE(merged[0].triColors.empty()) << "cut, so its colours no longer line up";
+    const auto volumeOf = [](const ExportObject& o) {
+        double v = 0;
+        for (size_t t = 0; t < o.tris.size(); t += 3) {
+            const float* a = &o.verts[o.tris[t] * 3];
+            const float* b = &o.verts[o.tris[t + 1] * 3];
+            const float* c = &o.verts[o.tris[t + 2] * 3];
+            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) +
+                  a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
+        }
+        return v;
+    };
+    EXPECT_NEAR(volumeOf(merged[0]), 1.5, 1e-5);  // 2 minus the half magenta took
+    EXPECT_NEAR(volumeOf(merged[1]), 2.0, 1e-5);  // both green cubes, one object
+
+    EXPECT_EQ(splitBodiesForExport(bodies, nullptr, /*splitComponents=*/true).size(), 9u);
+}
+
+// A `#` operand's drawing-only copy is not geometry: the file is the same
+// with or without the `#`.
+TEST(ExportSplit, AHighlightGhostIsNotWritten) {
+    const auto stlTris = [](const std::string& code) {
+        const std::string path = tempPath("ghost.stl").string();
+        exportModel(path, evalToBodies(code));
+        const uint32_t n = readStl(path).triangleCount;
+        std::remove(path.c_str());
+        return n;
+    };
+    EXPECT_EQ(stlTris("difference() { cube(2); #translate([1,1,1]) cube(2); }"),
+              stlTris("difference() { cube(2); translate([1,1,1]) cube(2); }"));
+    const std::vector<ColoredBody> ghosted = evalToBodies("difference() { cube(2); #translate([1,1,1]) cube(2); }");
+    EXPECT_EQ(splitBodiesForExport(ghosted).size(), 1u);
+}
+
+TEST(ExportPdf, EveryPaperAndOrientationName) {
+    const std::vector<std::pair<std::string, ExportPdfOptions::Paper>> papers = {
+        {"A6", ExportPdfOptions::Paper::A6},         {"a5", ExportPdfOptions::Paper::A5},
+        {"a4", ExportPdfOptions::Paper::A4},         {"A3", ExportPdfOptions::Paper::A3},
+        {"Letter", ExportPdfOptions::Paper::Letter}, {"LEGAL", ExportPdfOptions::Paper::Legal},
+    };
+    for (const auto& [name, want] : papers) {
+        ExportPdfOptions::Paper p = ExportPdfOptions::Paper::Tabloid;
+        EXPECT_TRUE(paperFromName(name, p)) << name;
+        EXPECT_EQ(p, want) << name;
+    }
+    ExportPdfOptions::Orientation o = ExportPdfOptions::Orientation::Auto;
+    EXPECT_TRUE(orientationFromName("Portrait", o));
+    EXPECT_EQ(o, ExportPdfOptions::Orientation::Portrait);
+    EXPECT_TRUE(orientationFromName("landscape", o));
+    EXPECT_EQ(o, ExportPdfOptions::Orientation::Landscape);
+}
+
+// Fill without stroke paints with `f` and draws no outline.
+TEST(ExportPdf, FillOnlyIsFilledNotStroked) {
+    ExportPdfOptions opts = drawingOnly();
+    opts.fill = true;
+    opts.stroke = false;
+    const Pdf pdf = pdfOf("square(10);", "fillonly.pdf", opts);
+    EXPECT_NE(pdf.content.find("f\n"), std::string::npos) << pdf.content;
+    EXPECT_EQ(pdf.content.find("B\n"), std::string::npos);
+    EXPECT_EQ(pdf.content.find(" RG"), std::string::npos);
+}
+
+// Below 1mm the grid clamps to 2mm, as OpenSCAD's does; above 10mm every
+// gridSize'th line is the heavy one.
+TEST(ExportPdf, GridSizeIsClampedBelowOneAndCoarseAboveTen) {
+    ExportPdfOptions opts;
+    opts.showGrid = true;
+    opts.gridSize = 0.5;
+    const Pdf clamped = pdfOf("square([70,25]);", "grid_half.pdf", opts);
+    opts.gridSize = 2.0;
+    const Pdf two = pdfOf("square([70,25]);", "grid_two.pdf", opts);
+    EXPECT_EQ(countOf(clamped.content, " l S"), countOf(two.content, " l S"));
+    opts.gridSize = 20.0;
+    const Pdf coarse = pdfOf("square([70,25]);", "grid_twenty.pdf", opts);
+    EXPECT_LT(countOf(coarse.content, " l S"), countOf(two.content, " l S"));
+}
+
+TEST(ExportPdf, TooTallAloneIsAlsoWarnedAbout) {
+    const std::string path = tempPath("tootall.pdf").string();
+    const std::vector<std::string> warnings = writePdf(path, evalToBodies("square([10,500]);"));
+    std::remove(path.c_str());
+    ASSERT_EQ(warnings.size(), 1u);
+    EXPECT_NE(warnings[0].find("larger than the printable area"), std::string::npos);
+}
+
+// A literal string escapes ( ) and \ and drops what is not printable ASCII,
+// a control character as much as a UTF-8 byte.
+TEST(ExportPdf, SubjectAndKeywordsAreEscapedLiteralStrings) {
+    ExportPdfOptions opts;
+    opts.metaSubject = "s(a)\\b\xC3\xA9";
+    opts.metaKeywords = "k1,\tk2";
+    const Pdf pdf = pdfOf("square(10);", "subject.pdf", opts);
+    EXPECT_NE(pdf.file.find("/Subject (s\\(a\\)\\\\b)"), std::string::npos);
+    EXPECT_NE(pdf.file.find("/Keywords (k1,k2)"), std::string::npos);
+}
+
+// Nothing to write still writes an (empty) OBJ, and no .mtl beside it; a
+// bare name with no directory names its .mtl bare too.
+TEST(ExportWriters, ObjWithNoObjectsWritesNoMaterialLibrary) {
+    const auto dir = tempPath("objdir");
+    std::filesystem::create_directories(dir);
+    const auto cwd = std::filesystem::current_path();
+    std::filesystem::current_path(dir);
+    writeObj("plain.obj", {});
+    writeObj("one.obj", {tetraObject(0)});
+    std::filesystem::current_path(cwd);
+    EXPECT_EQ(readText((dir / "plain.obj").string()), "");
+    EXPECT_FALSE(std::filesystem::exists(dir / "plain.mtl"));
+    EXPECT_EQ(readText((dir / "one.obj").string()).rfind("mtllib one.mtl\n", 0), 0u);
+    EXPECT_TRUE(std::filesystem::exists(dir / "one.mtl"));
+    std::filesystem::remove_all(dir);
+}
+
+// A merged mesh with a zero-area face has it stripped before writing, and
+// says how many went. Manifold tidies such a face out of a solid itself, so
+// it reaches the file through an open shell, which is written as-is.
+TEST(ExportModelRouting, ZeroAreaFacesAreStrippedFromAMergedMesh) {
+    // The cube with its top fanned through a point on the diagonal, which
+    // makes one top face zero-area -- and its bottom left open.
+    const char* shell =
+        "polyhedron(points=[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1],[0.5,0.5,1]],"
+        " faces=[[0,2,3],[4,8,5],[5,8,6],[4,6,8],[4,7,6],[0,5,1],[0,4,5],[1,6,2],[1,5,6],[2,7,3],[2,6,7],"
+        "[3,4,0],[3,7,4]]);";
+    const std::string path = tempPath("sliver.stl").string();
+    const std::vector<std::string> w = exportModel(path, evalToBodies(shell));
+    const uint32_t tris = readStl(path).triangleCount;
+    std::remove(path.c_str());
+    EXPECT_TRUE(anyContains(w, "removed 1 zero-area face(s) before writing.")) << ::testing::PrintToString(w);
+    EXPECT_EQ(tris, 13u);  // the sliver out, its neighbour split in two
 }

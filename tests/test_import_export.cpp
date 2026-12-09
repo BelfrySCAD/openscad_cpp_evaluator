@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/export.hpp"
+#include "openscad_cpp_evaluator/mesh_import.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
 #include "../src/builtins/builtins.hpp"
@@ -1047,4 +1048,288 @@ TEST(ImportModuleContext, ManifoldErrorNamesAreTheEnumeratorNames) {
     };
     for (const auto& [e, name] : names) EXPECT_EQ(manifoldErrorName(e), name);
     EXPECT_EQ(manifoldErrorName(static_cast<E>(-1)), "Unknown");
+}
+
+// -- the mesh loaders called directly, for what import() reports ------------
+
+namespace {
+
+std::string writeTemp(const std::string& name, const std::string& text) {
+    const auto p = tempPath(name);
+    std::ofstream(p, std::ios::binary) << text;
+    return p.string();
+}
+
+template <typename F>
+std::string loadError(F load, const std::string& name, const std::string& text) {
+    const std::string p = writeTemp(name, text);
+    std::string err;
+    try {
+        load(p);
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    std::filesystem::remove(p);
+    return err;
+}
+
+LoadedMesh loadText(LoadedMesh (*load)(const std::string&), const std::string& name, const std::string& text) {
+    const std::string p = writeTemp(name, text);
+    LoadedMesh m = load(p);
+    std::filesystem::remove(p);
+    return m;
+}
+
+LoadedMesh load3mf(const std::string& xml) {
+    const auto p = tempPath("probe.3mf");
+    writeStoredZip(p.string(), {ZipEntry{"3D/3dmodel.model", std::vector<uint8_t>(xml.begin(), xml.end())}});
+    LoadedMesh m = loadThreeMf(p.string());
+    std::filesystem::remove(p);
+    return m;
+}
+
+std::string load3mfError(const std::string& xml) {
+    try {
+        load3mf(xml);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+double minX(const LoadedMesh& m) {
+    double x = 1e300;
+    for (const auto& v : m.verts) x = std::min(x, v[0]);
+    return x;
+}
+
+// A tetrahedron's vertices and faces as 3MF markup; the origin vertex is
+// written `<vertex/>`, every coordinate of it defaulting to 0, and so is a
+// fifth whose x is never closed -- welding it onto the origin, so 4 remain.
+const char* kTetraMesh =
+    "<mesh><vertices><vertex/><vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/>"
+    "<vertex x=\"0\" y=\"0\" z=\"1\"/><vertex x=\"5/></vertices><triangles><triangle v1=\"0\" v2=\"2\" v3=\"1\"/>"
+    "<triangle v1=\"0\" v2=\"1\" v3=\"3\"/><triangle v1=\"1\" v2=\"2\" v3=\"3\"/>"
+    "<triangle v1=\"0\" v2=\"3\" v3=\"2\"/></triangles></mesh>";
+
+}  // namespace
+
+TEST(MeshImport, OffRefusesEachMalformationWithItsReason) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"# nothing but a comment\n\n", "empty file"},
+        {"OFF\n", "missing the vertex/face count line"},
+        {"OFF 3\n", "malformed vertex/face count line"},
+        {"OFF\nx 1 0\n", "'x' is not a count or index"},
+        {"OFF\n3x 1 0\n", "'3x' is not a count or index"},
+        {"OFF\n-1 1 0\n", "'-1' is not a count or index"},
+        {"OFF\n3 1 0\n", "file is truncated"},
+        {"OFF\n1 0 0\n0 0\n", "a vertex needs three coordinates"},
+        {"OFF\n1 0 0\na 0 0\n", "'a' is not a number"},
+        {"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1\n", "a face lists fewer indices than its count"},
+        {"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 5\n", "face index 5 is out of range"},
+    };
+    for (const auto& [text, why] : cases) {
+        const std::string err = loadError(loadOff, "bad.off", text);
+        EXPECT_NE(err.find("OFF file '"), std::string::npos) << text;
+        EXPECT_NE(err.find(why), std::string::npos) << text << " -> " << err;
+    }
+}
+
+TEST(MeshImport, StlTooShortOrTruncatedIsNotRecognised) {
+    EXPECT_NE(loadError(loadStl, "short.stl", std::string(82, '\0')).find("STL format not recognized"),
+              std::string::npos);
+    std::string truncated(84, '\0');
+    truncated[80] = 2;  // two triangles promised, none present
+    EXPECT_NE(loadError(loadStl, "trunc.stl", truncated).find("STL format not recognized"), std::string::npos);
+    EXPECT_NE(loadError(loadStl, "empty.stl", "").find("STL format not recognized"), std::string::npos);
+    EXPECT_THROW(loadStl(tempPath("no_such.stl").string()), std::runtime_error);
+}
+
+// CRLF line ends, and a malformed vertex line skipped rather than fatal.
+TEST(MeshImport, AsciiStlWithCrlfAndAShortVertexLine) {
+    const std::string stl =
+        "solid t\r\n facet normal 0 0 1\r\n  outer loop\r\n   vertex 0 0 0\r\n   vertex 1 2\r\n"
+        "   vertex 1 0 0\r\n   vertex 0 1 0\r\n  endloop\r\n endfacet\r\nendsolid t\r\n";
+    const LoadedMesh m = loadText(loadStl, "crlf.stl", stl);
+    EXPECT_EQ(m.verts.size(), 3u);
+    EXPECT_EQ(m.tris.size(), 1u);
+    EXPECT_EQ(m.verts[1], (std::array<double, 3>{1, 0, 0}));
+}
+
+TEST(MeshImport, ObjSlashedFaceIndicesShortVertexAndBadIndex) {
+    const LoadedMesh m =
+        loadText(loadObj, "slash.obj", "v 0 0 0\nv 1 0\nv 1 0 0\nv 0 1 0\nf 1/1/1 2/2/2 3/3/3\n");
+    EXPECT_EQ(m.verts.size(), 3u);
+    ASSERT_EQ(m.tris.size(), 1u);
+    EXPECT_EQ(m.verts[static_cast<size_t>(m.tris[0][2])], (std::array<double, 3>{0, 1, 0}));
+    EXPECT_EQ(loadError(loadObj, "bad.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n"),
+              "face index 8 is past its 3 vertices");
+    EXPECT_EQ(loadError(loadObj, "neg.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n"),
+              "face index -1 is past its 3 vertices");
+}
+
+// A component pointing into another part of the package (p:path) is
+// skipped and says so; the rest places as usual. `pid` is not mistaken for
+// `id`.
+TEST(MeshImport, ThreeMfProductionComponentIsSkippedWithAWarning) {
+    const LoadedMesh m = load3mf(std::string("<model><resources><object pid=\"9\" id=\"1\">") + kTetraMesh +
+                                 "</object><object id=\"2\"><components>"
+                                 "<component p:path=\"/3D/other.model\" objectid=\"7\"/>"
+                                 "<component objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 10 0 0\"/>"
+                                 "</components></object></resources><build><item objectid=\"2\"/></build></model>");
+    EXPECT_EQ(m.verts.size(), 4u);
+    EXPECT_EQ(m.tris.size(), 4u);
+    EXPECT_DOUBLE_EQ(minX(m), 10.0);
+    ASSERT_EQ(m.warnings.size(), 1u);
+    EXPECT_NE(m.warnings[0].find("production-extension p:path"), std::string::npos);
+}
+
+// No <build>: every mesh object as it stands, a components-only object
+// contributing nothing of its own. The last object is never closed and the
+// file ends mid-tag.
+TEST(MeshImport, ThreeMfWithoutBuildImportsEachMeshOnce) {
+    const LoadedMesh m = load3mf(std::string("<model><resources><object id=\"1\"><components>"
+                                             "<component objectid=\"2\"/></components></object><object id=\"2\">") +
+                                 kTetraMesh + "<vertex");
+    EXPECT_EQ(m.verts.size(), 4u);
+    EXPECT_EQ(m.tris.size(), 4u);
+    EXPECT_DOUBLE_EQ(minX(m), 0.0);
+}
+
+// An <item> with no attributes instances the object whose id is missing
+// (here an unterminated attribute) -- both read as "".
+TEST(MeshImport, ThreeMfAttributelessItemAndUnterminatedId) {
+    const LoadedMesh m = load3mf(std::string("<model><build><item></build><resources><object id=\"1>") + kTetraMesh +
+                                 "</object></resources><item ");
+    EXPECT_EQ(m.tris.size(), 4u);
+}
+
+TEST(MeshImport, ThreeMfUndefinedOrCyclicObjectsAreErrors) {
+    EXPECT_NE(load3mfError("<model><build><item objectid=\"5\"/></build></model>").find("object 5 is used but never defined"),
+              std::string::npos);
+    EXPECT_NE(load3mfError("<model><object id=\"1\"><components><component objectid=\"1\"/></components></object>"
+                           "<build><item objectid=\"1\"/></build></model>")
+                  .find("nest more than 64 deep"),
+              std::string::npos);
+}
+
+// Markup the X3D reader has to step over or accept: CDATA, single-quoted and
+// entity-escaped attributes, a valueless attribute, an Inline and an
+// ExternProtoDeclare (reported), a zero-axis rotation (no rotation), an empty
+// LOD, a Normal before the Coordinate, CoordinateDouble, TriangleSet, and a
+// geometry with no coordinates at all.
+TEST(MeshImport, X3dReadsTheLessCommonMarkup) {
+    const std::string x3d =
+        "<X3D><Scene><![CDATA[ <Shape> ]]><WorldInfo title='a &amp; b &lt;c&gt;' info=\"&quot;&apos;\"/>"
+        "<Group bboxDisplay><Inline url=\"x.x3d\"/></Group>"
+        "<ExternProtoDeclare name=\"E\" url=\"e.x3d\"></ExternProtoDeclare>"
+        "<Transform rotation=\"0 0 0 1.5\" translation=\"5 0 0\"><Shape><TriangleSet ccw='true'>"
+        "<CoordinateDouble point=\"0 0 0 1 0 0 0 1 0\"/></TriangleSet></Shape></Transform>"
+        "<Shape><IndexedFaceSet coordIndex=\"0 1 2\"><Normal vector=\"0 0 1\"/>"
+        "<Coordinate point=\"0 0 0 0 0 1 0 1 0\"/></IndexedFaceSet></Shape>"
+        "<Shape><IndexedFaceSet coordIndex=\"\"></IndexedFaceSet></Shape><LOD/><LOD></LOD></Scene></X3D>";
+    const LoadedMesh m = loadText(loadX3d, "odd.x3d", x3d);
+    ASSERT_EQ(m.tris.size(), 2u);
+    EXPECT_EQ(m.verts.size(), 6u);
+    EXPECT_EQ(m.verts[0], (std::array<double, 3>{5, 0, 0}));  // translated, not rotated
+    EXPECT_EQ(m.verts[2], (std::array<double, 3>{5, 1, 0}));
+    ASSERT_EQ(m.warnings.size(), 1u);
+    EXPECT_EQ(m.warnings[0], "skipped what is not a mesh: 1 ExternProtoDeclare, 1 Inline");
+}
+
+TEST(MeshImport, X3dRefusesBrokenMarkupWithTheReason) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"<X3D><Scene>", "X3D: <Scene> is never closed"},
+        {"<X3D></Scene>", "X3D: </Scene> closes <X3D>"},
+        {"<X3D><!-- unterminated", "X3D: unterminated '-->'"},
+        {"<X3D a=b/>", "X3D: unquoted attribute 'a'"},
+        {"<X3D a=\"b/>", "X3D: unterminated attribute 'a'"},
+        {"<X3D><Scene", "X3D: unterminated <Scene>"},
+        {"<X3D a", "X3D: unterminated <X3D>"},
+        {"<X3D><Shape USE=\"NOPE\"/></X3D>", "X3D: USE='NOPE' has no DEF"},
+    };
+    for (const auto& [text, why] : cases) EXPECT_EQ(loadError(loadX3d, "bad.x3d", text), why) << text;
+    EXPECT_THROW(loadX3d(tempPath("no_such.x3d").string()), std::runtime_error);
+}
+
+// VRML forms the reader has to accept: NULL nodes and fields, an Inline
+// (reported), a string with an escaped quote, an EXTERNPROTO with a list of
+// URLs, numbers written with a leading + or ., a FALSE flag, `ccw FALSE`
+// (winding reversed), an empty `ccw [ ]` (the default), a Transform with no
+// children, an empty LOD, a geometry that is no mesh and no primitive
+// (ignored), tokens run up against brackets, braces, quotes and comments,
+// a comment running to a bare CR, and a trailing comment.
+TEST(MeshImport, VrmlReadsTheLessCommonForms) {
+    const std::string wrl =
+        "#VRML V2.0 utf8\r"
+        "EXTERNPROTO Far [ ] [ \"far.wrl\" \"alt.wrl\" ]\n"
+        "NULL\n"
+        "Group { children [ NULL Inline { url \"a\\\"b.wrl\" } Shape { geometry NULL } ] }\n"
+        "Transform { translation +1 .5 0 }\n"
+        "Transform { translation +1 .5 0 children [ Shape { geometry IndexedFaceSet { convex FALSE ccw FALSE"
+        " coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 ] } } ] }\n"
+        "Shape{geometry IndexedFaceSet{ccw[]coord Coordinate{point[0 0 5,1 0 5,0 1 5]}"
+        "coordIndex[0 1 2]}}#tight\n"
+        "LOD { }\nShape { geometry IndexedLineSet { coordIndex [ 0 1 ] } }\nAnchor{url\"x.wrl\"}\nWorldInfo{info 1}\nWorldInfo{info 2#c\n}\n"
+        "# trailing comment";
+    const LoadedMesh m = loadText(loadVrml, "odd.wrl", wrl);
+    ASSERT_EQ(m.tris.size(), 2u);
+    EXPECT_EQ(m.verts[0], (std::array<double, 3>{1, 0.5, 0}));
+    EXPECT_EQ(m.tris[0], (std::array<int, 3>{0, 2, 1}));  // ccw FALSE flips it
+    EXPECT_EQ(m.tris[1], (std::array<int, 3>{3, 4, 5}));
+    ASSERT_EQ(m.warnings.size(), 1u);
+    EXPECT_EQ(m.warnings[0], "skipped what is not a mesh: 1 Inline");
+}
+
+// A file cut short anywhere is an error or an empty scene, never a read
+// past the end.
+TEST(MeshImport, VrmlTruncatedOrBrokenFiles) {
+    const std::vector<std::pair<std::string, std::string>> errors = {
+        {"#VRML V1.0 ascii\nSeparator { }\n", "VRML 1.0 is not supported, only VRML97 (V2.0)"},
+        {"#VRML V2.0 utf8\nShape { geometry USE NOPE }\n", "VRML: USE NOPE has no DEF"},
+        {"#VRML V2.0 utf8\nGroup }\n", "VRML: expected '{', found '}'"},
+        {"#VRML V2.0 utf8\nGroup { ", "VRML: expected '}', found ''"},
+        {"#VRML V2.0 utf8\nGroup { children [ ", "VRML: expected ']', found ''"},
+        {"#VRML V2.0 utf8\nTransform { translation 1 2 3", "VRML: expected '}', found ''"},
+        {"#VRML V2.0 utf8\nWorldInfo { title \"open", "VRML: expected '}', found ''"},
+    };
+    for (const auto& [text, why] : errors) EXPECT_EQ(loadError(loadVrml, "bad.wrl", text), why) << text;
+    for (const std::string text : {"#VRML V2.0 utf8\nPROTO", "#VRML V2.0 utf8\nEXTERNPROTO X [ ]",
+                                   "#VRML V2.0 utf8\nPROTO P [ field"}) {
+        const LoadedMesh m = loadText(loadVrml, "cut.wrl", text);
+        EXPECT_TRUE(m.tris.empty()) << text;
+    }
+    EXPECT_THROW(loadVrml(tempPath("no_such.wrl").string()), std::runtime_error);
+}
+
+TEST(MeshImport, AmfRefusesBrokenMarkupWithTheReason) {
+    const auto amf = [](const std::string& coords, const std::string& tri) {
+        return "<amf><object id=\"1\"><mesh><vertices><vertex><coordinates>" + coords +
+               "</coordinates></vertex></vertices><volume><triangle>" + tri + "</triangle></volume></mesh></object></amf>";
+    };
+    const std::string ok = "<x>0</x><y>0</y><z>0</z>";
+    const std::string tri = "<v1>0</v1><v2>0</v2><v3>0</v3>";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"<object></object>", "AMF: no <amf> element"},
+        {amf("<x>abc</x><y>0</y><z>0</z>", tri), "AMF: missing or bad <x>"},
+        {amf("<x>0</x><z>0</z>", tri), "AMF: missing or bad <y>"},
+        {amf("<x>0</x><y>0</y><z>0", tri), "AMF: missing or bad <z>"},
+        {amf(ok, "<v1>0</v1><v2>1</v2><v3>0</v3>"), "AMF: triangle vertex 1 is past its object's 1 vertices"},
+        {amf(ok, "<v1>-1</v1><v2>0</v2><v3>0</v3>"), "AMF: triangle vertex -1 is past its object's 1 vertices"},
+    };
+    for (const auto& [text, why] : cases) EXPECT_EQ(loadError(loadAmf, "bad.amf", text), why) << text;
+    EXPECT_THROW(loadAmf(tempPath("no_such.amf").string()), std::runtime_error);
+}
+
+// An <object> left open at the end of the file is not read; neither is a
+// `<vertexnormal>`-style element that only starts like `<vertex`.
+TEST(MeshImport, AmfUnclosedObjectAndLookalikeTagsAreIgnored) {
+    const std::string amf =
+        "<amf><object id=\"1\"><mesh><vertices><vertexdata/><vertex><coordinates><x>1</x><y>2</y><z>3</z>"
+        "</coordinates></vertex></vertices><volume><triangle><v1>0</v1><v2>0</v2><v3>0</v3></triangle></volume>"
+        "</mesh></object><object id=\"2\"><mesh><vertices>";
+    const LoadedMesh m = loadText(loadAmf, "open.amf", amf);
+    ASSERT_EQ(m.verts.size(), 1u);
+    EXPECT_EQ(m.verts[0], (std::array<double, 3>{1, 2, 3}));
+    EXPECT_EQ(m.tris.size(), 1u);
 }
