@@ -65,10 +65,10 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
             where = prevFile;
         }
         if (!warnIt || !logFn) continue;
-        std::string msg = r.name + " was assigned on line " + std::to_string(r.first->line);
+        std::string msg = "\"" + r.name + "\" was assigned on line " + std::to_string(r.first->line);
         if (!where.empty()) {
             const fs::path rel = oscad::pathFromUtf8(where).lexically_relative(oscad::pathFromUtf8(main).parent_path());
-            msg += " of " + (rel.empty() ? where : oscad::utf8GenericFromPath(rel));
+            msg += " of \"" + (rel.empty() ? where : oscad::utf8GenericFromPath(rel)) + "\"";   // quoted: upstream streams an fs::path
         }
         logFn(formatWarning(msg + " but was overwritten", r.here, {}));
     }

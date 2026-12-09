@@ -172,7 +172,7 @@ void checkDoubleAssignmentWithinOneBranchStillWarns() {
     // OpenSCAD does. Guards against "fixing" the leak by disabling the
     // check outright.
     const bool warned = std::any_of(messages.begin(), messages.end(), [](const std::string& m) {
-        return m.find("z was assigned on line 1 but was overwritten") != std::string::npos;
+        return m.find("\"z\" was assigned on line 1 but was overwritten") != std::string::npos;
     });
     EXPECT_TRUE(warned) << "expected the same-scope reassignment warning";
     EXPECT_NE(std::find(messages.begin(), messages.end(), "ECHO: z = 2"), messages.end());

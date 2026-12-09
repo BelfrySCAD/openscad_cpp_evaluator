@@ -31,7 +31,7 @@ TEST(Scoping, DoubleAssignmentInSameScopeWarnsWithExactFormatAndLastWins) {
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.evalChildren(ast, ctx);
     EXPECT_DOUBLE_EQ(asNum(ctx.let_->at("a")), 2.0);
-    EXPECT_EQ(lastWarning, "WARNING: a was assigned on line 1 but was overwritten in file <string>, line 2");
+    EXPECT_EQ(lastWarning, "WARNING: \"a\" was assigned on line 1 but was overwritten in file <string>, line 2");
 }
 
 TEST(Scoping, DollarVarAssignmentGoesToDynNotLet) {

@@ -47,7 +47,7 @@ void Evaluator::evalAssignment(const oscad::Assignment& node, EvalContext& ctx) 
     if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
         const oscad::Position* firstPos = *firstPosEntry;
         const int firstLine = firstPos ? firstPos->line : 0;
-        warn(name + " was assigned on line " + std::to_string(firstLine) + " but was overwritten", pos);
+        warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten", pos);
     }
     ctx.let_->set(name, evalExprMaybeCompiled(*node.expr, ctx));
     ctx.dynPositions->set(name, pos);
@@ -139,7 +139,7 @@ void Evaluator::warnReassignment(const Reassignment& r) {
     // run or recompiled.
     const std::string tag = r.here->origin + ":" + std::to_string(r.here->start_offset) + ":" + r.name;
     if (!warnedReassignments_.insert(tag).second) return;
-    warn(r.name + " was assigned on line " + std::to_string(r.first->line) + " but was overwritten", r.here);
+    warn("\"" + r.name + "\" was assigned on line " + std::to_string(r.first->line) + " but was overwritten", r.here);
 }
 
 void Evaluator::evalChildren(const std::vector<const oscad::ASTNode*>& childrenIn, EvalContext& ctx) {

@@ -617,3 +617,14 @@ TEST(Parity2026_11, DxfImportStopsAtAnIllegalGroupCode) {
     EXPECT_TRUE(logged(r, "WARNING: Illegal ID 'xyz' in `" + path.generic_string() + "'"));
     EXPECT_NEAR(r.area, 100.0, 1e-9);
 }
+
+// -- Group A (2026-12): warning/error text and locations, against 2026.11-RC1 --
+
+// RC1: WARNING: "x" was assigned on line 1 but was overwritten in file t1.scad, line 1
+// (and the same quotes at top level, and around the file in the include
+// form: "a" was assigned on line 1 of "t1c.scad" but was overwritten ...).
+TEST(Parity2026_12, OverwrittenVariableIsQuoted) {
+    Outcome r = run("module m() { x = 1; x = 2; } m();\ny = 1;\ny = 2;\n");
+    EXPECT_TRUE(logged(r, "WARNING: \"x\" was assigned on line 1 but was overwritten in file <string>, line 1"));
+    EXPECT_TRUE(logged(r, "WARNING: \"y\" was assigned on line 2 but was overwritten in file <string>, line 3"));
+}

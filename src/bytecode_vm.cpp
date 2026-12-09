@@ -1573,7 +1573,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
                             const oscad::Position* firstPos = *firstPosEntry;
                             const int firstLine = firstPos ? firstPos->line : 0;
-                            ev.warn(name + " was assigned on line " + std::to_string(firstLine) + " but was overwritten",
+                            ev.warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten",
                                     ins.pos);
                         }
                         ctx.let_->set(name, std::move(v));
