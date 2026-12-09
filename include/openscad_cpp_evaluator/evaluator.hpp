@@ -615,12 +615,6 @@ public:
             if (assignments[j]->name->name == assignments[i]->name->name) return true;
         return false;
     }
-    // The reassignments a chunk's statement lists merged, warned once it is
-    // built. (Undefined string escapes are warned when the file loads:
-    // warnUndefinedEscapes, eval_use.hpp.)
-    void warnReassignments(const CompiledChunk& chunk) {
-        for (const Reassignment& r : chunk.reassignments) warnReassignment(r);
-    }
     // Hands one already-formatted warning line to echoFn_, recording it in
     // warnCapture first when one is active. Every warning path goes through
     // here, including a ManifoldCache hit replaying a cached line.
@@ -1200,12 +1194,7 @@ private:
     std::unordered_map<std::pair<const oscad::ASTNode*, size_t>, std::optional<std::vector<const oscad::ASTNode*>>,
                        ChildrenListKeyHash>
         mergedListCache_;
-    // "origin:line:name" of each reassignment already warned about, so a
-    // cleared mergedListCache_ never warns twice. Strings, not node
-    // pointers: these outlive the ASTs the cache is cleared for.
-    std::unordered_set<std::string> warnedReassignments_;
     const std::vector<const oscad::ASTNode*>& mergedStatementList(const std::vector<const oscad::ASTNode*>& children);
-    void warnReassignment(const Reassignment& r);
 
     // See stmtExprChunkCache_'s own doc comment, immediately above, for why
     // this exists. Not a reentrancy guard (resolveTreeImpl is never called

@@ -494,7 +494,7 @@ public:
             case NodeKind::StringLiteral: {
                 const auto& lit = static_cast<const oscad::StringLiteral&>(node);
                 // Its undefined escapes were warned about when the file was
-                // loaded (warnUndefinedEscapes, eval_use.hpp).
+                // loaded (parseTimeWarnings, eval_use.hpp).
                 out.push_back({Op::PushConst, internConst(Value{unescapeStringLiteral(lit.val)}), 0, nullptr});
                 return;
             }
@@ -1428,7 +1428,7 @@ public:
     void compileStatementList(const std::vector<const oscad::ASTNode*>& childrenIn, std::vector<Instruction>& out) {
         // Reassignments merged first, as Evaluator::evalChildren does before
         // compiling a list: a list compiled inline here never reaches it.
-        const auto merged = mergeReassignments(childrenIn, &chunk_.reassignments);
+        const auto merged = mergeReassignments(childrenIn);
         const std::vector<const oscad::ASTNode*>& children = merged ? *merged : childrenIn;
         std::vector<const oscad::ASTNode*> assignments;
         std::vector<const oscad::ASTNode*> others;

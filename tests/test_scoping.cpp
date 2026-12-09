@@ -25,8 +25,9 @@ TEST(Scoping, SequentialAssignmentVisibility) {
 
 TEST(Scoping, DoubleAssignmentInSameScopeWarnsWithExactFormatAndLastWins) {
     std::string lastWarning;
-    Evaluator ev([&](const std::string& msg) { lastWarning = msg; });
-    auto ast = parseSrc("a = 1;\na = 2;");
+    EchoFn echo = [&](const std::string& msg) { lastWarning = msg; };
+    Evaluator ev(echo);
+    auto ast = parseSrc("a = 1;\na = 2;", echo);
     auto scope = oscad::buildScopes(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.evalChildren(ast, ctx);

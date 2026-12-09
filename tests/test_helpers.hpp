@@ -26,12 +26,14 @@ inline std::vector<std::unique_ptr<oscad::ASTNode>> parseSrc(const std::string& 
 }
 
 // What resolveUseScopes() prints while loading a file and these helpers,
-// which skip it, would otherwise lose: the parse-time escape warnings.
+// which skip it, would otherwise lose: the parse-time warnings.
 inline std::vector<std::unique_ptr<oscad::ASTNode>> parseSrc(const std::string& code, const EchoFn& echoFn) {
     auto ast = parseSrc(code);
     if (!echoFn) return ast;
     std::vector<std::string> lines;
-    for (const auto& n : ast) warnUndefinedEscapes(*n, lines);
+    std::vector<const oscad::ASTNode*> nodes;
+    for (const auto& n : ast) nodes.push_back(n.get());
+    parseTimeWarnings(nodes, nodes.empty() ? std::string() : std::string(nodes.front()->position().origin), lines);
     for (const std::string& l : lines) echoFn(l);
     return ast;
 }

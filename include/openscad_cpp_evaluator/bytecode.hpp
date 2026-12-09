@@ -686,9 +686,6 @@ struct Instruction {
 // applyDefaults()'s existing sibling-isolated defaultCtx; empty if that
 // parameter has no default. `bodyCode` is the function's own expression body.
 struct CompiledChunk {
-    // Reassignments merged in the statement lists compiled into this chunk
-    // (see mergeReassignments), warned about the same way.
-    std::vector<Reassignment> reassignments;
     struct Param {
         std::string name;
         int slot = 0; // unused when isDyn is true -- $-params are never slot-addressed

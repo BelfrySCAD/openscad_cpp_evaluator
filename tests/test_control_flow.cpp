@@ -28,7 +28,7 @@ struct RunResult {
 };
 
 RunResult runScript(const std::string& code, EchoFn echoFn = {}) {
-    auto ast = parseSrc(code);
+    auto ast = parseSrc(code, echoFn);
     auto scope = oscad::buildScopes(ast);
     Evaluator ev(std::move(echoFn));
     EvalContext ctx = EvalContext::makeRoot(scope.get());

@@ -79,11 +79,12 @@ ResolvedUseScopes resolveUseScopes(const std::vector<std::unique_ptr<oscad::ASTN
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
                                     const std::function<void(const std::string&)>& logFn);
 
-// OpenSCAD's lexer's "Undefined escape sequence", one per undefined escape
-// in a string literal under `node`, in source order -- whether or not the
-// literal is ever evaluated. Appended to `out`, formatted. resolveUseScopes()
-// gives these for every file it loads; this is for a caller evaluating an
-// AST without it.
-void warnUndefinedEscapes(const oscad::ASTNode& node, std::vector<std::string>& out);
+// The warnings OpenSCAD gives while parsing the statement list `nodes` --
+// undefined string escapes and reassignments, at the top level and in every
+// nested body, whether or not that code ever runs -- in its order, appended
+// to `out`, formatted. resolveUseScopes() gives these for every file it
+// loads; this is for a caller evaluating an AST without it.
+void parseTimeWarnings(const std::vector<const oscad::ASTNode*>& nodes, const std::string& mainFile,
+                       std::vector<std::string>& out);
 
 } // namespace oscadeval

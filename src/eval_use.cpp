@@ -35,15 +35,29 @@ namespace fs = std::filesystem;
 using oscad::ASTNode;
 using oscad::NodeKind;
 
-// Every string literal under `n` holding an undefined escape, and how many.
-// No generic child walk exists, so this names each node's children; a node
-// kind it does not know contributes nothing. Order is fixed by the caller.
-struct EscapeScan {
+// What OpenSCAD's lexer and parser warn about under `n`: every string
+// literal holding an undefined escape (and how many), and every name
+// assigned twice in one of its nested statement lists (module bodies, child
+// blocks, if/for/let bodies -- each a parser scope). No generic child walk
+// exists, so this names each node's children; a node kind it does not know
+// contributes nothing. Order is fixed by the caller.
+struct ParseScan {
     std::vector<std::pair<const oscad::StringLiteral*, int>> found;
+    std::vector<Reassignment> reassigned;
 
     template <typename List>
     void all(const List& list) {
         for (const auto& c : list) node(c.get());
+    }
+    template <typename List>
+    void stmts(const List& list) {
+        if (list.size() >= 2) {
+            std::vector<const ASTNode*> raw;
+            raw.reserve(list.size());
+            for (const auto& c : list) raw.push_back(c.get());
+            mergeReassignments(raw, &reassigned);
+        }
+        all(list);
     }
     template <typename Assignments>
     void assignments(const Assignments& list) {
@@ -66,7 +80,7 @@ struct EscapeScan {
     template <typename T>
     void argsChildren(const ASTNode& n) {
         all(static_cast<const T&>(n).arguments);
-        all(static_cast<const T&>(n).children);
+        stmts(static_cast<const T&>(n).children);
     }
 
     void node(const ASTNode* n) {
@@ -191,19 +205,19 @@ struct EscapeScan {
             case NodeKind::ModularFor: {
                 const auto& f = static_cast<const oscad::ModularFor&>(*n);
                 assignments(f.assignments);
-                all(f.body);
+                stmts(f.body);
                 return;
             }
             case NodeKind::ModularIntersectionFor: {
                 const auto& f = static_cast<const oscad::ModularIntersectionFor&>(*n);
                 assignments(f.assignments);
-                all(f.body);
+                stmts(f.body);
                 return;
             }
             case NodeKind::ModularLet: {
                 const auto& l = static_cast<const oscad::ModularLet&>(*n);
                 assignments(l.assignments);
-                all(l.children);
+                stmts(l.children);
                 return;
             }
             case NodeKind::ModularEcho: argsChildren<oscad::ModularEcho>(*n); return;
@@ -211,14 +225,14 @@ struct EscapeScan {
             case NodeKind::ModularIf: {
                 const auto& i = static_cast<const oscad::ModularIf&>(*n);
                 node(i.condition.get());
-                all(i.trueBranch);
+                stmts(i.trueBranch);
                 return;
             }
             case NodeKind::ModularIfElse: {
                 const auto& i = static_cast<const oscad::ModularIfElse&>(*n);
                 node(i.condition.get());
-                all(i.trueBranch);
-                all(i.falseBranch);
+                stmts(i.trueBranch);
+                stmts(i.falseBranch);
                 return;
             }
             case NodeKind::ModularModifierShowOnly: modifier<oscad::ModularModifierShowOnly>(*n); return;
@@ -228,7 +242,7 @@ struct EscapeScan {
             case NodeKind::ModuleDeclaration: {
                 const auto& d = static_cast<const oscad::ModuleDeclaration&>(*n);
                 all(d.parameters);
-                all(d.children);
+                stmts(d.children);
                 return;
             }
             case NodeKind::FunctionDeclaration: {
@@ -261,14 +275,15 @@ std::string normalPath(const std::string& p) {
 //
 // `warnings`, when given, receives the file's parse-time warnings in the
 // order OpenSCAD's parser prints them: statement by statement, each
-// statement's undefined string escapes and then the reassignment it makes.
+// statement's undefined string escapes and the reassignments in its bodies,
+// in source order, then the reassignment it makes.
 std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::ASTNode*>& nodes,
                                                  const std::string& mainFile, std::vector<std::string>* warnings) {
     std::vector<Reassignment> found;
     auto merged = mergeReassignments(nodes, &found);
     if (!warnings) return merged ? *merged : nodes;
     const std::string main = normalPath(mainFile);
-    auto reassignment = [&](const Reassignment& r) {
+    auto reassignment = [&](const Reassignment& r, std::vector<std::pair<int, std::string>>& out) {
         const std::string prevFile = normalPath(r.first->origin);
         const std::string currFile = normalPath(r.here->origin);
         std::string where;   // the file named in the message, if not the main one
@@ -288,13 +303,25 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
             const fs::path rel = oscad::pathFromUtf8(where).lexically_relative(oscad::pathFromUtf8(main).parent_path());
             msg += " of \"" + (rel.empty() ? where : oscad::utf8GenericFromPath(rel)) + "\"";   // quoted: upstream streams an fs::path
         }
-        warnings->push_back(formatWarning(msg + " but was overwritten", r.here, {}));
+        // Keyed where the parser reduces the assignment, after its own escapes.
+        out.emplace_back(r.here->end_offset, formatWarning(msg + " but was overwritten", r.here, {}));
     };
     // `found` is in statement order, so one cursor pairs each with its node.
     size_t next = 0;
+    std::vector<std::pair<int, std::string>> lines;
     for (const oscad::ASTNode* n : nodes) {
-        warnUndefinedEscapes(*n, *warnings);
-        for (; next < found.size() && found[next].here == &n->position(); ++next) reassignment(found[next]);
+        // Within one statement (one file): source order, the lexer's.
+        ParseScan scan;
+        scan.node(n);
+        for (const auto& [lit, count] : scan.found)
+            for (int k = 0; k < count; ++k)
+                lines.emplace_back(lit->position().start_offset,
+                                   formatWarning("Undefined escape sequence", &lit->position(), {}));
+        for (const Reassignment& r : scan.reassigned) reassignment(r, lines);
+        std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (; next < found.size() && found[next].here == &n->position(); ++next) reassignment(found[next], lines);
+        for (auto& l : lines) warnings->push_back(std::move(l.second));
+        lines.clear();
     }
     return merged ? *merged : nodes;
 }
@@ -443,15 +470,9 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
 
 } // namespace
 
-void warnUndefinedEscapes(const oscad::ASTNode& node, std::vector<std::string>& out) {
-    EscapeScan scan;
-    scan.node(&node);
-    // Source order, which is the lexer's: a walk of the tree need not be.
-    std::stable_sort(scan.found.begin(), scan.found.end(), [](const auto& a, const auto& b) {
-        return a.first->position().start_offset < b.first->position().start_offset;
-    });
-    for (const auto& [lit, count] : scan.found)
-        for (int k = 0; k < count; ++k) out.push_back(formatWarning("Undefined escape sequence", &lit->position(), {}));
+void parseTimeWarnings(const std::vector<const oscad::ASTNode*>& nodes, const std::string& mainFile,
+                       std::vector<std::string>& out) {
+    mergeTopLevel(nodes, mainFile, &out);
 }
 
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
