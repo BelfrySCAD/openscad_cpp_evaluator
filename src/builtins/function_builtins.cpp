@@ -924,8 +924,6 @@ Value mergeObjectArgs(Evaluator& ev, const std::vector<std::pair<std::optional<s
         }
         const ListPtr* l = std::get_if<ListPtr>(&v);
         if (!l || !*l) {
-            // undef is accepted and contributes nothing, as upstream.
-            if (std::holds_alternative<std::monostate>(v)) continue;
             ev.warn(argPrefix + "<" + oscTypeName(v) + ">) An unnamed argument must be either <object> or"
                                  " <list>, it is <" + oscTypeName(v) + ">. ",
                     pos);

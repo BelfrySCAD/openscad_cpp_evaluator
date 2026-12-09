@@ -678,3 +678,17 @@ TEST(Parity2026_12, ZeroStepRangeCountsAsAscending) {
         EXPECT_EQ(r.log[0], "ECHO: []") << range;
     }
 }
+
+// -- Group B: builtin function semantics ------------------------------------
+
+// An unnamed object() argument that is neither object nor list warns and
+// gives undef -- undef included; we skipped undef silently. RC1:
+//   WARNING: object(Argument 0 <undefined>) An unnamed argument must be either
+//   <object> or <list>, it is <undefined>.  in file t1.scad, line 1
+//   ECHO: a = undef
+TEST(Parity2026_12, ObjectRejectsAnUndefUnnamedArgument) {
+    Outcome r = run("echo(a=object(undef, a=1));");
+    EXPECT_TRUE(logged(r, "WARNING: object(Argument 0 <undefined>) An unnamed argument must be either <object> or"
+                          " <list>, it is <undefined>."));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+}
