@@ -461,9 +461,10 @@ TEST(BcovBooleans, EmptyStatementsThatAreStillOperands) {
 
 TEST(BcovBooleans, ThroughAModuleValue) {
     // Reached through a module value, a boolean runs its own resolve: the
-    // block's assignments and declarations are not operands, and an if is
-    // one only when it takes a branch.
-    EXPECT_NEAR(solidOf(evalSrc("u = module union; u() { a = 2; module m() cube(a); function f() = 1; m(); }"))
+    // block's assignments are not operands (a child block cannot declare --
+    // a parse error, as in OpenSCAD), and an if is one only when it takes a
+    // branch.
+    EXPECT_NEAR(solidOf(evalSrc("u = module union; u() { a = 2; b = a; cube(b); }"))
                     .Volume(),
                 8.0, 1e-9);
     EXPECT_TRUE(solidOf(evalSrc("i = module intersection; i() { cube(10); if (true) {} }")).IsEmpty());

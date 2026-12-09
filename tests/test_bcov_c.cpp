@@ -524,12 +524,13 @@ TEST(BcovDebugSeam, StepDepthSkipsDeeperStopsWithoutCallingTheHook) {
 
 TEST(BcovDebugSeam, ChildTargetsSkipDeclarationsAndNeedForwardedChildren) {
     // Line 3: children() inside w() called with no children -- nothing to aim
-    // at. Line 4: a block of nothing but declarations -- nothing either.
+    // at. Line 4: a block of nothing but assignments -- nothing either (a
+    // child block cannot declare a module or function: a parse error).
     // Line 5: a real child.
     const std::string src = "module w() { children(); }\n"
                             "module d() { cube(1); }\n"
                             "w();\n"
-                            "w() { y = 2; module q() {} function g() = 1; }\n"
+                            "w() { y = 2; z = 3; }\n"
                             "w() d();\n";
     std::vector<std::pair<int, std::optional<std::vector<std::pair<std::string, int>>>>> seen;
     Evaluator* evp = nullptr;
@@ -550,11 +551,10 @@ TEST(BcovDebugSeam, ChildTargetsSkipDeclarationsAndNeedForwardedChildren) {
             for (const auto& [o, l] : *pos) s += " " + std::to_string(l);
         got.push_back(s);
     }
-    // children() forwards every child node, declarations included: those
-    // never stop, so the extra targets are inert. The assignment does stop
-    // (line 4 again) as the forwarded child runs.
-    EXPECT_EQ(got, (std::vector<std::string>{"3:none", "1:none", "4:none", "1: 4 4 4", "4:none", "5: 5", "1: 5",
-                                             "5:none", "2:none"}));
+    // children() forwards every child node, assignments included, and each
+    // assignment stops (line 4, twice) as the forwarded child runs.
+    EXPECT_EQ(got, (std::vector<std::string>{"3:none", "1:none", "4:none", "1: 4 4", "4:none", "4:none", "5: 5",
+                                             "1: 5", "5:none", "2:none"}));
 }
 
 TEST(BcovDebugSeam, FramesInsideNestedCallsAndWritesToNamesNoSlotHolds) {
