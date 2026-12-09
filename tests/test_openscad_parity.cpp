@@ -639,3 +639,11 @@ TEST(Parity2026_12, MissingSvgImportIsAnError) {
     EXPECT_TRUE(logged(r, "ERROR: Can't open file '" + path + "', import() at line 1")) << (r.log.empty() ? "" : r.log[0]);
     EXPECT_NEAR(r.volume, 1.0, 1e-9);
 }
+
+// RC1: WARNING: Children index (5) out of bounds (1 children) in file t3.scad, line 2
+// -- the children() line, not the m() call on line 4.
+TEST(Parity2026_12, ChildrenIndexWarningPointsAtChildren) {
+    Outcome r = run("module m() {\n  children(5);\n}\nm() cube(1);\n");
+    EXPECT_TRUE(logged(r, "WARNING: Children index (5) out of bounds (1 children) in file <string>, line 2"))
+        << (r.log.empty() ? "" : r.log[0]);
+}

@@ -596,7 +596,8 @@ Value Evaluator::parentModuleName(int idx) const {
     return Value{modules[static_cast<size_t>(revIdx)]};
 }
 
-std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(const CallArgs& args, EvalContext& ctx) {
+std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(const CallArgs& args, EvalContext& ctx,
+                                                                                  const oscad::Position* where) {
     Value idxArg = getArg(args, 0, "index", Value{});
     // children(undef) is a bad index, not children(): OpenSCAD tells the two
     // apart by whether an index was passed at all.
@@ -696,7 +697,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
         bool tooMany = false;
         const IterableValues iter = expandIterable(idxArg, [&](size_t count) {
             warn("Bad range parameter for children: too many elements (" + std::to_string(count) + ")",
-                 currentWarnEntry());
+                 where);
             tooMany = true;
         });
         if (tooMany) return std::nullopt;
@@ -706,7 +707,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
         // are OpenSCAD's own wording.
         warn("Bad parameter type (" + fmtValue(idxArg) +
                  ") for children, only accept: empty, number, vector, range",
-             currentWarnEntry());
+             where);
         return std::nullopt;
     }
 
@@ -723,7 +724,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
             const SharedString* s = std::get_if<SharedString>(&v);
             warn("Bad parameter type (" + (s ? s->str() : fmtValue(v)) +
                      ") for children, only accept: empty, number, vector, range.",
-                 currentWarnEntry());
+                 where);
             continue;
         }
         // Truncates, matching the reference: children([1.7]) is child 1.
@@ -734,7 +735,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
             // return silently.
             warn("Children index (" + fmtValue(v) + ") out of bounds (" +
                      std::to_string(geoNodes.size()) + " children)",
-                 currentWarnEntry());
+                 where);
             continue;
         }
         picked.push_back(geoNodes[static_cast<size_t>(idx)]);
@@ -773,7 +774,7 @@ bool Evaluator::isSeparatingChildrenCall(const oscad::ASTNode& stmt) {
 std::optional<std::vector<const oscad::ASTNode*>> Evaluator::expandSeparatingChildren(const oscad::ModularCall& call,
                                                                                        EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(*this, call, ctx);
-    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, effCtx);
+    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, effCtx, &call.position());
     if (!fwd) return std::vector<const oscad::ASTNode*>{};  // selects nothing -> no statements at all
     if (!fwd->separate) {
         // ponytail: `separate` written but falsey -- tell the caller to run
@@ -829,8 +830,8 @@ std::vector<const oscad::ASTNode*> Evaluator::expandChildStatements(
     return out;
 }
 
-void Evaluator::builtinChildren(const CallArgs& args, EvalContext& ctx) {
-    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, ctx);
+void Evaluator::builtinChildren(const CallArgs& args, EvalContext& ctx, const oscad::Position* where) {
+    std::optional<ChildrenForward> fwd = prepareChildrenForward(args, ctx, where);
     if (!fwd) return;
     evalChildren(fwd->nodes, fwd->evalCtx);
 }

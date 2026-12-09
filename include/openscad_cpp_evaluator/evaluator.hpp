@@ -526,7 +526,7 @@ public:
     // top. Public for the same reason tagGenerated() is (a free function
     // needs to call it on the Evaluator& it's handed). Mirrors
     // _builtin_children/_eval_children_lazy.
-    void builtinChildren(const CallArgs& args, EvalContext& ctx);
+    void builtinChildren(const CallArgs& args, EvalContext& ctx, const oscad::Position* where);
 
     // The "which nodes, evaluated against what context" half of
     // builtinChildren, shared with Op::CallChildren's runtime handler
@@ -554,7 +554,10 @@ public:
         // one back into its own `children(k)` statement.
         std::vector<size_t> pickedIndices;
     };
-    std::optional<ChildrenForward> prepareChildrenForward(const CallArgs& args, EvalContext& ctx);
+    // `where` is the children() call itself, where its index warnings point
+    // (as OpenSCAD's do), not the module call that reached it.
+    std::optional<ChildrenForward> prepareChildrenForward(const CallArgs& args, EvalContext& ctx,
+                                                          const oscad::Position* where);
 
     // A child-statement block with every `children(..., separate=true)`
     // replaced by one synthetic `children(k)` statement per child it

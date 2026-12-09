@@ -1192,7 +1192,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     warnUnexpectedBuiltinArgs(ev, *callNode);
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     auto [args, effCtx] = resolveCallArgs(ev, *callNode, scopedCtx);
-                    std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx);
+                    std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx, &callNode->position());
                     if (!fwd) {
                         // No forwarded children in scope / empty / index
                         // out of range -- a silent no-op, exactly matching

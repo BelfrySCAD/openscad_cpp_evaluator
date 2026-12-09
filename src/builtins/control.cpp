@@ -12,7 +12,7 @@ namespace oscadeval {
 // and hands off. Mirrors _resolve_children_call.
 CSGParams resolveChildren(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
-    ev.builtinChildren(args, effCtx);
+    ev.builtinChildren(args, effCtx, &node.position());
     return CSGParams{};
 }
 
