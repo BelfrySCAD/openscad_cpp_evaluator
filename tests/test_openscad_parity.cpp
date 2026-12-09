@@ -692,3 +692,42 @@ TEST(Parity2026_12, ObjectRejectsAnUndefUnnamedArgument) {
                           " <list>, it is <undefined>."));
     EXPECT_TRUE(logged(r, "ECHO: a = undef"));
 }
+
+// Vectors compare element by element with `<`, and a pair of elements that
+// does not order makes the whole comparison undef, warning with the element's
+// index -- we answered silently. Equal elements are not skipped first, so
+// [undef] < [undef] warns too. RC1, for the lines below:
+//   WARNING: undefined operation (string < number)
+//   	in vector comparison at index 1 in file t2.scad, line 1
+//   ECHO: a = undef
+//   WARNING: undefined operation (number < string)
+//   	in vector comparison at index 1 in file t2.scad, line 2
+//   ECHO: b = undef
+//   WARNING: undefined operation (string < number)
+//   	in vector comparison at index 1
+//   	in vector comparison at index 0 in file t2.scad, line 3
+//   ECHO: c = undef
+//   ECHO: d = true
+//   WARNING: operation undefined (undefined < undefined)
+//   	in vector comparison at index 0 in file t2.scad, line 5
+//   ECHO: e = undef
+//   WARNING: operation undefined (object <= object) in file t2.scad, line 6
+//   ECHO: f = undef
+TEST(Parity2026_12, VectorComparisonWarnsOnAnUnorderedElement) {
+    Outcome r = run("echo(a=[1,\"a\"] < [1,2]);\n"
+                    "echo(b=[1,\"a\"] <= [1,2]);\n"
+                    "echo(c=[[1,\"a\"]] < [[1,2]]);\n"
+                    "echo(d=[1,\"a\"] < [2,2]);\n"
+                    "echo(e=[undef] >= [undef]);\n"
+                    "echo(f=object() <= object());\n");
+    ASSERT_EQ(r.log.size(), 11u);
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (string < number)\n\tin vector comparison at index 1 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (number < string)\n\tin vector comparison at index 1 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: undefined operation (string < number)\n\tin vector comparison at index 1\n"
+                          "\tin vector comparison at index 0 in file"));
+    EXPECT_TRUE(logged(r, "WARNING: operation undefined (undefined < undefined)\n\tin vector comparison at index 0"));
+    EXPECT_TRUE(logged(r, "WARNING: operation undefined (object <= object) in file"));
+    EXPECT_TRUE(logged(r, "ECHO: a = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: c = undef"));
+    EXPECT_TRUE(logged(r, "ECHO: d = true"));
+}
