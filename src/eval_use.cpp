@@ -5,9 +5,15 @@
 #include "openscad_cpp_evaluator/reassign.hpp"
 #include "openscad_cpp_parser/ast/declarations.hpp"
 #include "openscad_cpp_parser/ast/expression.hpp"
+#include "openscad_cpp_parser/ast/module_instantiation.hpp"
+#include "openscad_cpp_parser/ast/vector_element.hpp"
 
+#include "openscad_cpp_evaluator/value.hpp"
+
+#include <algorithm>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace oscadeval {
@@ -26,6 +32,215 @@ ResolvedUseScopes resolveUseScopes(const std::vector<std::unique_ptr<oscad::ASTN
 namespace {
 
 namespace fs = std::filesystem;
+using oscad::ASTNode;
+using oscad::NodeKind;
+
+// Every string literal under `n` holding an undefined escape, and how many.
+// No generic child walk exists, so this names each node's children; a node
+// kind it does not know contributes nothing. Order is fixed by the caller.
+struct EscapeScan {
+    std::vector<std::pair<const oscad::StringLiteral*, int>> found;
+
+    template <typename List>
+    void all(const List& list) {
+        for (const auto& c : list) node(c.get());
+    }
+    template <typename Assignments>
+    void assignments(const Assignments& list) {
+        for (const auto& a : list) node(a->expr.get());
+    }
+    template <typename T>
+    void unary(const ASTNode& n) { node(static_cast<const T&>(n).expr.get()); }
+    template <typename T>
+    void binary(const ASTNode& n) {
+        node(static_cast<const T&>(n).left.get());
+        node(static_cast<const T&>(n).right.get());
+    }
+    template <typename T>
+    void modifier(const ASTNode& n) { node(static_cast<const T&>(n).child.get()); }
+    template <typename T>
+    void argsBody(const ASTNode& n) {
+        all(static_cast<const T&>(n).arguments);
+        node(static_cast<const T&>(n).body.get());
+    }
+    template <typename T>
+    void argsChildren(const ASTNode& n) {
+        all(static_cast<const T&>(n).arguments);
+        all(static_cast<const T&>(n).children);
+    }
+
+    void node(const ASTNode* n) {
+        if (!n) return;
+        switch (n->kind()) {
+            case NodeKind::StringLiteral: {
+                const auto& lit = static_cast<const oscad::StringLiteral&>(*n);
+                if (lit.val.find('\\') == std::string::npos) return;
+                int count = 0;
+                unescapeStringLiteral(lit.val, &count);
+                if (count) found.emplace_back(&lit, count);
+                return;
+            }
+            case NodeKind::RangeLiteral: {
+                const auto& r = static_cast<const oscad::RangeLiteral&>(*n);
+                node(r.start.get());
+                node(r.step.get());
+                node(r.end.get());
+                return;
+            }
+            case NodeKind::PositionalArgument: node(static_cast<const oscad::PositionalArgument&>(*n).expr.get()); return;
+            case NodeKind::NamedArgument: node(static_cast<const oscad::NamedArgument&>(*n).expr.get()); return;
+            case NodeKind::ParameterDeclaration:
+                node(static_cast<const oscad::ParameterDeclaration&>(*n).defaultValue.get());
+                return;
+            case NodeKind::Assignment: node(static_cast<const oscad::Assignment&>(*n).expr.get()); return;
+            case NodeKind::CommentedExpr: node(static_cast<const oscad::CommentedExpr&>(*n).expr.get()); return;
+            case NodeKind::LetOp: {
+                const auto& l = static_cast<const oscad::LetOp&>(*n);
+                assignments(l.assignments);
+                node(l.body.get());
+                return;
+            }
+            case NodeKind::EchoOp: argsBody<oscad::EchoOp>(*n); return;
+            case NodeKind::AssertOp: argsBody<oscad::AssertOp>(*n); return;
+            case NodeKind::ProfileTimeOp: argsBody<oscad::ProfileTimeOp>(*n); return;
+            case NodeKind::FunctionLiteral: {
+                const auto& f = static_cast<const oscad::FunctionLiteral&>(*n);
+                all(f.parameters);
+                node(f.body.get());
+                return;
+            }
+            case NodeKind::ModuleLiteral: node(static_cast<const oscad::ModuleLiteral&>(*n).decl.get()); return;
+            case NodeKind::UnaryMinusOp: unary<oscad::UnaryMinusOp>(*n); return;
+            case NodeKind::LogicalNotOp: unary<oscad::LogicalNotOp>(*n); return;
+            case NodeKind::BitwiseNotOp: unary<oscad::BitwiseNotOp>(*n); return;
+            case NodeKind::AdditionOp: binary<oscad::AdditionOp>(*n); return;
+            case NodeKind::SubtractionOp: binary<oscad::SubtractionOp>(*n); return;
+            case NodeKind::MultiplicationOp: binary<oscad::MultiplicationOp>(*n); return;
+            case NodeKind::DivisionOp: binary<oscad::DivisionOp>(*n); return;
+            case NodeKind::ModuloOp: binary<oscad::ModuloOp>(*n); return;
+            case NodeKind::ExponentOp: binary<oscad::ExponentOp>(*n); return;
+            case NodeKind::BitwiseAndOp: binary<oscad::BitwiseAndOp>(*n); return;
+            case NodeKind::BitwiseOrOp: binary<oscad::BitwiseOrOp>(*n); return;
+            case NodeKind::BitwiseShiftLeftOp: binary<oscad::BitwiseShiftLeftOp>(*n); return;
+            case NodeKind::BitwiseShiftRightOp: binary<oscad::BitwiseShiftRightOp>(*n); return;
+            case NodeKind::LogicalAndOp: binary<oscad::LogicalAndOp>(*n); return;
+            case NodeKind::LogicalOrOp: binary<oscad::LogicalOrOp>(*n); return;
+            case NodeKind::EqualityOp: binary<oscad::EqualityOp>(*n); return;
+            case NodeKind::InequalityOp: binary<oscad::InequalityOp>(*n); return;
+            case NodeKind::GreaterThanOp: binary<oscad::GreaterThanOp>(*n); return;
+            case NodeKind::GreaterThanOrEqualOp: binary<oscad::GreaterThanOrEqualOp>(*n); return;
+            case NodeKind::LessThanOp: binary<oscad::LessThanOp>(*n); return;
+            case NodeKind::LessThanOrEqualOp: binary<oscad::LessThanOrEqualOp>(*n); return;
+            case NodeKind::TernaryOp: {
+                const auto& t = static_cast<const oscad::TernaryOp&>(*n);
+                node(t.condition.get());
+                node(t.trueExpr.get());
+                node(t.falseExpr.get());
+                return;
+            }
+            case NodeKind::PrimaryCall: {
+                const auto& c = static_cast<const oscad::PrimaryCall&>(*n);
+                node(c.left.get());
+                all(c.arguments);
+                return;
+            }
+            case NodeKind::PrimaryIndex: {
+                const auto& i = static_cast<const oscad::PrimaryIndex&>(*n);
+                node(i.left.get());
+                node(i.index.get());
+                return;
+            }
+            case NodeKind::PrimaryMember: node(static_cast<const oscad::PrimaryMember&>(*n).left.get()); return;
+            case NodeKind::RenderExpression: argsChildren<oscad::RenderExpression>(*n); return;
+            case NodeKind::ListCompLet: {
+                const auto& l = static_cast<const oscad::ListCompLet&>(*n);
+                assignments(l.assignments);
+                node(l.body.get());
+                return;
+            }
+            case NodeKind::ListCompEach: node(static_cast<const oscad::ListCompEach&>(*n).body.get()); return;
+            case NodeKind::ListCompFor: {
+                const auto& f = static_cast<const oscad::ListCompFor&>(*n);
+                assignments(f.assignments);
+                node(f.body.get());
+                return;
+            }
+            case NodeKind::ListCompCFor: {
+                const auto& f = static_cast<const oscad::ListCompCFor&>(*n);
+                assignments(f.inits);
+                node(f.condition.get());
+                assignments(f.incrs);
+                node(f.body.get());
+                return;
+            }
+            case NodeKind::ListCompIf: {
+                const auto& i = static_cast<const oscad::ListCompIf&>(*n);
+                node(i.condition.get());
+                node(i.trueExpr.get());
+                return;
+            }
+            case NodeKind::ListCompIfElse: {
+                const auto& i = static_cast<const oscad::ListCompIfElse&>(*n);
+                node(i.condition.get());
+                node(i.trueExpr.get());
+                node(i.falseExpr.get());
+                return;
+            }
+            case NodeKind::ListComprehension: all(static_cast<const oscad::ListComprehension&>(*n).elements); return;
+            case NodeKind::ModularCall: argsChildren<oscad::ModularCall>(*n); return;
+            case NodeKind::ModularFor: {
+                const auto& f = static_cast<const oscad::ModularFor&>(*n);
+                assignments(f.assignments);
+                all(f.body);
+                return;
+            }
+            case NodeKind::ModularIntersectionFor: {
+                const auto& f = static_cast<const oscad::ModularIntersectionFor&>(*n);
+                assignments(f.assignments);
+                all(f.body);
+                return;
+            }
+            case NodeKind::ModularLet: {
+                const auto& l = static_cast<const oscad::ModularLet&>(*n);
+                assignments(l.assignments);
+                all(l.children);
+                return;
+            }
+            case NodeKind::ModularEcho: argsChildren<oscad::ModularEcho>(*n); return;
+            case NodeKind::ModularAssert: argsChildren<oscad::ModularAssert>(*n); return;
+            case NodeKind::ModularIf: {
+                const auto& i = static_cast<const oscad::ModularIf&>(*n);
+                node(i.condition.get());
+                all(i.trueBranch);
+                return;
+            }
+            case NodeKind::ModularIfElse: {
+                const auto& i = static_cast<const oscad::ModularIfElse&>(*n);
+                node(i.condition.get());
+                all(i.trueBranch);
+                all(i.falseBranch);
+                return;
+            }
+            case NodeKind::ModularModifierShowOnly: modifier<oscad::ModularModifierShowOnly>(*n); return;
+            case NodeKind::ModularModifierHighlight: modifier<oscad::ModularModifierHighlight>(*n); return;
+            case NodeKind::ModularModifierBackground: modifier<oscad::ModularModifierBackground>(*n); return;
+            case NodeKind::ModularModifierDisable: modifier<oscad::ModularModifierDisable>(*n); return;
+            case NodeKind::ModuleDeclaration: {
+                const auto& d = static_cast<const oscad::ModuleDeclaration&>(*n);
+                all(d.parameters);
+                all(d.children);
+                return;
+            }
+            case NodeKind::FunctionDeclaration: {
+                const auto& d = static_cast<const oscad::FunctionDeclaration&>(*n);
+                all(d.parameters);
+                node(d.expr.get());
+                return;
+            }
+            default: return;   // identifiers, other literals, references, use/include, comments
+        }
+    }
+};
 
 std::string normalPath(const std::string& p) {
     std::error_code ec;
@@ -43,14 +258,17 @@ std::string normalPath(const std::string& p) {
 // main file overriding an included file's variable: that is configuration,
 // not a mistake. Two different included files overriding each other are
 // silent too.
+//
+// `warnings`, when given, receives the file's parse-time warnings in the
+// order OpenSCAD's parser prints them: statement by statement, each
+// statement's undefined string escapes and then the reassignment it makes.
 std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::ASTNode*>& nodes,
-                                                 const std::string& mainFile,
-                                                 const std::function<void(const std::string&)>& logFn) {
+                                                 const std::string& mainFile, std::vector<std::string>* warnings) {
     std::vector<Reassignment> found;
     auto merged = mergeReassignments(nodes, &found);
-    if (!merged) return nodes;
+    if (!warnings) return merged ? *merged : nodes;
     const std::string main = normalPath(mainFile);
-    for (const Reassignment& r : found) {
+    auto reassignment = [&](const Reassignment& r) {
         const std::string prevFile = normalPath(r.first->origin);
         const std::string currFile = normalPath(r.here->origin);
         std::string where;   // the file named in the message, if not the main one
@@ -64,15 +282,40 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
             warnIt = true;   // the main file's value overwritten by an include
             where = prevFile;
         }
-        if (!warnIt || !logFn) continue;
+        if (!warnIt) return;
         std::string msg = "\"" + r.name + "\" was assigned on line " + std::to_string(r.first->line);
         if (!where.empty()) {
             const fs::path rel = oscad::pathFromUtf8(where).lexically_relative(oscad::pathFromUtf8(main).parent_path());
             msg += " of \"" + (rel.empty() ? where : oscad::utf8GenericFromPath(rel)) + "\"";   // quoted: upstream streams an fs::path
         }
-        logFn(formatWarning(msg + " but was overwritten", r.here, {}));
+        warnings->push_back(formatWarning(msg + " but was overwritten", r.here, {}));
+    };
+    // `found` is in statement order, so one cursor pairs each with its node.
+    size_t next = 0;
+    for (const oscad::ASTNode* n : nodes) {
+        warnUndefinedEscapes(*n, *warnings);
+        for (; next < found.size() && found[next].here == &n->position(); ++next) reassignment(found[next]);
     }
-    return *merged;
+    return merged ? *merged : nodes;
+}
+
+// One file's parse-time warnings and the files it uses, as OpenSCAD orders
+// them: SourceFile::registerUse moves a repeated use to the FRONT, so the
+// last use of a file decides its place, latest first.
+struct FileWarnings {
+    std::vector<std::string> lines;
+    std::vector<std::string> uses;
+};
+using ParseWarnings = std::unordered_map<std::string, FileWarnings>;
+
+// OpenSCAD prints a file's warnings as it parses it, then loads the files it
+// uses, each parsed once per run however often it is used.
+void emitParseWarnings(const std::string& file, const ParseWarnings& all, std::unordered_set<std::string>& done,
+                       const std::function<void(const std::string&)>& logFn) {
+    auto it = all.find(file);
+    if (it == all.end() || !done.insert(file).second) return;
+    for (const std::string& line : it->second.lines) logFn(line);
+    for (const std::string& used : it->second.uses) emitParseWarnings(used, all, done, logFn);
 }
 
 // The recursion. `table` is threaded through every level rather than each
@@ -86,9 +329,13 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
                                         const std::string& currentFile,
                                         const std::string& mainFile,
                                         const std::function<void(const std::string&)>& logFn,
-                                        oscad::ScopeTable& table) {
+                                        oscad::ScopeTable& table, ParseWarnings& parseWarnings) {
     ResolvedUseScopes result;
-    const std::vector<const oscad::ASTNode*> ownNodes = mergeTopLevel(ownNodesIn, mainFile, logFn);
+    // A file used again needs no second scan: OpenSCAD parses it once.
+    const auto [mine, firstLoad] = parseWarnings.try_emplace(normalPath(currentFile));
+    FileWarnings* warnings = firstLoad ? &mine->second : nullptr;
+    const std::vector<const oscad::ASTNode*> ownNodes =
+        mergeTopLevel(ownNodesIn, mainFile, warnings ? &warnings->lines : nullptr);
 
     std::vector<const oscad::ASTNode*> injected;
     // Declarations pulled in from one used file, paired with that file's
@@ -117,6 +364,11 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
             }
             continue;
         }
+        if (warnings) {
+            const std::string used = normalPath(lib.resolvedPath);
+            std::erase(warnings->uses, used);
+            warnings->uses.insert(warnings->uses.begin(), used);
+        }
         if (lib.ast.empty()) continue;
 
         // Move the library's AST into a stable slot in usedFileAsts before
@@ -128,7 +380,8 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
         std::vector<const oscad::ASTNode*> libBorrowed;
         libBorrowed.reserve(libAst.size());
         for (const auto& n : libAst) libBorrowed.push_back(n.get());
-        ResolvedUseScopes nested = resolveUseScopesInto(libBorrowed, lib.resolvedPath, mainFile, logFn, table);
+        ResolvedUseScopes nested =
+            resolveUseScopesInto(libBorrowed, lib.resolvedPath, mainFile, logFn, table, parseWarnings);
 
         std::vector<const oscad::ASTNode*> libInjected;
         for (const oscad::ASTNode* n : nested.ownNodesFiltered) {
@@ -190,12 +443,28 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
 
 } // namespace
 
+void warnUndefinedEscapes(const oscad::ASTNode& node, std::vector<std::string>& out) {
+    EscapeScan scan;
+    scan.node(&node);
+    // Source order, which is the lexer's: a walk of the tree need not be.
+    std::stable_sort(scan.found.begin(), scan.found.end(), [](const auto& a, const auto& b) {
+        return a.first->position().start_offset < b.first->position().start_offset;
+    });
+    for (const auto& [lit, count] : scan.found)
+        for (int k = 0; k < count; ++k) out.push_back(formatWarning("Undefined escape sequence", &lit->position(), {}));
+}
+
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
                                     const std::function<void(const std::string&)>& logFn) {
     // One table for the whole resolution, handed to the root scope at the
     // end so it lives exactly as long as the scopes it points into.
     auto table = std::make_unique<oscad::ScopeTable>();
-    ResolvedUseScopes result = resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table);
+    ParseWarnings parseWarnings;
+    ResolvedUseScopes result = resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table, parseWarnings);
+    if (logFn) {
+        std::unordered_set<std::string> done;
+        emitParseWarnings(normalPath(currentFile), parseWarnings, done, logFn);
+    }
     if (result.rootScope) result.rootScope->adoptTable(std::move(table));
     return result;
 }

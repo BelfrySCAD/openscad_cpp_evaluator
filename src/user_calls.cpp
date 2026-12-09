@@ -15,7 +15,7 @@ const CompiledChunk* Evaluator::lookupOrCompileChunk(const oscad::FunctionDeclar
         auto chunk = tryCompileFunction(decl, scopeTable_, coverage_);
         if (!chunk) cannotCompile(decl);
         it = chunkCache_.emplace(&decl, std::move(chunk)).first;
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;
@@ -39,7 +39,7 @@ const CompiledChunk* Evaluator::lookupOrCompileModuleChunk(const oscad::ModuleDe
         auto chunk = tryCompileModuleBody(decl, scopeTable_, coverage_);
         if (!chunk) cannotCompile(decl);
         it = moduleChunkCache_.emplace(&decl, std::move(chunk)).first;
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;
@@ -59,7 +59,7 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
     if (it == stmtExprChunkCache_.end()) {
         it = stmtExprChunkCache_.emplace(&node, tryCompileStatementExpr(node, scopeOfNode(node), scopeTable_, coverage_)).first;
         if (!it->second) cannotCompile(node);
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         // Register the literals it contains, as lookupOrCompileChunk does,
         // so a later call to such a closure value finds its chunk.
         flattenNestedLiterals(*it->second);
@@ -78,7 +78,7 @@ const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vect
     if (it == childrenListChunkCache_.end()) {
         it = childrenListChunkCache_.emplace(key, tryCompileChildrenList(children, scopeTable_, scopeOfNode(*first), coverage_)).first;
         if (!it->second) cannotCompile(*first);
-        warnUndefinedEscapes(*it->second);
+        warnReassignments(*it->second);
         flattenNestedLiterals(*it->second);
     }
     return &*it->second;

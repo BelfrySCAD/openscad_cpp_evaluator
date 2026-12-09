@@ -493,10 +493,9 @@ public:
                 return;
             case NodeKind::StringLiteral: {
                 const auto& lit = static_cast<const oscad::StringLiteral&>(node);
-                int undefinedEscapes = 0;
-                Value v{unescapeStringLiteral(lit.val, &undefinedEscapes)};
-                if (undefinedEscapes) chunk_.undefinedEscapeLiterals.emplace_back(&lit, undefinedEscapes);
-                out.push_back({Op::PushConst, internConst(std::move(v)), 0, nullptr});
+                // Its undefined escapes were warned about when the file was
+                // loaded (warnUndefinedEscapes, eval_use.hpp).
+                out.push_back({Op::PushConst, internConst(Value{unescapeStringLiteral(lit.val)}), 0, nullptr});
                 return;
             }
             case NodeKind::UndefinedLiteral:

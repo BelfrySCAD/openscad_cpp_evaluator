@@ -1,5 +1,6 @@
 #pragma once
 
+#include "openscad_cpp_evaluator/eval_use.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include "openscad_cpp_parser/api.hpp"
@@ -24,6 +25,17 @@ inline std::vector<std::unique_ptr<oscad::ASTNode>> parseSrc(const std::string& 
     return oscad::getASTFromString(code);
 }
 
+// What resolveUseScopes() prints while loading a file and these helpers,
+// which skip it, would otherwise lose: the parse-time escape warnings.
+inline std::vector<std::unique_ptr<oscad::ASTNode>> parseSrc(const std::string& code, const EchoFn& echoFn) {
+    auto ast = parseSrc(code);
+    if (!echoFn) return ast;
+    std::vector<std::string> lines;
+    for (const auto& n : ast) warnUndefinedEscapes(*n, lines);
+    for (const std::string& l : lines) echoFn(l);
+    return ast;
+}
+
 // Parses `code` as a single top-level assignment's RHS: `x = {code};`.
 // Returned pointer is only valid as long as the caller keeps `ast` alive.
 inline const oscad::Expression* exprSrc(const std::string& code, std::vector<std::unique_ptr<oscad::ASTNode>>& ast) {
@@ -45,7 +57,7 @@ struct Evaluated {
 };
 
 inline Evaluated evalSrc(const std::string& code, EchoFn echoFn = {}) {
-    Evaluated e{parseSrc(code), nullptr, Evaluator(std::move(echoFn)), {}, {}};
+    Evaluated e{parseSrc(code, echoFn), nullptr, Evaluator(std::move(echoFn)), {}, {}};
     e.scope = oscad::buildScopes(e.ast);
     EvalContext ctx = EvalContext::makeRoot(e.scope.get());
     e.tree = e.ev.resolveTree(e.ast, ctx);
@@ -56,7 +68,7 @@ inline Evaluated evalSrc(const std::string& code, EchoFn echoFn = {}) {
 // Same, but via Evaluator::evaluate() (applies the top-level show_only
 // filter) rather than calling resolveTree()+generateTree() directly.
 inline Evaluated evaluateSrc(const std::string& code, EchoFn echoFn = {}) {
-    Evaluated e{parseSrc(code), nullptr, Evaluator(std::move(echoFn)), {}, {}};
+    Evaluated e{parseSrc(code, echoFn), nullptr, Evaluator(std::move(echoFn)), {}, {}};
     e.scope = oscad::buildScopes(e.ast);
     EvalContext ctx = EvalContext::makeRoot(e.scope.get());
     e.bodies = e.ev.evaluate(e.ast, ctx);
@@ -68,7 +80,7 @@ inline Evaluated evaluateSrc(const std::string& code, EchoFn echoFn = {}) {
 // instances (each with its own fresh AST/Evaluator, matching how a real
 // long-lived host reuses a ManifoldCache across separate evaluate() calls).
 inline Evaluated evalSrcWithCache(const std::string& code, std::shared_ptr<ManifoldCache> cache, EchoFn echoFn = {}) {
-    Evaluated e{parseSrc(code), nullptr, Evaluator(std::move(echoFn), nullptr, std::move(cache)), {}, {}};
+    Evaluated e{parseSrc(code, echoFn), nullptr, Evaluator(std::move(echoFn), nullptr, std::move(cache)), {}, {}};
     e.scope = oscad::buildScopes(e.ast);
     EvalContext ctx = EvalContext::makeRoot(e.scope.get());
     e.tree = e.ev.resolveTree(e.ast, ctx);

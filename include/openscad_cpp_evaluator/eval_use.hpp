@@ -63,6 +63,12 @@ struct ResolvedUseScopes {
 // `use` target (a file that can't be found is not reported at all,
 // matching real OpenSCAD's own tolerant behavior here) vs. logging any
 // other failure (e.g. a syntax error in the used file) via `logFn`.
+// Also prints, through `logFn`, the warnings OpenSCAD's parser gives while
+// loading the files -- reassignments and undefined string escapes -- in its
+// order: currentFile's statement by statement (included files where they
+// are included, so once per include), then each used file once per call,
+// in OpenSCAD's use order. Once per call is once per run: OpenSCAD is one
+// process per run, so a second evaluation prints them again.
 ResolvedUseScopes resolveUseScopes(const std::vector<std::unique_ptr<oscad::ASTNode>>& ownNodes,
                                     const std::string& currentFile, const std::function<void(const std::string&)>& logFn);
 
@@ -72,5 +78,12 @@ ResolvedUseScopes resolveUseScopes(const std::vector<std::unique_ptr<oscad::ASTN
 // result, exactly as it must keep an owned AST alive.
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
                                     const std::function<void(const std::string&)>& logFn);
+
+// OpenSCAD's lexer's "Undefined escape sequence", one per undefined escape
+// in a string literal under `node`, in source order -- whether or not the
+// literal is ever evaluated. Appended to `out`, formatted. resolveUseScopes()
+// gives these for every file it loads; this is for a caller evaluating an
+// AST without it.
+void warnUndefinedEscapes(const oscad::ASTNode& node, std::vector<std::string>& out);
 
 } // namespace oscadeval

@@ -826,3 +826,67 @@ TEST(Parity2026_12, SvgThatIsNotWellFormedXmlIsAParseError) {
     EXPECT_NEAR(ok.area, 25.0, 1e-6);
     std::filesystem::remove(path);
 }
+
+// -- Group D (2026-12) -------------------------------------------------------
+
+// Undefined string escapes are a lexer warning: OpenSCAD gives one per escape
+// as each file is parsed, in source order, whether or not the string is ever
+// evaluated -- the main file (an include where it is included, between the
+// reassignment warnings the parser also gives), then each used file once,
+// however often it is used. We warned when a literal was first evaluated, so
+// f()'s never warned and the rest came in run order. RC1, on these files
+// named main.scad/u.scad/i.scad:
+//   WARNING: Undefined escape sequence in file main.scad, line 4
+//   WARNING: Undefined escape sequence in file main.scad, line 5
+//   WARNING: Undefined escape sequence in file main.scad, line 5
+//   WARNING: Undefined escape sequence in file i.scad, line 1
+//   WARNING: "a" was assigned on line 2 but was overwritten in file main.scad, line 7
+//   WARNING: Undefined escape sequence in file u.scad, line 1
+//   ECHO: "start"
+//   ECHO: "uq", "uq"
+TEST(Parity2026_12, UndefinedEscapesWarnAtParseTimeInSourceOrder) {
+    const auto u = tempPath("u.scad"), i = tempPath("i.scad"), main = tempPath("main.scad");
+    std::ofstream(u) << "function uf() = \"u\\q\";\n";
+    std::ofstream(i) << "iv = \"inc\\q\";\n";
+    const std::string useLine = "use <" + u.filename().string() + ">\n";
+    std::ofstream(main) << "echo(\"start\");\n"
+                           "a = 1;\n" + useLine +
+                               "function f() = \"\\q\";\n"
+                               "s = \"two \\q and \\w\";\n"
+                               "include <" + i.filename().string() + ">\n"
+                               "a = 2;\n" + useLine +
+                               "echo(uf(), uf());\n";
+    // Twice on one Evaluator's worth of state: each run is a fresh OpenSCAD
+    // process, so each prints its own set.
+    for (int run = 0; run < 2; ++run) {
+        std::vector<std::string> log;
+        auto echo = [&](const std::string& m) {
+            const size_t at = m.find(" in file ");
+            const size_t line = m.find(", line ");
+            if (at == std::string::npos) return log.push_back(m);
+            const std::string file = std::filesystem::path(m.substr(at + 9, line - at - 9)).filename().string();
+            log.push_back(m.substr(0, at) + " " + file + m.substr(line));
+        };
+        oscad::ParsedProgram program = oscad::getProgramFromFile(main.string());
+        ResolvedUseScopes used = resolveUseScopes(program.nodes, main.string(), echo);
+        Evaluator ev(echo);
+        ev.setUsedFileGlobals(used.usedFileGlobals);
+        EvalContext ctx = EvalContext::makeRoot(used.rootScope.get());
+        ev.evaluate(used.processedNodes, ctx);
+        const std::string esc = "WARNING: Undefined escape sequence ";
+        EXPECT_EQ(log, (std::vector<std::string>{
+                           esc + main.filename().string() + ", line 4",
+                           esc + main.filename().string() + ", line 5",
+                           esc + main.filename().string() + ", line 5",
+                           esc + i.filename().string() + ", line 1",
+                           "WARNING: \"a\" was assigned on line 2 but was overwritten " + main.filename().string() + ", line 7",
+                           esc + u.filename().string() + ", line 1",
+                           "ECHO: \"start\"",
+                           "ECHO: \"uq\", \"uq\"",
+                       }))
+            << "run " << run;
+    }
+    std::filesystem::remove(u);
+    std::filesystem::remove(i);
+    std::filesystem::remove(main);
+}

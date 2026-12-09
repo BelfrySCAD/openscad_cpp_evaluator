@@ -874,8 +874,7 @@ TEST(BcovSvgImport, AnImageAloneSaysWhyNothingWasImported) {
     EXPECT_NE(log[0].find("the SVG holds only a bitmap <image>, which has no outline to import"), std::string::npos)
         << log[0];
 }
-// The same warnings as RC1, which prints both escape warnings first (at
-// parse time); ours come when each literal is first evaluated, once each.
+// RC1 prints both escape warnings first, at parse time, and once each.
 TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
     EXPECT_EQ(run("t = true;"
                   "echo(2 ^ t, t | 5, \"a\" >> 1, t / [1], [1] / [1]);"
@@ -883,6 +882,7 @@ TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
                   "function u(x) = \"\\w\";"
                   "echo(u(1), u(2));"),
               (std::vector<std::string>{
+                  "WARNING: Undefined escape sequence",
                   "WARNING: Undefined escape sequence",
                   "WARNING: undefined operation (number ^ bool)",
                   "WARNING: undefined operation (bool | number)",
@@ -892,7 +892,6 @@ TEST(BcovExprEval, NonNumericOperandsAndEscapesWarnedOncePerLiteral) {
                   "ECHO: undef, undef, undef, undef, undef",
                   "ECHO: \"q0\"",
                   "ECHO: \"q1\"",
-                  "WARNING: Undefined escape sequence",
                   "ECHO: \"w\", \"w\"",
               }));
 }

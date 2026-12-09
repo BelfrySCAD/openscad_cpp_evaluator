@@ -686,10 +686,6 @@ struct Instruction {
 // applyDefaults()'s existing sibling-isolated defaultCtx; empty if that
 // parameter has no default. `bodyCode` is the function's own expression body.
 struct CompiledChunk {
-    // String literals whose text holds an escape OpenSCAD calls undefined,
-    // with how many: the Evaluator warns for them once, when the chunk is
-    // compiled (it has the warning channel; the compiler does not).
-    std::vector<std::pair<const oscad::StringLiteral*, int>> undefinedEscapeLiterals;
     // Reassignments merged in the statement lists compiled into this chunk
     // (see mergeReassignments), warned about the same way.
     std::vector<Reassignment> reassignments;

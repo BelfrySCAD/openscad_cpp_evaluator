@@ -600,10 +600,6 @@ public:
     // Public: builtins/import.cpp's not-manifold warning is emitted from a
     // free function, same reasoning as tagGenerated()/builtinChildren().
     void warn(const std::string& message, const oscad::Position* position);
-    // OpenSCAD's lexer warns "Undefined escape sequence" once per bad escape
-    // in the source. This warns for a literal the first time it is
-    // evaluated or compiled, and never again for that literal.
-    void warnUndefinedEscapes(const oscad::StringLiteral& lit, int count);
     // The unexpected-argument warnings, which a passing assert still prints.
     void warnAssertArgs(const std::vector<std::unique_ptr<oscad::Argument>>& arguments, const AssertLayout& layout);
     // A failed (or condition-less) assert, once every non-condition argument
@@ -619,11 +615,10 @@ public:
             if (assignments[j]->name->name == assignments[i]->name->name) return true;
         return false;
     }
-    std::unordered_set<const oscad::StringLiteral*> undefinedEscapesWarned_;
-    // Warnings a chunk's compile found, given once it is built: undefined
-    // string escapes, and reassignments its statement lists merged.
-    void warnUndefinedEscapes(const CompiledChunk& chunk) {
-        for (const auto& [lit, n] : chunk.undefinedEscapeLiterals) warnUndefinedEscapes(*lit, n);
+    // The reassignments a chunk's statement lists merged, warned once it is
+    // built. (Undefined string escapes are warned when the file loads:
+    // warnUndefinedEscapes, eval_use.hpp.)
+    void warnReassignments(const CompiledChunk& chunk) {
         for (const Reassignment& r : chunk.reassignments) warnReassignment(r);
     }
     // Hands one already-formatted warning line to echoFn_, recording it in

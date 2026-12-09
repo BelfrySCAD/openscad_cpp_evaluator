@@ -138,11 +138,6 @@ void Evaluator::warn(const std::string& message, const oscad::Position* position
     emitWarning(formatWarning(message, position, callStack_));
 }
 
-void Evaluator::warnUndefinedEscapes(const oscad::StringLiteral& lit, int count) {
-    if (!undefinedEscapesWarned_.insert(&lit).second) return;
-    for (int k = 0; k < count; ++k) warn("Undefined escape sequence", &lit.position());
-}
-
 void Evaluator::emitWarning(const std::string& formatted) {
     if (warnCapture != nullptr) warnCapture->push_back(formatted);
     if (echoFn_) echoFn_(formatted);
