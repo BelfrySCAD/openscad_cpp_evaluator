@@ -90,14 +90,14 @@ jobs:
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           # manylinux_2_28 (AlmaLinux 8) uses dnf, not apt -- but its default
           # AppStream repo only has bison 3.0.4, and the parser submodule's
-          # grammar requires %require "3.8". No newer bison package is
-          # available via dnf on this base image, so build one from source
-          # (fast: a few seconds) rather than switching manylinux images.
-          # Mirrors first, ftp.gnu.org last: ftp.gnu.org went unreachable
-          # (curl 7, connection timed out on 443) on both architectures for
-          # two consecutive runs of the v0.51.3 release, and it is a single
-          # point of failure for every Linux wheel we ship.
-          # ftpmirror.gnu.org is GNU's own redirector to a nearby mirror.
+          # grammar requires %require "3.8". So bison is built from source
+          # (fast: about a minute), on macOS too.
+          # The source comes from this repo's own `ci-deps` pre-release, not
+          # from GNU: ftp.gnu.org going unreachable blocked 0.51.2, 0.51.3
+          # and 1.65.0 (on macOS through Homebrew, which built flex's
+          # libunistring from source and fetched it from there). The tarball
+          # there was checked against GNU's signature before upload; the
+          # SHA-256 below is checked on every download.
           # Every line stays at THIS indent on purpose -- a more-indented
           # line in a `>-` folded scalar keeps its newline instead of
           # folding to a space, which would split a URL from its curl.
@@ -110,19 +110,24 @@ jobs:
           # testing the command on a Mac proves nothing about this curl.
           CIBW_BEFORE_ALL_LINUX: >-
             dnf install -y flex &&
-            { curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 https://ftpmirror.gnu.org/bison/bison-3.8.2.tar.gz -o /tmp/bison.tar.gz ||
-            curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 https://mirrors.kernel.org/gnu/bison/bison-3.8.2.tar.gz -o /tmp/bison.tar.gz ||
-            curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.gz -o /tmp/bison.tar.gz ; } &&
+            curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 https://github.com/BelfrySCAD/openscad_cpp_evaluator/releases/download/ci-deps/bison-3.8.2.tar.gz -o /tmp/bison.tar.gz &&
+            echo "06c9e13bdf7eb24d4ceb6b59205a4f67c2c7e7213119644430fe82fbd14a0abb  /tmp/bison.tar.gz" | sha256sum -c - &&
             cd /tmp && tar xzf bison.tar.gz && cd bison-3.8.2 &&
             ./configure --prefix=/usr/local && make -j$(nproc) && make install
-          # Mirrors ci.yml's macOS step: the hosted runner image ships an
-          # untrusted aws/tap pre-tapped; untap before installing.
-          CIBW_BEFORE_ALL_MACOS: "brew untap aws/tap || true; brew install bison flex"
+          # macOS ships flex 2.6.4 (enough) but bison 2.3, so only bison is
+          # built, into ~/bison, which CIBW_ENVIRONMENT_MACOS puts on PATH.
+          # No Homebrew, so the parser's CMakeLists finds no /opt/homebrew or
+          # /usr/local/opt bison to prefer over it.
+          CIBW_BEFORE_ALL_MACOS: >-
+            curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 https://github.com/BelfrySCAD/openscad_cpp_evaluator/releases/download/ci-deps/bison-3.8.2.tar.gz -o /tmp/bison.tar.gz &&
+            echo "06c9e13bdf7eb24d4ceb6b59205a4f67c2c7e7213119644430fe82fbd14a0abb  /tmp/bison.tar.gz" | shasum -a 256 -c - &&
+            cd /tmp && tar xzf bison.tar.gz && cd bison-3.8.2 &&
+            ./configure --prefix=$HOME/bison && make -j$(sysctl -n hw.ncpu) && make install
           # openscad_cpp_parser's expression.cpp uses std::to_chars for
           # floats, which Apple's libc++ marks unavailable below macOS 13.3
           # (independent of SDK/compiler version) -- cibuildwheel's default
           # deployment target (11.0) trips this. Bump it for both macOS archs.
-          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=13.3"
+          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=13.3 PATH=$HOME/bison/bin:$PATH"
           # Mirrors ci.yml's Windows step: windows-latest ships MSYS2 at
           # C:\msys64 (not on PATH); its bison/flex satisfy the parser
           # submodule's grammar version requirement.
