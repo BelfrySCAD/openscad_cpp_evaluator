@@ -644,15 +644,12 @@ TEST(ImportModuleContext, OffDuplicatedVerticesAndATriangleDegenerateAfterWeldin
     EXPECT_FALSE(anyContains(r.messages, "not a closed solid")) << ::testing::PrintToString(r.messages);
 }
 
-// A face index past the vertex list is an error, now that the weld reads
-// every index (it was handed to Manifold unchecked before).
-TEST(ImportModuleContext, ObjFaceIndexPastItsVerticesErrors) {
-    const auto path = tempPath("bad.obj");
-    std::ofstream(path) << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n";
-    const std::string err = importFailure("import(\"" + path.generic_string() + "\");");
-    EXPECT_EQ(err.rfind("ERROR: ", 0), 0u) << err;
-    EXPECT_NE(err.find("face index 8 is past its 3 vertices"), std::string::npos) << err;
-    std::filesystem::remove(path);
+// A face index outside the vertices read so far skips that face with a
+// warning naming the line, as OpenSCAD 2026.11 does; the rest imports.
+TEST(ImportModuleContext, ObjFaceIndexOutOfRangeWarnsAndSkipsTheFace) {
+    const Imported r = importText("range.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+                                               "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 9\n");
+    EXPECT_TRUE(anyContains(r.messages, "line 8: index 9 out of range")) << ::testing::PrintToString(r.messages);
 }
 
 TEST(ImportModuleContext, UnsupportedExtensionErrors) {
@@ -1162,10 +1159,36 @@ TEST(MeshImport, ObjSlashedFaceIndicesShortVertexAndBadIndex) {
     EXPECT_EQ(m.verts.size(), 3u);
     ASSERT_EQ(m.tris.size(), 1u);
     EXPECT_EQ(m.verts[static_cast<size_t>(m.tris[0][2])], (std::array<double, 3>{0, 1, 0}));
-    EXPECT_EQ(loadError(loadObj, "bad.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n"),
-              "face index 8 is past its 3 vertices");
-    EXPECT_EQ(loadError(loadObj, "neg.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n"),
-              "face index -1 is past its 3 vertices");
+    EXPECT_EQ(m.warnings, (std::vector<std::string>{"line 2: unrecognized line 'v 1 0'"}));
+    // Out of range, zero, or counting back past the first vertex: the face
+    // is skipped, one warning per bad index, as OpenSCAD 2026.11 does.
+    const LoadedMesh r = loadText(loadObj, "range.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\nf 0 1 2\nf -4 1 2\nf 1 2 3\n");
+    EXPECT_EQ(r.tris.size(), 1u);
+    EXPECT_EQ(r.warnings, (std::vector<std::string>{"line 4: index 9 out of range", "line 5: index 0 out of range",
+                                                    "line 6: index -4 out of range"}));
+}
+
+// #344: tabs separate fields; a negative index counts back from the last
+// vertex read so far; a number that does not parse is an error naming the
+// line, not a bare "stoi: no conversion".
+TEST(MeshImport, ObjTabsNegativeIndicesAndUnparsableNumbers) {
+    const std::string tetra = "v\t0 0 0\nv\t1 0 0\nv \t0 1 0\nv\t0 0 1\n";
+    const LoadedMesh tab = loadText(loadObj, "tab.obj", tetra + "f\t1 3 2\nf\t1 2 4\nf\t1 4 3\nf\t2 3 4\n");
+    EXPECT_EQ(tab.verts.size(), 4u);
+    EXPECT_EQ(tab.tris.size(), 4u);
+    EXPECT_TRUE(tab.warnings.empty());
+    const LoadedMesh neg = loadText(loadObj, "neg.obj", tetra + "f -4 -2 -3\nf -4 -3 -1\nf -4 -1 -2\nf -3 -2 -1\n");
+    EXPECT_EQ(neg.tris, tab.tris);
+    // relative to the vertices read so far, not the whole file
+    const LoadedMesh mid = loadText(loadObj, "mid.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\nv 0 0 1\nf -1 -2 -3\n");
+    ASSERT_EQ(mid.tris.size(), 2u);
+    EXPECT_EQ(mid.tris[0], (std::array<int, 3>{0, 1, 2}));
+    EXPECT_EQ(mid.tris[1], (std::array<int, 3>{3, 2, 1}));
+    EXPECT_NE(loadError(loadObj, "bad.obj", tetra + "f 1 3 2\nf 2 3 x\n").find("line 6: can't parse face line 'f 2 3 x'"),
+              std::string::npos);
+    EXPECT_NE(loadError(loadObj, "badv.obj", "v 0 0 0\nv 1 0 x\n").find("line 2: can't parse vertex line 'v 1 0 x'"),
+              std::string::npos);
+    EXPECT_NE(loadError(loadObj, "half.obj", tetra + "f 1 2 3x\n").find("can't parse face line"), std::string::npos);
 }
 
 // A component pointing into another part of the package (p:path) is

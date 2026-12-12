@@ -161,30 +161,71 @@ LoadedMesh loadStl(const std::string& path) {
 }
 
 LoadedMesh loadObj(const std::string& path) {
+    // As OpenSCAD 2026.11 reads it (openscad/openscad#7232): fields split on
+    // any whitespace, tabs included; an index is 1-based, or negative to
+    // count back from the last vertex read so far; an index outside the
+    // vertices read so far skips its face with a warning, as does a vertex
+    // line short of three coordinates; and a number that does not parse is
+    // an error naming the line.
     LoadedMesh out;
+    int lineNo = 0;
     for (const std::string& raw : splitLines(readWholeFileText(path))) {
-        const std::string line = trim(raw);
-        if (line.rfind("v ", 0) == 0) {
-            const std::vector<std::string> p = splitWs(line);
-            if (p.size() < 4) continue;
-            out.verts.push_back({std::stod(p[1]), std::stod(p[2]), std::stod(p[3])});
-        } else if (line.rfind("f ", 0) == 0) {
-            const std::vector<std::string> tokens = splitWs(line);
-            std::vector<int> idx;
-            for (size_t i = 1; i < tokens.size(); ++i) {
-                const std::string& tok = tokens[i];
-                const size_t slash = tok.find('/');
-                const std::string first = slash == std::string::npos ? tok : tok.substr(0, slash);
-                idx.push_back(std::stoi(first) - 1);
+        ++lineNo;
+        const std::vector<std::string> p = splitWs(raw);
+        if (p.empty() || (p[0] != "v" && p[0] != "f")) continue;
+        const bool vertex = p[0] == "v";
+        const auto cantParse = [&] {
+            return std::runtime_error("OBJ file '" + path + "', line " + std::to_string(lineNo) + ": can't parse " +
+                                      (vertex ? "vertex" : "face") + " line '" + trim(raw) + "'");
+        };
+        if (vertex) {
+            if (p.size() < 4) {
+                out.warnings.push_back("line " + std::to_string(lineNo) + ": unrecognized line '" + trim(raw) + "'");
+                continue;
             }
-            for (size_t i = 1; i + 1 < idx.size(); ++i) out.tris.push_back({idx[0], idx[i], idx[i + 1]});
+            std::array<double, 3> v{};
+            for (size_t k = 0; k < 3; ++k) {
+                size_t used = 0;
+                try {
+                    v[k] = std::stod(p[k + 1], &used);
+                } catch (const std::exception&) {
+                    throw cantParse();
+                }
+                if (used != p[k + 1].size()) throw cantParse();
+            }
+            out.verts.push_back(v);  // any further values are w or a colour
+            continue;
         }
+        const int n = static_cast<int>(out.verts.size());
+        std::vector<int> idx;
+        bool ok = true;
+        for (size_t k = 1; k < p.size(); ++k) {
+            const std::string first = p[k].substr(0, p[k].find('/'));
+            size_t used = 0;
+            long i = 0;
+            try {
+                i = std::stol(first, &used);
+            } catch (const std::exception&) {
+                throw cantParse();
+            }
+            if (used != first.size()) throw cantParse();
+            const long at = i < 0 ? n + i : i - 1;
+            if (i == 0 || at < 0 || at >= n) {
+                out.warnings.push_back("line " + std::to_string(lineNo) + ": index " + first + " out of range");
+                ok = false;
+            }
+            idx.push_back(static_cast<int>(at));
+        }
+        if (!ok) continue;
+        for (size_t k = 1; k + 1 < idx.size(); ++k) out.tris.push_back({idx[0], idx[k], idx[k + 1]});
     }
     // OpenSCAD welds an OBJ's exactly-equal vertices across the whole file,
     // `o`/`g` boundaries included (checked, 2026.02.01: two halves of a cube
     // in separate `o` objects, each with its own vertex copies, import as
     // one closed cube).
-    return weldVertices(out.verts, out.tris);
+    LoadedMesh welded = weldVertices(out.verts, out.tris);
+    welded.warnings = std::move(out.warnings);
+    return welded;
 }
 
 LoadedMesh loadOff(const std::string& path) {
