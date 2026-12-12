@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <set>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -373,6 +374,7 @@ struct ThreeMfObject {
     LoadedMesh mesh;
     bool hasMesh = false;
     struct Component {
+        std::string part;  // the model part the object lives in
         std::string objectId;
         Affine3 transform;
     };
@@ -395,42 +397,52 @@ struct ThreeMfObject {
 // solid stays right side out (OpenSCAD keeps it inside out until a boolean
 // flips it).
 LoadedMesh loadThreeMf(const std::string& path) {
-    const std::vector<uint8_t> xmlBytes = readStoredZipEntryBySuffix(path, "3dmodel.model");
-    const std::string xml(xmlBytes.begin(), xmlBytes.end());
-    const std::string_view doc(xml);
-
-    std::map<std::string, ThreeMfObject> objects;
-    std::vector<std::string> order;
+    // Objects are keyed by part and id: ids are local to a model part, and a
+    // production-extension component or item (p:path, as Bambu Studio
+    // writes) names the part its object lives in. Parts load on first use.
+    const std::string root = "";
+    std::map<std::pair<std::string, std::string>, ThreeMfObject> objects;
+    std::set<std::string> loadedParts;
+    std::vector<std::string> order;  // the root part's object ids
+    std::vector<std::string_view> items;
+    std::string rootXml;
     LoadedMesh out;
-    bool externalPart = false;
-    for (const std::string_view objTag : startTags(doc, "object")) {
-        const size_t bodyStart = static_cast<size_t>(objTag.data() - doc.data()) + objTag.size();
-        const size_t bodyEnd = doc.find("</object>", bodyStart);
-        const std::string_view body = doc.substr(bodyStart, bodyEnd == std::string_view::npos ? std::string_view::npos : bodyEnd - bodyStart);
-        const std::string id = xmlAttr(objTag, "id").value_or("");
-        ThreeMfObject obj;
-        if (body.find("<mesh") != std::string_view::npos) {
-            obj.hasMesh = true;
-            for (const std::string_view tag : startTags(body, "vertex"))
-                obj.mesh.verts.push_back({std::stod(attrValue(tag, "x")), std::stod(attrValue(tag, "y")), std::stod(attrValue(tag, "z"))});
-            for (const std::string_view tag : startTags(body, "triangle"))
-                obj.mesh.tris.push_back({std::stoi(attrValue(tag, "v1")), std::stoi(attrValue(tag, "v2")), std::stoi(attrValue(tag, "v3"))});
+    const auto loadPart = [&](const std::string& part) {
+        if (!loadedParts.insert(part).second) return;
+        std::vector<uint8_t> bytes;
+        if (part.empty()) {
+            bytes = readStoredZipEntryBySuffix(path, "3dmodel.model");
+        } else {
+            // A part name is absolute in the package; zip entry names are not.
+            bytes = readStoredZipEntry(path, part[0] == '/' ? part.substr(1) : part);
         }
-        for (const std::string_view tag : startTags(body, "component")) {
-            // ponytail: a production-extension component pointing into
-            // another model part (p:path, as Bambu Studio writes) is skipped
-            // with a warning; read that part when someone needs it.
-            if (xmlAttr(tag, "p:path")) {
-                externalPart = true;
-                continue;
+        std::string xml(bytes.begin(), bytes.end());
+        const std::string_view doc(xml);
+        for (const std::string_view objTag : startTags(doc, "object")) {
+            const size_t bodyStart = static_cast<size_t>(objTag.data() - doc.data()) + objTag.size();
+            const size_t bodyEnd = doc.find("</object>", bodyStart);
+            const std::string_view body = doc.substr(bodyStart, bodyEnd == std::string_view::npos ? std::string_view::npos : bodyEnd - bodyStart);
+            const std::string id = xmlAttr(objTag, "id").value_or("");
+            ThreeMfObject obj;
+            if (body.find("<mesh") != std::string_view::npos) {
+                obj.hasMesh = true;
+                for (const std::string_view tag : startTags(body, "vertex"))
+                    obj.mesh.verts.push_back({std::stod(attrValue(tag, "x")), std::stod(attrValue(tag, "y")), std::stod(attrValue(tag, "z"))});
+                for (const std::string_view tag : startTags(body, "triangle"))
+                    obj.mesh.tris.push_back({std::stoi(attrValue(tag, "v1")), std::stoi(attrValue(tag, "v2")), std::stoi(attrValue(tag, "v3"))});
             }
-            obj.components.push_back({xmlAttr(tag, "objectid").value_or(""), parseTransform(xmlAttr(tag, "transform"), path)});
+            for (const std::string_view tag : startTags(body, "component"))
+                obj.components.push_back({xmlAttr(tag, "p:path").value_or(part), xmlAttr(tag, "objectid").value_or(""),
+                                          parseTransform(xmlAttr(tag, "transform"), path)});
+            if (part.empty()) order.push_back(id);
+            objects[{part, id}] = std::move(obj);
         }
-        order.push_back(id);
-        objects[id] = std::move(obj);
-    }
-    if (externalPart)
-        out.warnings.push_back("this 3MF keeps part of its model in another file of the package (a production-extension p:path component), which is not imported");
+        if (part.empty()) {
+            rootXml = std::move(xml);
+            items = startTags(std::string_view(rootXml), "item");
+        }
+    };
+    loadPart(root);
 
     const auto place = [&](const LoadedMesh& mesh, const Affine3& m) {
         const double det = m.a[0][0] * (m.a[1][1] * m.a[2][2] - m.a[1][2] * m.a[2][1]) -
@@ -452,22 +464,25 @@ LoadedMesh loadThreeMf(const std::string& path) {
         appendWelded(out, placed);
     };
 
-    const std::vector<std::string_view> items = startTags(doc, "item");
     if (items.empty()) {
         for (const std::string& id : order)
-            if (objects[id].hasMesh) place(objects[id].mesh, Affine3{});
+            if (objects[{root, id}].hasMesh) place(objects[{root, id}].mesh, Affine3{});
         return out;
     }
     // Depth-limited, so a component cycle (invalid, but possible) ends.
-    std::function<void(const std::string&, const Affine3&, int)> instance = [&](const std::string& id, const Affine3& m, int depth) {
-        const auto it = objects.find(id);
-        if (it == objects.end()) throw std::runtime_error("3MF file '" + path + "': object " + id + " is used but never defined");
-        if (depth > 64) throw std::runtime_error("3MF file '" + path + "': components nest more than 64 deep (a cycle?)");
-        if (it->second.hasMesh) place(it->second.mesh, m);
-        for (const auto& c : it->second.components) instance(c.objectId, compose(m, c.transform), depth + 1);
-    };
+    std::function<void(const std::string&, const std::string&, const Affine3&, int)> instance =
+        [&](const std::string& part, const std::string& id, const Affine3& m, int depth) {
+            loadPart(part);
+            const auto it = objects.find({part, id});
+            if (it == objects.end())
+                throw std::runtime_error("3MF file '" + path + "': object " + id + (part.empty() ? "" : " of " + part) + " is used but never defined");
+            if (depth > 64) throw std::runtime_error("3MF file '" + path + "': components nest more than 64 deep (a cycle?)");
+            if (it->second.hasMesh) place(it->second.mesh, m);
+            for (const auto& c : it->second.components) instance(c.part, c.objectId, compose(m, c.transform), depth + 1);
+        };
     for (const std::string_view item : items)
-        instance(xmlAttr(item, "objectid").value_or(""), parseTransform(xmlAttr(item, "transform"), path), 0);
+        instance(xmlAttr(item, "p:path").value_or(root), xmlAttr(item, "objectid").value_or(""),
+                 parseTransform(xmlAttr(item, "transform"), path), 0);
     return out;
 }
 

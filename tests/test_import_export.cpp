@@ -1191,20 +1191,40 @@ TEST(MeshImport, ObjTabsNegativeIndicesAndUnparsableNumbers) {
     EXPECT_NE(loadError(loadObj, "half.obj", tetra + "f 1 2 3x\n").find("can't parse face line"), std::string::npos);
 }
 
-// A component pointing into another part of the package (p:path) is
-// skipped and says so; the rest places as usual. `pid` is not mistaken for
-// `id`.
-TEST(MeshImport, ThreeMfProductionComponentIsSkippedWithAWarning) {
-    const LoadedMesh m = load3mf(std::string("<model><resources><object pid=\"9\" id=\"1\">") + kTetraMesh +
-                                 "</object><object id=\"2\"><components>"
-                                 "<component p:path=\"/3D/other.model\" objectid=\"7\"/>"
-                                 "<component objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 10 0 0\"/>"
-                                 "</components></object></resources><build><item objectid=\"2\"/></build></model>");
-    EXPECT_EQ(m.verts.size(), 4u);
-    EXPECT_EQ(m.tris.size(), 4u);
-    EXPECT_DOUBLE_EQ(minX(m), 10.0);
-    ASSERT_EQ(m.warnings.size(), 1u);
-    EXPECT_NE(m.warnings[0].find("production-extension p:path"), std::string::npos);
+// A component or item pointing into another part of the package (p:path,
+// as Bambu Studio writes) instances the object of that id in that part: ids
+// are local to a part, so both parts' object 1 are placed, each once per
+// reference. `pid` is not mistaken for `id`. A part the package lacks is an
+// error naming it.
+TEST(MeshImport, ThreeMfProductionPathReachesAnotherPart) {
+    const std::string root = std::string("<model><resources><object pid=\"9\" id=\"1\">") + kTetraMesh +
+                             "</object><object id=\"2\"><components>"
+                             "<component p:path=\"/3D/Objects/object_1.model\" objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 20 0 0\"/>"
+                             "<component objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 10 0 0\"/>"
+                             "</components></object></resources><build><item objectid=\"2\"/>"
+                             "<item p:path=\"/3D/Objects/object_1.model\" objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 0 50 0\"/>"
+                             "</build></model>";
+    const std::string part = std::string("<model><resources><object id=\"1\">") + kTetraMesh + "</object></resources></model>";
+    const auto p = tempPath("production.3mf");
+    writeStoredZip(p.string(), {ZipEntry{"3D/3dmodel.model", std::vector<uint8_t>(root.begin(), root.end())},
+                                ZipEntry{"3D/Objects/object_1.model", std::vector<uint8_t>(part.begin(), part.end())}});
+    const LoadedMesh m = loadThreeMf(p.string());
+    std::filesystem::remove(p);
+    EXPECT_EQ(m.verts.size(), 12u);
+    EXPECT_EQ(m.tris.size(), 12u);
+    EXPECT_TRUE(m.warnings.empty());
+    std::vector<double> xs, ys;
+    for (const auto& v : m.verts) {
+        xs.push_back(v[0]);
+        ys.push_back(v[1]);
+    }
+    EXPECT_EQ(std::count(xs.begin(), xs.end(), 10.0) + std::count(xs.begin(), xs.end(), 20.0), 6);  // two tetras, x origin 10 and 20
+    EXPECT_EQ(std::count(ys.begin(), ys.end(), 50.0), 3);  // the item placed at y 50
+
+    EXPECT_NE(load3mfError("<model><resources></resources><build>"
+                           "<item p:path=\"/3D/missing.model\" objectid=\"1\"/></build></model>")
+                  .find("no entry named '3D/missing.model'"),
+              std::string::npos);
 }
 
 // No <build>: every mesh object as it stands, a components-only object
