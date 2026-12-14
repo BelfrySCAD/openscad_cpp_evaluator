@@ -3,6 +3,7 @@
 
 #include "test_helpers.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <gtest/gtest.h>
 #include <numbers>
@@ -335,6 +336,26 @@ TEST(Offset, NegativeDeltaShrinksTheSquare) {
     ASSERT_EQ(e.bodies.size(), 1u);
     ASSERT_TRUE(e.bodies[0].section.has_value());
     EXPECT_NEAR(e.bodies[0].section->Area(), 2.0 * 2.0, 1e-6);
+}
+
+// An offset's vertices sit where a boolean would put them, so a shape and
+// a boolean's copy of its edge meet exactly. Offset used to snap to 1e-8
+// and booleans to 2^-27, leaving cracks ~5e-9 wide (BelfrySCAD#1210).
+TEST(Offset, VerticesSitOnTheBooleanGrid) {
+    Evaluated plain = evalSrc("offset(1/3) square(10);");
+    Evaluated unioned = evalSrc("union() { offset(1/3) square(10); square(1); }");
+    ASSERT_TRUE(plain.bodies[0].section.has_value());
+    ASSERT_TRUE(unioned.bodies[0].section.has_value());
+    const auto a = plain.bodies[0].section->ToPolygons();
+    const auto b = unioned.bodies[0].section->ToPolygons();
+    ASSERT_EQ(a.size(), 1u);
+    ASSERT_EQ(b.size(), 1u);
+    std::vector<std::pair<double, double>> pa, pb;
+    for (const auto& p : a[0]) pa.emplace_back(p.x, p.y);
+    for (const auto& p : b[0]) pb.emplace_back(p.x, p.y);
+    std::sort(pa.begin(), pa.end());
+    std::sort(pb.begin(), pb.end());
+    EXPECT_EQ(pa, pb);
 }
 
 // `r` owns position 0, so offset(2) == offset(r=2). It used to be

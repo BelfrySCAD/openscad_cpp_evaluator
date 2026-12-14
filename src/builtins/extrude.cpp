@@ -589,7 +589,13 @@ std::vector<ColoredBody> generateOffset(Evaluator& ev, const CSGParams& params,
     // corner reaches this limit.
     constexpr double kMiterLimit = 1e6;
     ColoredBody result;
-    result.section = cs->Offset(delta, jt, kMiterLimit, segs);
+    // Clipper2's offset snaps to a decimal grid (1e-8) and its booleans to a
+    // binary one (2^-27), so an offset shape and a boolean's copy of the same
+    // edge could miss by ~5e-9 -- a hairline crack once extruded, and
+    // zero-area faces in an STL (BelfrySCAD#1210). Re-unioning puts the
+    // offset on the boolean grid too.
+    result.section = manifold::CrossSection(cs->Offset(delta, jt, kMiterLimit, segs).ToPolygons(),
+                                            manifold::CrossSection::FillRule::Positive);
     result.color = valueToColor(params.at("color"));
     return {result};
 }
