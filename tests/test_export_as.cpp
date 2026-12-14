@@ -209,3 +209,21 @@ TEST(ExportAs, WritersCarryTheName) {
 TEST(ExportAs, FeatureIsAdvertised) {
     EXPECT_TRUE(anyContains(warningsOf(R"(echo(supported_feature("export-as"));)"), "ECHO: 1"));
 }
+
+TEST(ExportAs, PartWithCutFacesIsOneObject) {
+    // #1211: a difference()'s cut faces give it per-triangle colour, which
+    // kept it apart from the rest of its part, numbered A_1 and A_2 unless
+    // the script added union(). Now one object, as with union(), with the
+    // cut faces still in their own colour.
+    const std::string body = "cube(10); translate([10,0,0]) difference() { cube(10); translate([5,5,5]) cube(10); }";
+    EXPECT_EQ(split("export_as(\"A\") { " + body + " }"), (std::vector<std::string>{"A"}));
+    EXPECT_EQ(split("module m() { " + body + " } export_as(\"A\") m();"), (std::vector<std::string>{"A"}));
+    Evaluated e = evaluateSrc("export_as(\"A\") { " + body + " }");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies, nullptr, false, true);
+    ASSERT_EQ(objs.size(), 1u);
+    ASSERT_EQ(objs[0].triColors.size() * 3, objs[0].tris.size());
+    EXPECT_EQ(std::count(objs[0].triColors.begin(), objs[0].triColors.end(), kCutFaceColor), 6);
+    // Plain colours still split a part by colour.
+    EXPECT_EQ(split(R"(export_as("A") { color("red") cube(1); color("blue") translate([1,0,0]) cube(1); })"),
+              (std::vector<std::string>{"A_1", "A_2"}));
+}
