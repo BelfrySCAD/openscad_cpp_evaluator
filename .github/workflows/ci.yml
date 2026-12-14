@@ -12,7 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # No macOS: its hosted runners often go unacquired for 15 minutes and
+        # the job is cancelled, which reads as a failure. ctest runs on macOS
+        # locally before every release, and the wheels workflow builds and
+        # tests the macOS wheels.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       # A release PR changes pyproject.toml's version and nothing else, which
