@@ -542,6 +542,51 @@ static std::vector<std::array<float, 4>> resolveThemeColors(std::vector<std::arr
     return colors;
 }
 
+// `m` with its triangles regrouped into one run per colour, each run under a
+// fresh original ID recorded in `idColor`, so a boolean can scramble the
+// triangles and Manifold's run provenance still says what colour each is.
+static manifold::Manifold tagRunsByColor(const manifold::Manifold& m,
+                                         const std::vector<std::array<float, 4>>& triColors,
+                                         const std::array<float, 4>& base,
+                                         std::map<uint32_t, std::array<float, 4>>& idColor) {
+    // MeshGL64: rebuilt below, and float32 would move every vertex.
+    manifold::MeshGL64 mesh = m.GetMeshGL64();
+    const size_t n = mesh.triVerts.size() / 3;
+    std::vector<std::array<float, 4>> colors;
+    std::vector<std::vector<size_t>> groups;
+    for (size_t t = 0; t < n; ++t) {
+        const std::array<float, 4>& c = triColors.size() == n ? triColors[t] : base;
+        auto it = std::find(colors.begin(), colors.end(), c);
+        if (it == colors.end()) {
+            colors.push_back(c);
+            groups.emplace_back();
+            it = colors.end() - 1;
+        }
+        groups[it - colors.begin()].push_back(t);
+    }
+    std::vector<uint64_t> tris, runIndex, faceID;
+    std::vector<uint32_t> runIds;
+    tris.reserve(mesh.triVerts.size());
+    for (size_t g = 0; g < groups.size(); ++g) {
+        runIndex.push_back(tris.size());
+        const uint32_t id = manifold::Manifold::ReserveIDs(1);
+        idColor[id] = colors[g];
+        runIds.push_back(id);
+        for (size_t t : groups[g]) {
+            for (int k = 0; k < 3; ++k) tris.push_back(mesh.triVerts[3 * t + k]);
+            if (mesh.faceID.size() == n) faceID.push_back(mesh.faceID[t]);
+        }
+    }
+    runIndex.push_back(tris.size());
+    mesh.triVerts = std::move(tris);
+    mesh.runIndex = std::move(runIndex);
+    mesh.runOriginalID = std::move(runIds);
+    mesh.runTransform.clear();
+    mesh.faceID = std::move(faceID);
+    mesh.halfedgeTangent.clear();
+    return manifold::Manifold(mesh);
+}
+
 std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& bodies, std::vector<int>* openParts,
                                                 bool splitComponents, bool splitColors) {
     struct Solid {
@@ -594,6 +639,63 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         s.tris = s.man.GetMeshGL().triVerts;
         if (s.tris.empty()) continue;
         solids.push_back(std::move(s));
+    }
+
+    // A named part is one object when any of its bodies carries per-triangle
+    // colour (a difference()'s cut faces, a multi-colour union()): the key
+    // below gives such a body an object of its own, so the part came out
+    // numbered in pieces unless the script wrapped it in union() (#1211).
+    // Merged here as union() would, each triangle keeping its colour through
+    // Manifold's run provenance. Parts in plain colours still split by colour.
+    // ponytail: the merged part takes its first body's place in the painter's
+    // order, so a differently-keyed body between its members no longer cuts
+    // the later ones.
+    {
+        std::vector<Solid> merged;
+        std::vector<bool> taken(solids.size(), false);
+        for (size_t i = 0; i < solids.size(); ++i) {
+            if (taken[i]) continue;
+            std::vector<size_t> members{i};
+            if (solids[i].name)
+                for (size_t j = i + 1; j < solids.size(); ++j)
+                    if (!taken[j] && solids[j].name == solids[i].name && solids[j].owners == solids[i].owners)
+                        members.push_back(j);
+            const bool perTri = std::any_of(members.begin(), members.end(),
+                                            [&](size_t j) { return !solids[j].triColors.empty(); });
+            if (members.size() == 1 || !perTri) {
+                taken[i] = true;
+                merged.push_back(std::move(solids[i]));
+                continue;
+            }
+            std::map<uint32_t, std::array<float, 4>> idColor;
+            std::vector<manifold::Manifold> tagged;
+            for (size_t j : members) {
+                taken[j] = true;
+                tagged.push_back(tagRunsByColor(solids[j].man, solids[j].triColors,
+                                                solids[j].color.value_or(kDefaultGeometryColor), idColor));
+            }
+            Solid s;
+            s.man = addAll(tagged);
+            s.color = solids[i].color;
+            s.name = solids[i].name;
+            s.owners = solids[i].owners;
+            const manifold::MeshGL mesh = s.man.GetMeshGL();
+            s.tris = mesh.triVerts;
+            const size_t numTris = s.tris.size() / 3;
+            std::vector<std::array<float, 4>> colors(numTris, kDefaultGeometryColor);
+            for (size_t r = 0; r + 1 < mesh.runIndex.size(); ++r) {
+                const auto found = idColor.find(mesh.runOriginalID[r]);
+                if (found == idColor.end()) continue;
+                for (size_t t = mesh.runIndex[r] / 3; t < std::min<size_t>(mesh.runIndex[r + 1] / 3, numTris); ++t)
+                    colors[t] = found->second;
+            }
+            if (std::all_of(colors.begin(), colors.end(), [&](const auto& c) { return c == colors.front(); }))
+                s.color = colors.empty() ? s.color : std::optional(colors.front());
+            else
+                s.triColors = std::move(colors);
+            if (!s.tris.empty()) merged.push_back(std::move(s));
+        }
+        solids = std::move(merged);
     }
 
     std::vector<Claimed> claimedGroups;

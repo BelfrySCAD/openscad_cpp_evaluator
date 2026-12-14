@@ -2226,7 +2226,11 @@ formats have no object names and ignore it. Geometry outside any `export_as()` i
   and placement as without it. A file with no nesting writes no config and stays byte-identical.
 - **Export** (`splitBodiesForExport`): the name is part of the object key, so a named part is its own
   object whatever the colour options say, and two touching same-coloured parts no longer weld. With
-  colours split, colour still keys inside a name. A named part is split into its connected pieces
+  colours split, colour still keys inside a name -- unless any of the part's bodies has
+  per-triangle colour (a `difference()`'s cut faces), when the whole part is merged into one object
+  first, as `union()` would, each triangle keeping its colour through run provenance
+  (`tagRunsByColor`; BelfrySCAD#1211: such a body otherwise stood alone and the part came out
+  numbered unless the script wrapped it in `union()`). A named part is split into its connected pieces
   only when `splitComponents` is on, like unnamed geometry (BelfrySCAD D#1186; it used to split
   always), and a name that ends up as several objects (pieces, colours, an open shell beside a
   solid) is numbered `name_1`, `name_2`, ... so every object stays told apart (counted per full
