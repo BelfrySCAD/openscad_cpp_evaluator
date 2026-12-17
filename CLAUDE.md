@@ -577,6 +577,32 @@ build/tests/oscad_eval_tests
 build/tests/oscad_eval_tests --gtest_filter='FormatNumber.*'
 ```
 
+### WebAssembly (`wasm/`, #362)
+
+`emcmake cmake -S . -B build-wasm -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF`, then the
+`openscad_evaluator_wasm` target (the JS binding) and/or `openscad-cpp-evaluator` (the CLI, run
+with `node`); `node --test wasm/test_api.mjs` runs the Python binding tests, ported. CI builds and
+tests it on Emscripten 7.0.5. Every build difference is under `if(EMSCRIPTEN)`, so a native build
+is untouched:
+
+- **`-fwasm-exceptions`, everywhere.** Emscripten turns C++ exception catching off by default, which
+  made every script error an abort. Compile and link flag, set before any dependency is added.
+- **`MANIFOLD_PAR` off**: no threads. offset3d's `parallelFor` already runs inline when
+  `hardware_concurrency()` is 1, which it is here.
+- **`-include iterator`** for C++: Clipper2 (Manifold's) uses `std::back_inserter` without
+  including `<iterator>`, which Emscripten's libc++ no longer pulls in transitively.
+- **Bison**: the parser's Homebrew-bison lookup is `if(APPLE)`, and a cross build is not APPLE.
+
+The binding is `wasm/api.cpp` (bindings/module.cpp over embind) plus `wasm/api.js` (the Python
+facade, linked with `--post-js`). Names are camelCase, **data shapes keep Python's keys**, so the
+facade's docstrings describe both. `bindings/ast_to_py.cpp` is compiled unchanged against
+`wasm/nb_shim/` (nanobind's dict/list/None over `emscripten::val`), so `parse_ast` has one
+converter; if it starts using more of nanobind, the wasm build fails rather than drifting. No C++
+exception reaches JS: entry points throw JS `EvalError`/`ParseError`, and a JS callback's throw is
+carried through C++ as `JsCallbackError` (so destructors run) and rethrown as itself. A cancel
+request lands only from inside a callback -- there is no other thread. Measured: 2-3x slower than
+native, identical triangle counts/volumes/areas.
+
 ## Repo-specific CMake note
 
 `openscad_cpp_parser/src/CMakeLists.txt` exposes its public headers via

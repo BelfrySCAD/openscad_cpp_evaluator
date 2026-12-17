@@ -5,4 +5,5 @@ wheelhouse/
 *.egg-info/
 __pycache__/
 build-tbb/
+build-wasm/
 .DS_Store

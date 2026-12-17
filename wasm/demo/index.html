@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenSCAD evaluator — WebAssembly demo</title>
+<style>
+  :root { color-scheme: light dark; font: 13px system-ui, sans-serif; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-columns: minmax(320px, 40%) 1fr;
+         grid-template-rows: auto 1fr 30%; grid-template-areas: "bar bar" "code view" "log view"; }
+  #bar { grid-area: bar; display: flex; gap: 6px; align-items: center; padding: 6px; border-bottom: 1px solid #8884; }
+  #bar .status { margin-left: auto; opacity: .7; }
+  #code { grid-area: code; font: 13px ui-monospace, monospace; border: 0; padding: 8px; resize: none; tab-size: 4; }
+  #log { grid-area: log; margin: 0; padding: 8px; overflow: auto; font: 12px ui-monospace, monospace;
+         border-top: 1px solid #8884; white-space: pre-wrap; }
+  #log .warn { color: #c80; } #log .err { color: #d33; }
+  #view { grid-area: view; min-width: 0; min-height: 0; border-left: 1px solid #8884; }
+  label.button { border: 1px solid #8886; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="preview" disabled title="F5">Preview</button>
+  <button id="render" disabled title="F6">Render</button>
+  <select id="format" disabled></select>
+  <button id="export" disabled>Export</button>
+  <label class="button" title="Pick a library folder, e.g. BOSL2, then include &lt;BOSL2/std.scad&gt;">
+    Add library folder…<input id="lib" type="file" webkitdirectory hidden></label>
+  <span class="status" id="status">Loading evaluator…</span>
+</div>
+<textarea id="code" spellcheck="false">// Edit, then Preview (F5) or Render (F6).
+$fn = 48;
+difference() {
+    cube(20, center = true);
+    sphere(13);
+    #cylinder(h = 30, r = 4, center = true);
+}
+translate([0, 0, 12]) color("steelblue")
+    linear_extrude(3) text("wasm", size = 6, halign = "center", valign = "center");
+echo(str("Hello from WebAssembly, $preview = ", $preview));
+</textarea>
+<pre id="log"></pre>
+<div id="view"></div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const log = (msg, cls) => {
+  const line = document.createElement('div');
+  line.textContent = msg;
+  line.className = cls ?? (msg.startsWith('WARNING') ? 'warn' : msg.startsWith('ERROR') ? 'err' : '');
+  $('log').append(line);
+  line.scrollIntoView({ block: 'end' });
+};
+
+// ---- viewport: Z up, as OpenSCAD ----
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+view.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xfffff0);
+const camera = new THREE.PerspectiveCamera(22.5, 1, 0.1, 1e6);
+camera.up.set(0, 0, 1);
+camera.position.set(80, -120, 90);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.4));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+camera.add(sun);
+sun.position.set(1, 1, 2);
+scene.add(camera, new THREE.AxesHelper(1000));
+const model = new THREE.Group();
+scene.add(model);
+
+function resize() {
+  renderer.setSize(view.clientWidth, view.clientHeight);
+  camera.aspect = view.clientWidth / view.clientHeight;
+  camera.updateProjectionMatrix();
+  draw();
+}
+// Drawn on demand, not every frame: a continuous loop keeps a core busy that
+// the evaluator's worker would rather have.
+const draw = () => renderer.render(scene, camera);
+controls.addEventListener('change', draw);
+new ResizeObserver(resize).observe(view);
+
+const DEFAULT = [0.9, 0.85, 0.1, 1];                  // kDefaultGeometryColor
+const CUT = [157 / 255, 203 / 255, 81 / 255, 1];       // kCutFaceColor
+const ROLE = { highlight: [1, 0.32, 0.5, 0.5], highlight_ghost: [1, 0.32, 0.5, 0.25], background: [0.7, 0.7, 0.7, 0.25] };
+
+// One body dict -> a flat-shaded mesh: the triangles unshared so every face
+// keeps its own normal, a colour per vertex from color / tri_colors.
+function bodyMesh(b) {
+  const nTri = b.tri_verts.length / 3, np = b.num_prop;
+  const pos = new Float32Array(nTri * 9), col = new Float32Array(nTri * 12);
+  const themed = (c) => (c[0] === -2 ? CUT : c[0] < 0 ? DEFAULT : c);
+  const base = ROLE[b.role] ?? themed(b.color ?? DEFAULT);
+  for (let t = 0; t < nTri; t++) {
+    const c = b.tri_colors && !ROLE[b.role] ? themed(b.tri_colors.subarray(t * 4, t * 4 + 4)) : base;
+    for (let k = 0; k < 3; k++) {
+      const v = b.tri_verts[t * 3 + k] * np, o = (t * 3 + k);
+      pos.set(b.vert_properties.subarray(v, v + 3), o * 3);
+      col.set(c, o * 4);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 4));
+  g.computeVertexNormals();
+  const transparent = base[3] < 1;
+  return new THREE.Mesh(g, new THREE.MeshLambertMaterial({
+    vertexColors: true, transparent, depthWrite: !transparent, side: THREE.DoubleSide }));
+}
+
+let framed = false;
+function show(bodies) {
+  model.children.forEach((m) => { m.geometry.dispose(); m.material.dispose(); });
+  model.clear();
+  for (const b of bodies) model.add(bodyMesh(b));
+  const box = new THREE.Box3().setFromObject(model);
+  if (!framed && !box.isEmpty()) {         // frame the first model only, then leave the camera be
+    framed = true;
+    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2;
+    controls.target.copy(c);
+    camera.position.copy(c).add(new THREE.Vector3(1, -1.5, 1.1).normalize().multiplyScalar(r / Math.sin(THREE.MathUtils.degToRad(11.25))));
+    controls.update();
+  }
+  draw();
+}
+
+// ---- the evaluator, in a worker ----
+const worker = new Worker('worker.js');
+worker.onerror = (e) => { log(`Worker failed: ${e.message ?? 'could not load'}`, 'err'); $('status').textContent = 'Failed'; };
+let busy = true;
+const setBusy = (b, status) => {
+  busy = b;
+  for (const id of ['preview', 'render', 'export', 'format']) $(id).disabled = b;
+  $('status').textContent = status;
+};
+worker.onmessage = ({ data }) => {
+  if (data.type === 'ready') {
+    $('format').append(...data.formats.map((e) => new Option(e.slice(1).toUpperCase(), e)));
+    setBusy(false, 'Ready');
+    run(true);
+  } else if (data.type === 'echo') log(data.msg);
+  else if (data.type === 'result') {
+    show(data.bodies);
+    setBusy(false, `${data.preview ? 'Preview' : 'Render'}: ${data.ms.toFixed(0)} ms, ${data.bodies.length} bodies`);
+  } else if (data.type === 'exported') {
+    data.warnings.forEach((w) => log('WARNING: export: ' + w));
+    const a = Object.assign(document.createElement('a'), {
+      href: URL.createObjectURL(new Blob([data.bytes])), download: 'model' + data.ext });
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setBusy(false, `Exported ${data.bytes.length.toLocaleString()} bytes`);
+  } else if (data.type === 'error') {
+    log(data.msg, 'err');
+    setBusy(false, 'Failed');
+  }
+};
+
+function run(preview) {
+  if (busy) return;
+  $('log').textContent = '';
+  setBusy(true, preview ? 'Previewing…' : 'Rendering…');
+  worker.postMessage({ type: 'render', source: $('code').value, preview });
+}
+$('preview').onclick = () => run(true);
+$('render').onclick = () => run(false);
+$('export').onclick = () => {
+  setBusy(true, 'Exporting…');
+  worker.postMessage({ type: 'export', ext: $('format').value });
+};
+addEventListener('keydown', (e) => {
+  if (e.key === 'F5' || e.key === 'F6') { e.preventDefault(); if (!busy) run(e.key === 'F5'); }
+});
+$('code').addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '    '); }
+});
+$('lib').onchange = async () => {
+  const files = await Promise.all([...$('lib').files]
+    .filter((f) => /\.(scad|stl|off|obj|3mf|amf|dxf|svg|png|json|ttf|otf)$/i.test(f.name))
+    .map(async (f) => ({ path: f.webkitRelativePath, data: await f.arrayBuffer() })));
+  worker.postMessage({ type: 'addFiles', files }, files.map((f) => f.data));
+};
+</script>
+</body>
+</html>
