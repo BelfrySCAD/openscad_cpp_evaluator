@@ -16,3 +16,8 @@ target_link_libraries(openscad-cpp-evaluator PRIVATE oscad_cli_lib)
 if(MSVC)
   target_link_options(openscad-cpp-evaluator PRIVATE /STACK:8388608)
 endif()
+# Under Node: the real file system, and the same 8 MB stack.
+if(EMSCRIPTEN)
+  target_link_options(openscad-cpp-evaluator PRIVATE
+    -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB)
+endif()

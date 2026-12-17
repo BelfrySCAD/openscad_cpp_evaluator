@@ -106,6 +106,19 @@ if(BUILD_PYTHON_BINDINGS)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 
+# WebAssembly (emcmake): C++ exceptions are how every script error is
+# reported, and Emscripten turns catching them off by default, which made
+# each error an abort. Clipper2 (Manifold's) leans on <iterator> arriving
+# transitively, which Emscripten's libc++ no longer does. The parser's own
+# Homebrew-bison lookup is APPLE-only, and a cross build is not APPLE.
+if(EMSCRIPTEN)
+  add_compile_options(-fwasm-exceptions "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include iterator>")
+  add_link_options(-fwasm-exceptions)
+  if(CMAKE_HOST_APPLE AND EXISTS "/opt/homebrew/opt/bison/bin/bison")
+    set(BISON_EXECUTABLE "/opt/homebrew/opt/bison/bin/bison" CACHE FILEPATH "Bison executable")
+  endif()
+endif()
+
 add_subdirectory(external/openscad_cpp_parser)
 
 # openscad_cpp_parser's own src/CMakeLists.txt exposes its public headers via
@@ -141,7 +154,11 @@ include(FetchContent)
 # fixes Windows and is a no-op everywhere else this project already worked.
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(MANIFOLD_TEST OFF CACHE BOOL "" FORCE)
-set(MANIFOLD_PAR ON CACHE BOOL "" FORCE)
+if(EMSCRIPTEN)
+  set(MANIFOLD_PAR OFF CACHE BOOL "" FORCE)
+else()
+  set(MANIFOLD_PAR ON CACHE BOOL "" FORCE)
+endif()
 set(MANIFOLD_USE_BUILTIN_TBB ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
   manifold
@@ -315,4 +332,7 @@ endif()
 
 if(BUILD_PYTHON_BINDINGS)
   add_subdirectory(bindings)
+endif()
+if(EMSCRIPTEN)
+  add_subdirectory(wasm)
 endif()

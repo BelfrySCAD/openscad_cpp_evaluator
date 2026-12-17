@@ -95,3 +95,52 @@ jobs:
       - name: Test
         if: steps.gate.outputs.skip != 'true'
         run: ctest --test-dir build --output-on-failure -C Release
+
+  # The WebAssembly build (wasm/): the JS binding and the CLI, and the Python
+  # binding tests ported to JS. Emscripten pinned, as every other dependency is.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Is this only a version bump?
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          other=$(gh api "$FILES" --paginate --jq '.[] | select(.filename != "pyproject.toml") | .filename')
+          lines=$(gh api "$FILES" --paginate --jq '.[] | select(.filename == "pyproject.toml") | .patch' \
+            | grep -E '^[-+]' | grep -vE '^[-+]version = "[^"]*"$' || true)
+          if [ -z "$other" ] && [ -z "$lines" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Only the version changed; nothing to test."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          submodules: recursive
+
+      - name: Install bison/flex and Emscripten
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bison flex
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.5
+
+      - name: Build
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build-wasm -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF
+          cmake --build build-wasm -j "$(nproc)" --target openscad_evaluator_wasm openscad-cpp-evaluator
+
+      - name: Test
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          node --test --test-timeout=600000 wasm/test_api.mjs
+          printf 'difference() { cube(10, center=true); sphere(6.5); }\n' > probe.scad
+          node build-wasm/tools/cli/openscad-cpp-evaluator.js probe.scad -o probe.stl
+          test -s probe.stl
