@@ -218,8 +218,11 @@ EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, 
     // shape once Stage 1/2 made deep recursion possible at all) needs to
     // do: a small, roughly-constant number of DISTINCT active
     // declarations, not one check per active call.
+    // Declared at a file's top level: nothing can lexically contain it.
+    const oscad::Scope* declaredIn = ctx.scopeOf(decl);
+    const bool topLevel = declaredIn && !declaredIn->parent();
     const oscad::Position& declPos = decl.position();
-    for (const auto& [activeDecl, count] : activeDeclRefcount_) {
+    if (!topLevel) for (const auto& [activeDecl, count] : activeDeclRefcount_) {
         const oscad::Position* outer = &activeDecl->position();
         // Integer span test first: it rejects almost every candidate, and the
         // origin compare it used to follow is a string compare per active
@@ -437,7 +440,6 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     }
     UserCallHandle h;
     h.kind = kind;
-    h.declNode = &declNode;
     coverHit(declNode); // Body coverage: this declaration was entered
     if (!skipDepthGuard) {
         ++nativeUserCallDepth_;
@@ -458,12 +460,9 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
 }
 
 void Evaluator::noteActiveDeclExit(const oscad::ASTNode* declNode) {
-    for (auto it = activeDeclRefcount_.begin(); it != activeDeclRefcount_.end(); ++it) {
+    for (auto it = activeDeclRefcount_.rbegin(); it != activeDeclRefcount_.rend(); ++it) {
         if (it->first != declNode) continue;
-        if (--it->second <= 0) {
-            *it = activeDeclRefcount_.back(); // order is not meaningful
-            activeDeclRefcount_.pop_back();
-        }
+        if (--it->second <= 0) activeDeclRefcount_.erase(std::next(it).base());
         return;
     }
     // not found: defensive; should always be present
@@ -472,18 +471,22 @@ void Evaluator::noteActiveDeclExit(const oscad::ASTNode* declNode) {
 void Evaluator::exitUserCallSuccess(const std::string& name, const UserCallHandle& handle, const Value& result,
                                      bool fireReturnHook) {
     if (fireReturnHook && debugHooks_.returnHook) debugHooks_.returnHook(name, result, static_cast<int>(callStack_.size()));
+    // The frame's declaration, not the one this call entered with: a tail
+    // hop (recordTailCallHop) may have swapped it since.
+    noteActiveDeclExit(callStack_.back().declNode);
     callStack_.pop_back();
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
-    noteActiveDeclExit(handle.declNode);
     if (handle.prof) profileExit(*handle.prof);
 }
 
 void Evaluator::exitUserCallException(const UserCallHandle& handle) {
+    // The frame's declaration, not the one this call entered with: a tail
+    // hop (recordTailCallHop) may have swapped it since.
+    noteActiveDeclExit(callStack_.back().declNode);
     callStack_.pop_back();
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
-    noteActiveDeclExit(handle.declNode);
     if (handle.prof) profileExit(*handle.prof);
 }
 
