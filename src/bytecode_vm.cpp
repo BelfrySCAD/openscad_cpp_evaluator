@@ -735,11 +735,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::Index: {
-                    Value idx = std::move(f.stack.back());
+                    // In place: the result replaces the indexed value.
+                    Value& obj = f.stack[f.stack.size() - 2];
+                    obj = ev.applyIndexAccess(obj, f.stack.back());
                     f.stack.pop_back();
-                    Value obj = std::move(f.stack.back());
-                    f.stack.pop_back();
-                    f.stack.push_back(ev.applyIndexAccess(obj, idx));
                     ++f.pc;
                     break;
                 }
@@ -751,18 +750,38 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::UnaryOp: {
-                    Value v = std::move(f.stack.back());
-                    f.stack.pop_back();
-                    f.stack.push_back(ev.applyUnaryOp(static_cast<oscad::NodeKind>(ins.a), v, *ins.pos));
+                    Value& v = f.stack.back();
+                    v = ev.applyUnaryOp(static_cast<oscad::NodeKind>(ins.a), v, *ins.pos);
                     ++f.pc;
                     break;
                 }
                 case Op::BinaryOp: {
-                    Value b = std::move(f.stack.back());
+                    // In place: the result replaces the left operand. Two
+                    // numbers take applyBinaryOp's own number arithmetic
+                    // here, without the call.
+                    using oscad::NodeKind;
+                    const auto kind = static_cast<NodeKind>(ins.a);
+                    Value& a = f.stack[f.stack.size() - 2];
+                    const Value& b = f.stack.back();
+                    double* da = std::get_if<double>(&a);
+                    const double* db = std::get_if<double>(&b);
+                    bool done = da && db;
+                    if (done) {
+                        const double x = *da, y = *db;
+                        switch (kind) {
+                            case NodeKind::AdditionOp: *da = x + y; break;
+                            case NodeKind::SubtractionOp: *da = x - y; break;
+                            case NodeKind::MultiplicationOp: *da = x * y; break;
+                            case NodeKind::DivisionOp: *da = x / y; break;
+                            case NodeKind::LessThanOp: a = Value{x < y}; break;
+                            case NodeKind::GreaterThanOp: a = Value{y < x}; break;
+                            case NodeKind::LessThanOrEqualOp: a = Value{x < y || x == y}; break;
+                            case NodeKind::GreaterThanOrEqualOp: a = Value{y < x || x == y}; break;
+                            default: done = false;
+                        }
+                    }
+                    if (!done) a = ev.applyBinaryOp(kind, a, b, *ins.pos);
                     f.stack.pop_back();
-                    Value a = std::move(f.stack.back());
-                    f.stack.pop_back();
-                    f.stack.push_back(ev.applyBinaryOp(static_cast<oscad::NodeKind>(ins.a), a, b, *ins.pos));
                     ++f.pc;
                     break;
                 }
