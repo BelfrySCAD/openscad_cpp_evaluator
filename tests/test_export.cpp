@@ -259,6 +259,19 @@ TEST(ExportWeld, SameColourPartsTouchingOnATiltedFaceLeaveNoWall) {
     EXPECT_EQ(objs[0].tris.size() / 3, 12u);         // and no seam left on them (a plain union: 28)
 }
 
+TEST(ExportWeld, ASquareUnderARoundFaceLeavesNoWall) {
+    // The square's corners lie outside the round face, and tilted, nothing
+    // lies exactly on anything: 1.69.0 left ~62 of wall here and grew it.
+    const std::string parts =
+        "{ translate([0,0,10]) cylinder(r=10,h=5,$fn=64); translate([-9,-9,0]) cube([18,18,10]); }";
+    const std::vector<ExportObject> flat = splitBodiesForExport(evalToBodies(parts));
+    const std::vector<ExportObject> tilted = splitBodiesForExport(evalToBodies("rotate([17,23,31]) " + parts));
+    ASSERT_EQ(flat.size(), 1u);
+    ASSERT_EQ(tilted.size(), 1u);
+    EXPECT_NEAR(objectArea(tilted[0]), objectArea(flat[0]), 1e-2);
+    EXPECT_EQ(tilted[0].tris.size(), flat[0].tris.size());
+}
+
 TEST(ExportWeld, DifferentColoursKeepTheirOwnFaces) {
     const std::vector<ExportObject> objs =
         splitBodiesForExport(evalToBodies(std::string(kTiltedHalves) + "halves(\"red\", \"blue\");"));
