@@ -160,7 +160,8 @@ class _CSGNode:
     consumed them, and converting every node's mesh to numpy on every
     evaluate() was work nothing read (format_csg_tree() prints structure,
     not geometry; the rendered bodies come back separately). `params` is
-    plain Python data (numbers/strings/bools/lists/dicts/OscObject), never an
+    plain Python data (numbers/strings/bools/lists/dicts/OscObject; a list too
+    long for format_csg_tree to print is an _ElidedList of its length), never an
     AST pointer -- eagerly converted, no lifetime tie to the Evaluator that
     produced it. Used by format_csg_tree(); not otherwise part of the public
     API surface (no generate_tree()-on-a-subset support yet -- see the
@@ -222,6 +223,18 @@ class ProfileResult:
     paths: list = field(default_factory=list)
 
 
+class _ElidedList:
+    """A _CSGNode.params list longer than _summarize_param shows, kept as its
+    length only (see paramToPy, bindings/module.cpp)."""
+    __slots__ = ("n",)
+
+    def __init__(self, n):
+        self.n = n
+
+    def __len__(self):
+        return self.n
+
+
 def _summarize_param(value, max_items: int = 6, max_len: int = 40) -> str:
     """Compact one-line repr for a _CSGNode.params value, used by
     format_csg_tree -- collapses long lists/dicts (e.g. polyhedron points,
@@ -232,6 +245,8 @@ def _summarize_param(value, max_items: int = 6, max_len: int = 40) -> str:
         value = value.tolist()
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, _ElidedList):
+        return f"<list of {len(value)}>"
     if isinstance(value, (list, tuple)):
         if len(value) > max_items:
             kind = "tuple" if isinstance(value, tuple) else "list"

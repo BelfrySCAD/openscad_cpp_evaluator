@@ -266,9 +266,26 @@ nb::dict idSpansToDict(const std::vector<IdSpan>& idSpans) {
 // it points into does not outlive this binding call, and the CSG-tree dump
 // consumer only ever needs kind/params/children/bodies -- see
 // format_csg_tree's own doc comment).
+// A param list longer than format_csg_tree prints in full (its
+// _summarize_param max_items) goes over as its length alone, an
+// _ElidedList: the dump shows only "<list of N>". Converting them whole was
+// most of the cost of this tree -- 915K Python objects for Dalek, a third of
+// a cached render.
+constexpr size_t kDumpListItems = 6;
+nb::object paramToPy(const oscadeval::Value& v) {
+    if (const oscadeval::ListPtr* lp = std::get_if<oscadeval::ListPtr>(&v)) {
+        const size_t n = *lp ? (*lp)->items.size() : 0;
+        if (n > kDumpListItems) return facadeAttr("_ElidedList")(n);
+        nb::list out;
+        for (size_t i = 0; i < n; ++i) out.append(paramToPy((*lp)->items[i]));
+        return out;
+    }
+    return valueToPy(v);
+}
+
 nb::object csgNodeToPy(const oscadeval::CSGNode& node) {
     nb::dict params;
-    for (const auto& [k, v] : node.params) params[nb::str(k.c_str())] = valueToPy(v);
+    for (const auto& [k, v] : node.params) params[nb::str(k.c_str())] = paramToPy(v);
     // Deliberately no bodies. This used to GetMeshGL() every body of every
     // node in the tree into numpy on every evaluate() -- and the only
     // consumer, format_csg_tree(), never read them. Since v1.17.0 an inner
