@@ -154,7 +154,8 @@ manifold::Manifold growNear(const manifold::Manifold& part, const std::vector<ma
     if (!any) return part;
     std::vector<manifold::vec3> normal(nv, manifold::vec3(0.0));
     for (size_t t = 0; t < g.NumTri(); ++t) {
-        const size_t v[3] = {g.triVerts[3 * t], g.triVerts[3 * t + 1], g.triVerts[3 * t + 2]};
+        const size_t v[3] = {static_cast<size_t>(g.triVerts[3 * t]), static_cast<size_t>(g.triVerts[3 * t + 1]),
+                             static_cast<size_t>(g.triVerts[3 * t + 2])};
         if (!moves[canon[v[0]]] && !moves[canon[v[1]]] && !moves[canon[v[2]]]) continue;
         const manifold::vec3 face = manifold::la::cross(at(v[1]) - at(v[0]), at(v[2]) - at(v[0]));
         const double len = manifold::la::length(face);
