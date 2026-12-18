@@ -306,6 +306,28 @@ TEST(ManifoldCache, IdenticalShapesAtDifferentCallSitesGetDistinctOriginalIds) {
                 << "both cylinders point at one source node";
 }
 
+// A second render is all hits: the first use keeps its IDs (no rebuild),
+// and the second still gets its own.
+TEST(ManifoldCache, AFullyCachedRenderStillKeepsIdenticalShapesApart) {
+    auto cache = std::make_shared<ManifoldCache>();
+    const char* src =
+        "translate([0,0,0]) cylinder(h=20,r=4,$fn=32);\n"
+        "translate([25,0,0]) cylinder(h=20,r=4,$fn=32);\n";
+    Evaluated first = evalSrcWithCache(src, cache);
+    Evaluated again = evalSrcWithCache(src, cache);
+    ASSERT_EQ(again.bodies.size(), 2u);
+    const auto ids = [](const ColoredBody& b) {
+        const manifold::MeshGL m = b.body->GetMeshGL();
+        return std::set<uint32_t>(m.runOriginalID.begin(), m.runOriginalID.end());
+    };
+    const std::set<uint32_t> a = ids(again.bodies[0]), b = ids(again.bodies[1]);
+    EXPECT_EQ(a, ids(first.bodies[0]));
+    for (uint32_t x : a) {
+        EXPECT_EQ(b.count(x), 0u) << "the two cylinders share an originalID";
+        for (uint32_t y : b) EXPECT_NE(again.ev.idToNode.at(x), again.ev.idToNode.at(y));
+    }
+}
+
 // The other half of that rule. A cached ID standing for something *inside*
 // the reused node keeps its own node: both calls of a module really do
 // come from the one body that spells the parts out. Re-pointing those at
