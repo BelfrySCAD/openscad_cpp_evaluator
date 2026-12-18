@@ -1237,7 +1237,30 @@ grep for `ponytail:`.
   colour regions lose the coincident faces that stacking per-colour objects would leave, and the
   per-triangle colour is dropped because such a print has no use for it. Implemented by forcing
   `splitBodiesForExport`'s `allSame` branch, which already unions rather than concatenates —
-  concatenating the per-colour objects instead would have left the seam. **AMF** puts colour on the `<volume>` rather
+  concatenating the per-colour objects instead would have left the seam.
+  **Every same-colour union an export makes goes through `unionWelded`** (colored_body.cpp) —
+  `splitBodiesForExport`'s colour groups, `mergeBodies` (STL/OFF), and `render()`'s measurement —
+  because a plain union is not enough: Manifold's booleans have **no tolerance**, so two parts
+  touching on a face that is coplanar only to rounding (each tilted by its own `rotate()`, or a part
+  sitting on a sloped face as BOSL2's `attach()` places it) keep that face twice, as a zero-volume
+  wall or a second shell. `unionWelded` grows each part whose box reaches an earlier one's by 1e-9
+  of the model's size along its vertex normals (`Warp`, not a mesh rebuild), **only inside the two
+  boxes' overlap**, unions,
+  then puts every grown vertex still on the surface back where it was, snaps the points the union
+  cut within 100 eps of one onto it (else float32 turns them into needles and the writer warns
+  "removed N zero-area faces"), and `AsOriginal().Simplify(10 eps)` removes what restoring
+  flattened — `AsOriginal` first, as Simplify never collapses across two originals' runs, which
+  is exactly where those steps are. No `MinGap` test of which parts really touch: it filtered
+  almost nothing and was most of the cost (1.6 s of fractal_tree's export). Restoring edits a
+  `MeshGL64` with the union and grown parts already released, since every Manifold copy of a big
+  model is hundreds of MB; even so peak memory at export is ~20-40% over a plain union (ntest4
+  2.6 vs 2.1 GB), from the grown copies living beside the caller's originals and Simplify's copy. Different colours are separate objects and keep their own faces. The welds it
+  cannot do: a wall INSIDE one body, made by the script's own `union()` (nothing reaches it until
+  export, when it is already one body).
+  **rotate_extrude places its vertices with Manifold's `cosd`/`sind` of `step * ring`**, as
+  `Cylinder` and `circle()` do, so a ring meets a cylinder of the same radius and `$fn` on
+  identical points; its own `sin(theta*pi/180)` differed by an ulp and left the shared wall.
+  **AMF** puts colour on the `<volume>` rather
   than the face, so an object whose triangles are not all one colour is written as one volume per
   colour — per-triangle `<color>` is legal in the spec but poorly supported by the slicers that are
   the audience for it.

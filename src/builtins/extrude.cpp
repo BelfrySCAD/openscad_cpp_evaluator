@@ -135,16 +135,6 @@ manifold::Manifold extrudeTwisted(const manifold::Polygons& polys, double height
     return sweepProfile(polys, slices + 1, false, false, place, diagonal);
 }
 
-double sinDegrees(double degrees) {
-    const double turn = std::fmod(degrees, 360.0);
-    if (turn == 0.0 || std::fabs(turn) == 180.0) return 0.0;
-    if (turn == 90.0 || turn == -270.0) return 1.0;
-    if (turn == 270.0 || turn == -90.0) return -1.0;
-    return std::sin(turn * std::numbers::pi / 180.0);
-}
-
-double cosDegrees(double degrees) { return sinDegrees(degrees + 90.0); }
-
 } // namespace
 
 BuiltinWrapParams computeLinearExtrudeParams(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
@@ -425,9 +415,15 @@ std::vector<ColoredBody> generateRotateExtrude(Evaluator& ev, const CSGParams& p
     }
 
     const bool fullTurn = angle >= 360.0;
+    const double step = angle / sections;
     const auto place = [&](int ring, const manifold::vec2& p) {
-        const double theta = start + angle * ring / sections;
-        return manifold::vec3(p.x * cosDegrees(theta), p.x * sinDegrees(theta), p.y);
+        // Manifold's own cosd/sind on `step * ring`, as Cylinder and Circle
+        // place theirs: a ring that meets a cylinder() or circle() of the
+        // same radius and $fn then lands on its vertices exactly, and the
+        // two merge. Any other rounding misses by an ulp and Manifold keeps
+        // the shared wall twice (rocket.scad's roll-pattern quarters).
+        const double theta = start + step * ring;
+        return manifold::vec3(p.x * manifold::cosd(theta), p.x * manifold::sind(theta), p.y);
     };
     const auto shorterDiagonal = [](int, size_t, const manifold::vec3& a0, const manifold::vec3& b0,
                                     const manifold::vec3& a1, const manifold::vec3& b1) {

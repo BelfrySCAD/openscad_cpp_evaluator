@@ -359,19 +359,25 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
     }
 
     if (!merged.body || merged.body->IsEmpty()) return emptyMeasurement();
+    // A measurement of the solid, not of its parts: no wall left between two
+    // that merely touch (see unionWelded).
+    std::vector<manifold::Manifold> solids;
+    for (const ColoredBody& b : usable)
+        if (b.body) solids.push_back(*b.body);
+    const manifold::Manifold solid = unionWelded(std::move(solids));
 
     // GetMeshGL64, not GetMeshGL: MeshGL is MeshGLP<float>, so a 100mm cube's
     // vertices would come back float-rounded rather than exact.
     Value verts, faces;
-    meshToVertsAndFaces(merged.body->GetMeshGL64(), verts, faces);
+    meshToVertsAndFaces(solid.GetMeshGL64(), verts, faces);
 
     return objectOfPairs({
         {"vertices", verts},
         {"faces", faces},
-        {"volume", Value{merged.body->Volume()}},
-        {"area", Value{merged.body->SurfaceArea()}},
-        {"genus", Value{static_cast<double>(merged.body->Genus())}},
-        {"boundingbox", boxValue3d(merged.body->BoundingBox())},
+        {"volume", Value{solid.Volume()}},
+        {"area", Value{solid.SurfaceArea()}},
+        {"genus", Value{static_cast<double>(solid.Genus())}},
+        {"boundingbox", boxValue3d(solid.BoundingBox())},
         {"dim", Value{3.0}},
         // Every BOSL2 function takes the 2-list, not two arguments. Shares
         // the same two children, so it costs one ValueList.
