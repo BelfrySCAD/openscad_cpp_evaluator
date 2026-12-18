@@ -645,12 +645,23 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
     // through exactly this pattern -- confirmed present since at least
     // v0.13.4 (this port's very first PyPI release), unrelated to any
     // 2026-08-01 VM work.
-    for (const auto& [k, v] : ctx.dyn->items()) {
-        if (!k.empty() && k[0] == '$' && k != "$children" && k != "$parent_modules") evalCtx.dyn->set(k, v);
+    const auto& srcDyn = ctx.dyn->trail();
+    const auto& dstDyn = evalCtx.dyn->trail();
+    if (srcDyn->storage() == dstDyn->storage()) {
+        // As the loop below, by interned id, skipping every entry evalCtx
+        // already sees (most of them: it descends from the caller's dyn).
+        dstDyn->storage()->copyVisible(
+            srcDyn->level(), dstDyn->level(),
+            [](const std::string& k) { return !k.empty() && k[0] == '$' && k != "$children" && k != "$parent_modules"; },
+            [](const DynEntry& src, const DynEntry* dst) {
+                return DynEntry{src.value, dst ? dst->explicitlySet : false};
+            });
+    } else {
+        for (const auto& [k, v] : ctx.dyn->items()) {
+            if (!k.empty() && k[0] == '$' && k != "$children" && k != "$parent_modules") evalCtx.dyn->set(k, v);
+        }
     }
-    for (const auto& [k, v] : ctx.let_->items()) {
-        if (!k.empty() && k[0] == '$') evalCtx.let_->set(k, v);
-    }
+    for (const auto& [k, v] : ctx.let_->dollarItems()) evalCtx.let_->set(k, v);
 
     if (!hasIndex) {
         std::vector<size_t> allIndices;

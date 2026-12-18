@@ -45,7 +45,7 @@ std::optional<std::string> Evaluator::manifoldCacheKey(CSGNode& node) {
     // differently, so the two modes must never serve each other's bodies.
     // Prefixing every key (not only differences) keeps the rule simple; the
     // cache holds both.
-    if (keepMinuendColor) key.insert(0, "keepMinuendColor;");
+    if (keepMinuendColor) key += ";keepMinuendColor";
     return key;
 }
 
@@ -549,6 +549,12 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
         // coordinates are exact in float32.
         manifold::MeshGL64 mesh = cb.body->GetMeshGL64();
         if (mesh.runOriginalID.empty()) continue;
+        // The first use of a cached body in a render keeps its IDs: nothing
+        // else in this render carries them (ReserveIDs never repeats one),
+        // and rebuilding the Manifold just to renumber it was most of what
+        // a cache hit cost. Only a second use needs fresh ones.
+        const bool reuse = std::none_of(mesh.runOriginalID.begin(), mesh.runOriginalID.end(),
+                                        [&](uint32_t id) { return idToNode.count(id) != 0; });
         std::unordered_map<uint32_t, uint32_t> remap;
         // fresh ID -> the colour its triangles carried, multi-colour
         // bodies only; what triColors is rebuilt from below.
@@ -557,7 +563,7 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
             uint32_t& id = mesh.runOriginalID[run];
             auto found = remap.find(id);
             if (found == remap.end()) {
-                const uint32_t fresh = manifold::Manifold::ReserveIDs(1);
+                const uint32_t fresh = reuse ? id : manifold::Manifold::ReserveIDs(1);
                 stamp(id, fresh);
                 // The colour has to be re-recorded too, or a later merge
                 // cannot tell this body's runs apart from uncoloured ones
@@ -591,6 +597,7 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
             }
             id = found->second;
         }
+        if (reuse) continue;
         cb.body = manifold::Manifold(mesh);
         // The unmerged parts a union() remembered (ColoredBody::mergedFrom)
         // share the merged body's IDs, so the same remap applies to them;

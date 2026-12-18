@@ -127,31 +127,19 @@ bool nearBox(const manifold::Box& a, const manifold::Box& b, double reach) {
     return true;
 }
 
-// `part` with every vertex inside one of `near` (grown by `reach`) moved
-// `eps` along its angle-weighted vertex normal. Summed on Manifold's merged
-// vertex (mergeFromVert -> mergeToVert), so the copies a property seam
-// splits a position into move together and the mesh stays closed.
+// `part` with every vertex `moves` marks (by merged vertex) moved `eps`
+// along its angle-weighted vertex normal. Summed on Manifold's merged vertex
+// (mergeFromVert -> mergeToVert), so the copies a property seam splits a
+// position into move together and the mesh stays closed.
 using PosMap = std::unordered_map<std::array<double, 3>, std::array<double, 3>, PosHash>;
 
-manifold::Manifold growNear(const manifold::Manifold& part, const std::vector<manifold::Box>& near, double eps,
-                            double reach, PosMap& movedFrom) {
-    manifold::MeshGL64 g = part.GetMeshGL64();
+manifold::Manifold growMarked(const manifold::Manifold& part, const manifold::MeshGL64& g,
+                              const std::vector<uint64_t>& canon, const std::vector<char>& moves, double eps,
+                              PosMap& movedFrom) {
     const size_t np = g.numProp, nv = g.NumVert();
     const auto at = [&](size_t v) {
         return manifold::vec3(g.vertProperties[v * np], g.vertProperties[v * np + 1], g.vertProperties[v * np + 2]);
     };
-    std::vector<uint64_t> canon(nv);
-    for (size_t v = 0; v < nv; ++v) canon[v] = v;
-    for (size_t k = 0; k < g.mergeFromVert.size(); ++k) canon[g.mergeFromVert[k]] = g.mergeToVert[k];
-    std::vector<char> moves(nv, 0);
-    bool any = false;
-    for (size_t v = 0; v < nv; ++v) {
-        const manifold::vec3 p = at(v);
-        moves[canon[v]] |= std::any_of(near.begin(), near.end(),
-                                       [&](const manifold::Box& b) { return nearBox(manifold::Box(p, p), b, reach); });
-        any |= moves[canon[v]] != 0;
-    }
-    if (!any) return part;
     std::vector<manifold::vec3> normal(nv, manifold::vec3(0.0));
     for (size_t t = 0; t < g.NumTri(); ++t) {
         const size_t v[3] = {static_cast<size_t>(g.triVerts[3 * t]), static_cast<size_t>(g.triVerts[3 * t + 1]),
@@ -178,12 +166,81 @@ manifold::Manifold growNear(const manifold::Manifold& part, const std::vector<ma
         moveTo[was] = to;
         movedFrom[to] = was;
     }
+    if (moveTo.empty()) return part;
     manifold::Manifold grown = part.Warp([&](manifold::vec3& p) {
         auto it = moveTo.find({p.x, p.y, p.z});
         if (it != moveTo.end()) p = manifold::vec3(it->second[0], it->second[1], it->second[2]);
     });
     return grown.Status() == manifold::Manifold::Error::NoError ? grown : part;
 }
+
+// The earlier parts' triangles where a later part may meet them, bucketed on
+// a grid, so a part's triangle finds the few it could lie against.
+struct ContactGrid {
+    struct Tri { manifold::vec3 p[3], n; double d; manifold::Box box; };
+    double h;
+    manifold::vec3 o;
+    std::vector<Tri> tris;
+    std::unordered_map<std::array<long long, 3>, std::vector<uint32_t>, CellHash> cells;
+    std::vector<uint32_t> big;   // spanning too many cells: tested against every query
+    static constexpr long long kBig = 4096;
+
+    std::array<long long, 3> cell(const manifold::vec3& q) const {
+        return {(long long)std::floor((q.x - o.x) / h), (long long)std::floor((q.y - o.y) / h),
+                (long long)std::floor((q.z - o.z) / h)};
+    }
+    template <class F> bool forCells(const manifold::Box& b, F f) const {
+        const auto lo = cell(b.min), hi = cell(b.max);
+        if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > kBig) return false;
+        for (long long x = lo[0]; x <= hi[0]; ++x)
+            for (long long y = lo[1]; y <= hi[1]; ++y)
+                for (long long z = lo[2]; z <= hi[2]; ++z) f(std::array<long long, 3>{x, y, z});
+        return true;
+    }
+    void add(const manifold::vec3& a, const manifold::vec3& b, const manifold::vec3& c, double reach) {
+        const manifold::vec3 face = manifold::la::cross(b - a, c - a);
+        const double len = manifold::la::length(face);
+        if (len == 0) return;
+        Tri t{{a, b, c}, face / len, 0, manifold::Box(a, b)};
+        t.d = manifold::la::dot(t.n, a);
+        t.box.Union(c);
+        t.box = manifold::Box(t.box.min - reach, t.box.max + reach);
+        const uint32_t id = static_cast<uint32_t>(tris.size());
+        tris.push_back(t);
+        if (!forCells(t.box, [&](const auto& k) { cells[k].push_back(id); })) big.push_back(id);
+    }
+    // Whether a triangle with these corners lies against (coplanar with and
+    // facing) one stored here. Unsure -- too big to look up -- counts as yes.
+    bool touches(const manifold::vec3& a, const manifold::vec3& b, const manifold::vec3& c, double reach) const {
+        const manifold::vec3 face = manifold::la::cross(b - a, c - a);
+        const double len = manifold::la::length(face);
+        if (len == 0) return false;
+        const manifold::vec3 n = face / len;
+        const double d = manifold::la::dot(n, a);
+        manifold::Box box(a, b);
+        box.Union(c);
+        const auto against = [&](uint32_t id) {
+            const Tri& t = tris[id];
+            if (manifold::la::dot(n, t.n) > -0.5 || !t.box.DoesOverlap(box)) return false;
+            const auto on = [&](const manifold::vec3& m, double md, const manifold::vec3* q) {
+                for (int k = 0; k < 3; ++k)
+                    if (std::abs(manifold::la::dot(m, q[k]) - md) > reach) return false;
+                return true;
+            };
+            const manifold::vec3 mine[3] = {a, b, c};
+            return on(t.n, t.d, mine) || on(n, d, t.p);
+        };
+        if (std::any_of(big.begin(), big.end(), against)) return true;
+        bool hit = false;
+        if (!forCells(box, [&](const auto& k) {
+                if (hit) return;
+                auto it = cells.find(k);
+                if (it != cells.end()) hit = std::any_of(it->second.begin(), it->second.end(), against);
+            }))
+            return true;
+        return hit;
+    }
+};
 
 } // namespace
 
@@ -202,27 +259,52 @@ manifold::Manifold unionWelded(std::vector<manifold::Manifold> parts) {
     }
     const double eps = 1e-9 * manifold::la::length(whole.Size());
     const double reach = 10 * eps;   // a rounding gap is ~1e-15 of the size
-    bool grew = false;
     PosMap movedFrom;
     std::vector<manifold::Box> meets;
-    for (size_t i = 1; i < parts.size(); ++i) {
-        // Where part i may meet each earlier part: the overlap of their
-        // boxes. Only vertices in there move. (Asking MinGap whether they
-        // really touch cost more than growing the few that do not.)
-        std::vector<manifold::Box> meet;
-        for (size_t j = 0; j < i; ++j) {
-            if (!nearBox(boxes[i], boxes[j], reach)) continue;
-            manifold::Box b;
-            b.min = manifold::la::max(boxes[i].min, boxes[j].min);
-            b.max = manifold::la::min(boxes[i].max, boxes[j].max);
-            meet.push_back(b);
+    const auto meetOf = [&](size_t i, size_t j) {
+        manifold::Box b;
+        b.min = manifold::la::max(boxes[i].min, boxes[j].min) - reach;
+        b.max = manifold::la::min(boxes[i].max, boxes[j].max) + reach;
+        return b;
+    };
+    ContactGrid grid{std::max({whole.Size().x, whole.Size().y, whole.Size().z, 1e-9}) / 64, whole.min, {}, {}, {}};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        // Where part i may meet each earlier part (the overlap of their
+        // boxes), and where a later part may meet it.
+        std::vector<manifold::Box> meet, later;
+        for (size_t j = 0; j < parts.size(); ++j)
+            if (j != i && nearBox(boxes[i], boxes[j], reach)) (j < i ? meet : later).push_back(meetOf(i, j));
+        if (meet.empty() && later.empty()) continue;
+        const manifold::MeshGL64 g = parts[i].GetMeshGL64();
+        const size_t np = g.numProp;
+        const auto at = [&](uint64_t v) {
+            return manifold::vec3(g.vertProperties[v * np], g.vertProperties[v * np + 1], g.vertProperties[v * np + 2]);
+        };
+        const auto inAny = [](const std::vector<manifold::Box>& bs, const manifold::Box& t) {
+            return std::any_of(bs.begin(), bs.end(), [&](const manifold::Box& b) { return b.DoesOverlap(t); });
+        };
+        // Only a face lying against an earlier part's face makes a wall:
+        // grow those, not every vertex where the parts' boxes overlap.
+        std::vector<uint64_t> canon(g.NumVert());
+        for (size_t v = 0; v < canon.size(); ++v) canon[v] = v;
+        for (size_t k = 0; k < g.mergeFromVert.size(); ++k) canon[g.mergeFromVert[k]] = g.mergeToVert[k];
+        std::vector<char> moves(g.NumVert(), 0);
+        bool any = false;
+        for (size_t t = 0; t < g.NumTri(); ++t) {
+            const manifold::vec3 a = at(g.triVerts[3 * t]), b = at(g.triVerts[3 * t + 1]), c = at(g.triVerts[3 * t + 2]);
+            manifold::Box tb(a, b);
+            tb.Union(c);
+            if (!meet.empty() && inAny(meet, tb) && grid.touches(a, b, c, reach)) {
+                for (int k = 0; k < 3; ++k) moves[canon[g.triVerts[3 * t + k]]] = 1;
+                any = true;
+            }
+            if (!later.empty() && inAny(later, tb)) grid.add(a, b, c, reach);
         }
-        if (!meet.empty()) {
-            parts[i] = growNear(parts[i], meet, eps, reach, movedFrom);
-            meets.insert(meets.end(), meet.begin(), meet.end());
-            grew = true;
-        }
+        if (!any) continue;
+        parts[i] = growMarked(parts[i], g, canon, moves, eps, movedFrom);
+        meets.insert(meets.end(), meet.begin(), meet.end());
     }
+    const bool grew = !movedFrom.empty();
     manifold::Manifold out = manifold::Manifold::BatchBoolean(parts, manifold::OpType::Add);
     if (!grew) return out;
     // Only the contact needed the nudge, and the contact is gone: every grown

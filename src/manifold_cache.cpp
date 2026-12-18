@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <string_view>
 
 namespace oscadeval {
 
@@ -52,7 +54,7 @@ namespace {
 
 // Appends `s`'s length then a ':' then `s` itself -- a netstring-style
 // length prefix so concatenating several of these back to back (as every
-// composite canonValue()/cacheKey() case below does) can never be
+// composite appendCanon()/cacheKey() case below does) can never be
 // ambiguous, regardless of what bytes `s` itself contains.
 void appendLenPrefixed(std::string& out, std::string_view s) {
     out += std::to_string(s.size());
@@ -60,58 +62,80 @@ void appendLenPrefixed(std::string& out, std::string_view s) {
     out += s;
 }
 
-std::string hexBits(double d) {
+void appendHex(std::string& out, double d) {
     uint64_t bits;
     std::memcpy(&bits, &d, sizeof(bits));
-    char buf[24];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(bits));
-    return buf;
+    for (int i = 60; i >= 0; i -= 4) out += "0123456789abcdef"[(bits >> i) & 15];
 }
 
-std::string canonValue(const Value& v) {
-    return std::visit(
-        [](const auto& val) -> std::string {
+// A child's key goes into its parent's as a 128-bit digest (two unrelated
+// 64-bit hashes), not verbatim: verbatim, every ancestor copied the whole
+// subtree again, so keying a deep tree was quadratic. The cache lives in
+// one process, so std::hash being per-process does not matter.
+void appendDigest(std::string& out, std::string_view s) {
+    uint64_t mix = 0x9E3779B97F4A7C15ULL ^ s.size();   // eight bytes a step, not one
+    size_t i = 0;
+    for (uint64_t w; i + 8 <= s.size(); i += 8) {
+        std::memcpy(&w, s.data() + i, 8);
+        mix = (mix ^ w) * 0xff51afd7ed558ccdULL;
+        mix ^= mix >> 32;
+    }
+    for (; i < s.size(); ++i) mix = (mix ^ static_cast<unsigned char>(s[i])) * 0xc4ceb9fe1a85ec53ULL;
+    for (uint64_t h : {static_cast<uint64_t>(std::hash<std::string_view>{}(s)), mix})
+        for (int i = 60; i >= 0; i -= 4) out += "0123456789abcdef"[(h >> i) & 15];
+}
+
+// Appended straight onto `out`, with no string per value: every encoding
+// below ends unambiguously on its own (a tag, then fixed-width hex, a
+// length-prefixed string or a counted, closed list), so a run of them
+// back to back never needs a length of its own.
+void appendCanon(std::string& out, const Value& v) {
+    std::visit(
+        [&out](const auto& val) {
             using T = std::decay_t<decltype(val)>;
             if constexpr (std::is_same_v<T, std::monostate>) {
-                return "u";
+                out += 'u';
             } else if constexpr (std::is_same_v<T, bool>) {
                 // Tagged distinctly from double -- see the header comment's
                 // note on the reference's own False==0 collision bug.
-                return val ? "bT" : "bF";
+                out += val ? "bT" : "bF";
             } else if constexpr (std::is_same_v<T, double>) {
-                return "d" + hexBits(val);
+                out += 'd';
+                appendHex(out, val);
             } else if constexpr (std::is_same_v<T, SharedString>) {
-                std::string out = "s";
+                out += 's';
                 appendLenPrefixed(out, val);
-                return out;
             } else if constexpr (std::is_same_v<T, ListPtr>) {
-                std::string out = "L" + std::to_string(val ? val->items.size() : 0) + "(";
-                if (val) {
-                    for (const Value& item : val->items) appendLenPrefixed(out, canonValue(item));
-                }
-                out += ")";
-                return out;
+                out += 'L';
+                out += std::to_string(val ? val->items.size() : 0);
+                out += '(';
+                if (val)
+                    for (const Value& item : val->items) appendCanon(out, item);
+                out += ')';
             } else if constexpr (std::is_same_v<T, OscRange>) {
-                return "r" + hexBits(val.start) + hexBits(val.step) + hexBits(val.end);
+                out += 'r';
+                appendHex(out, val.start);
+                appendHex(out, val.step);
+                appendHex(out, val.end);
             } else if constexpr (std::is_same_v<T, ObjectPtr>) {
                 // Preserves the object's own insertion order rather than
                 // sorting -- oscEqual() is itself order-sensitive (doc:
                 // object() entry), so two values oscEqual() would call
-                // equal already share the same order; sorting here would
-                // gain nothing and cost an extra copy/sort per object.
-                std::string out = "O" + std::to_string(val ? val->items.size() : 0) + "(";
+                // equal already share the same order.
+                out += 'O';
+                out += std::to_string(val ? val->items.size() : 0);
+                out += '(';
                 if (val) {
                     for (const auto& [k, vv] : val->items) {
                         appendLenPrefixed(out, k);
-                        appendLenPrefixed(out, canonValue(vv));
+                        appendCanon(out, vv);
                     }
                 }
-                out += ")";
-                return out;
+                out += ')';
             } else { // ClosurePtr
                 char buf[32];
-                std::snprintf(buf, sizeof(buf), "F%p", val ? static_cast<const void*>(val->node) : nullptr);
-                return buf;
+                std::snprintf(buf, sizeof(buf), "F%p;", val ? static_cast<const void*>(val->node) : nullptr);
+                out += buf;
             }
         },
         v);
@@ -143,31 +167,27 @@ bool valueHasClosure(const Value& v) {
         v);
 }
 
-std::string canonParams(const CSGParams& params) {
-    std::vector<std::pair<std::string, std::string>> entries;
-    entries.reserve(params.size());
-    for (const auto& [k, v] : params) entries.emplace_back(k, canonValue(v));
+void appendParams(std::string& out, const CSGParams& params) {
     // params is an unordered_map -- iteration order is arbitrary, so it
     // must be sorted for the key to be a pure function of content (not of
-    // hash-bucket layout). Mirrors the reference's own deliberate dict-key
-    // sort in _canon (needed there because a params dict commonly mixes
-    // int positional-arg keys with str named-arg keys, e.g. cube(10,
-    // center=true) -- not an issue here since CSGParams keys are always
-    // strings, but the sort is still required for determinism).
-    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-
-    std::string out = "P" + std::to_string(entries.size()) + "(";
-    for (const auto& [k, canonV] : entries) {
-        appendLenPrefixed(out, k);
-        appendLenPrefixed(out, canonV);
+    // hash-bucket layout).
+    std::vector<const CSGParams::value_type*> entries;
+    entries.reserve(params.size());
+    for (const auto& e : params) entries.push_back(&e);
+    std::sort(entries.begin(), entries.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+    out += 'P';
+    out += std::to_string(entries.size());
+    out += '(';
+    for (const auto* e : entries) {
+        appendLenPrefixed(out, e->first);
+        appendCanon(out, e->second);
     }
-    out += ")";
-    return out;
+    out += ')';
 }
 
 } // namespace
 
-std::string cacheKey(CSGNode& node) {
+const std::string& cacheKey(CSGNode& node) {
     if (node.cachedKey) return *node.cachedKey;
 
     bool hasClosure = false;
@@ -178,17 +198,17 @@ std::string cacheKey(CSGNode& node) {
     std::string out = "N(";
     appendLenPrefixed(out, node.kind);
     out += node.isBuiltin ? "1" : "0";
-    appendLenPrefixed(out, canonParams(node.params));
+    appendParams(out, node.params);
     out += std::to_string(node.children.size()) + "[";
     for (const auto& c : node.children) {
-        appendLenPrefixed(out, cacheKey(*c));
+        appendDigest(out, cacheKey(*c));
         // A closure anywhere below poisons this key too: it is built from
         // the children's keys.
         hasClosure = hasClosure || c->keyHasClosure;
     }
     out += "])";
     node.keyHasClosure = hasClosure;
-    node.cachedKey = out;
+    node.cachedKey = std::move(out);
     return *node.cachedKey;
 }
 

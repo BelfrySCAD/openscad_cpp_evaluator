@@ -2,6 +2,7 @@
 
 #include "openscad_cpp_evaluator/value.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -119,7 +120,9 @@ public:
     }
 
     void set(const std::string& name, T value, int level) {
-        std::vector<Entry>& vec = stacks_[name];
+        auto [it, inserted] = stacks_.try_emplace(name);
+        if (inserted && !name.empty() && name[0] == '$') dollarNames_.push_back(&it->first);
+        std::vector<Entry>& vec = it->second;
         // A rebind of the SAME name at the level that's already current
         // (a for-loop variable set every iteration without opening a new
         // level each time, e.g. C-style for's init/incr -- see
@@ -255,12 +258,23 @@ public:
         return result;
     }
 
+    // items() restricted to $-names, without scanning every other name the
+    // run has ever bound (children() forwarding wants only these).
+    std::vector<std::pair<std::string, T>> dollarItems(int myLevel) const {
+        std::vector<std::pair<std::string, T>> result;
+        for (const std::string* name : dollarNames_) {
+            if (const T* v = lookup(*name, myLevel)) result.emplace_back(*name, *v);
+        }
+        return result;
+    }
+
 private:
     struct Entry {
         T value;
         int level;
     };
     std::unordered_map<std::string, std::vector<Entry>> stacks_;
+    std::vector<const std::string*> dollarNames_; // keys of stacks_ that start with '$'; node keys never move
     std::unordered_map<int, std::vector<std::string>> dirty_;
     // level -> parent level (0 = chain terminates here, which is also what a
     // popped level reads back as). Levels come from `++nextLevel_`, so they are
@@ -388,6 +402,7 @@ public:
         return *v;
     }
     std::vector<std::pair<std::string, T>> items() const { return storage_->items(level_); }
+    std::vector<std::pair<std::string, T>> dollarItems() const { return storage_->dollarItems(level_); }
 
 private:
     std::shared_ptr<ScopeTrailStorage<T>> storage_;
@@ -506,6 +521,57 @@ public:
     // its own doc comment for the full algorithm rationale.
     const T* lookup(const std::string& name, int myLevel) const { return lookupById(intern_->idFor(name), myLevel); }
 
+    // Makes everything visible from `srcLevel` visible, unchanged, from
+    // `dstLevel` (a level of this same storage), for each name `keep` accepts.
+    // An entry dstLevel already sees is left alone: copying it would only
+    // shadow it with an identical one. `merge(src, dstExisting)` builds the
+    // copied value. children() forwarding runs this once per forward.
+    template <typename Keep, typename Merge>
+    void copyVisible(int srcLevel, int dstLevel, Keep keep, Merge merge) {
+        auto copyOne = [&](int id) {
+            const T* src = lookupById(id, srcLevel);
+            if (!src) return;
+            const T* dst = lookupById(id, dstLevel);
+            if (dst == src || !keep(intern_->nameFor(id))) return;
+            T value = merge(*src, dst);
+            std::vector<Entry>& vec = stacks_[static_cast<size_t>(id)];
+            if (!vec.empty() && vec.back().level == dstLevel) {
+                vec.back().value = std::move(value);
+                return;
+            }
+            vec.push_back(Entry{std::move(value), dstLevel});
+            dirty_[dstLevel].push_back(id);
+        };
+        // Below the nearest level both chains share, dstLevel normally has
+        // only itself: it was opened straight off that level. Then an entry
+        // the two see differently must be set on a level only srcLevel's
+        // chain has, or on dstLevel itself, so only those names are looked
+        // at. Anything else falls back to every name.
+        std::vector<int> dstChain;
+        for (int l = dstLevel; l > 0; l = parent_[static_cast<size_t>(l)]) dstChain.push_back(l);
+        std::vector<int> srcOnly;
+        int common = 0;
+        for (int l = srcLevel; l > 0; l = parent_[static_cast<size_t>(l)]) {
+            if (std::find(dstChain.begin(), dstChain.end(), l) != dstChain.end()) {
+                common = l;
+                break;
+            }
+            srcOnly.push_back(l);
+        }
+        if (dstChain.size() < 2 || dstChain[1] != common) {
+            for (size_t id = 0; id < stacks_.size(); ++id) copyOne(static_cast<int>(id));
+            return;
+        }
+        srcOnly.push_back(dstLevel);
+        for (int l : srcOnly) {
+            auto lv = dirty_.find(l);
+            if (lv == dirty_.end()) continue;
+            const std::vector<int> ids = lv->second;  // copyOne may append to dirty_[dstLevel]
+            for (int id : ids) copyOne(id);
+        }
+    }
+
+
     const T* lookupById(int id, int myLevel) const {
         if (id < 0 || static_cast<size_t>(id) >= stacks_.size()) return nullptr;
         const std::vector<Entry>& vec = stacks_[static_cast<size_t>(id)];
@@ -606,6 +672,8 @@ public:
         return *v;
     }
     std::vector<std::pair<std::string, T>> items() const { return storage_->items(level_); }
+    const std::shared_ptr<IndexedScopeTrailStorage<T>>& storage() const { return storage_; }
+    int level() const { return level_; }
 
 private:
     std::shared_ptr<IndexedScopeTrailStorage<T>> storage_;

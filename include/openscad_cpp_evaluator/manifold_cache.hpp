@@ -91,6 +91,6 @@ private:
 // CSGNode::cachedKey -- without this, a top-down walk that calls
 // cacheKey() at every node (not just the root, see generateTree()) would
 // re-serialize each subtree once per ancestor that references it.
-std::string cacheKey(CSGNode& node);
+const std::string& cacheKey(CSGNode& node);
 
 } // namespace oscadeval

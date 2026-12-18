@@ -99,7 +99,7 @@ struct CSGNode {
     // Set by the same cacheKey() pass that fills cachedKey: true if this
     // node's own params, or any descendant's, hold a function literal.
     //
-    // canonValue() can only key a closure by its AST node's raw address,
+    // appendCanon() can only key a closure by its AST node's raw address,
     // and that address is meaningful for exactly one parse: the next
     // render frees that AST, and a fresh closure over different captured
     // values can be allocated at the very same address -- so the key
