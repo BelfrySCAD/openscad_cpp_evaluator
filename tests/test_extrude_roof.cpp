@@ -722,3 +722,22 @@ TEST(ModuleRefBuiltins, WrappingBuiltinsBuildWhatADirectCallBuilds) {
     EXPECT_NEAR(evalSrc("m = module projection; m() cube(2);").bodies[0].section->Area(), 4.0, 1e-9);
     EXPECT_NEAR(evalSrc("m = module linear_extrude; m(height=2) square(3);").bodies[0].body->Volume(), 18.0, 1e-9);
 }
+
+// rotate_extrude() places its rings with Manifold's own cosd/sind, as
+// cylinder() and circle() do, so a ring meeting a cylinder of the same
+// radius and $fn lands on its vertices exactly and the two merge. Its own
+// sin(theta*pi/180) missed by an ulp, and Manifold kept the shared wall
+// twice (rocket.scad's roll-pattern quarters).
+TEST(RotateExtrude, ARingTouchingACylinderMergesWithIt) {
+    Evaluated e = evalSrc("$fn = 72; union() { cylinder(h=10, r=4); "
+                          "rotate_extrude(angle=90) translate([4,0]) square([1,10]); }");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    const manifold::Manifold& m = *e.bodies[0].body;
+    const manifold::Manifold cyl = manifold::Manifold::Cylinder(10, 4, 4, 72);
+    // 18 facets of the cylinder wall are shared; each is a chord x 10.
+    const double chord = 2 * 4 * std::sin(std::numbers::pi / 72);
+    const double ring = evalSrc("$fn = 72; rotate_extrude(angle=90) translate([4,0]) square([1,10]);")
+                            .bodies[0].body->SurfaceArea();
+    EXPECT_NEAR(m.SurfaceArea(), cyl.SurfaceArea() + ring - 2 * 18 * chord * 10, 1e-6);
+    EXPECT_EQ(m.Genus(), 0);
+}

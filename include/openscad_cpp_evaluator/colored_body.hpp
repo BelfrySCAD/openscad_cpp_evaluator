@@ -233,4 +233,17 @@ bool transformSection(manifold::CrossSection& cs, const manifold::mat3x4& m);
 // OpenSCAD's warning for that case, word for word.
 inline constexpr const char* kZeroScale2dWarning = "Scaling a 2D object with 0 - removing object";
 
+// The union of `parts` with no zero-volume wall left inside it. Manifold's
+// booleans have no tolerance: two parts touching on a face that is coplanar
+// only to rounding -- each placed by its own rotation, or triangulated its
+// own way and then rotated -- keep the shared face twice, and every export
+// writes it. So each part whose box reaches an earlier one's is grown
+// by a hair first -- 1e-9 of the model's size along its vertex normals, and
+// only where the two meet -- so the touch becomes an overlap Manifold sees;
+// then every grown vertex left on the surface goes back where it was, and
+// Simplify removes what that flattens. Parts Manifold rejected or that are
+// empty are skipped. Only where colour no longer matters (one colour, or a
+// colourless format): the result has one origin, so no per-part runs.
+manifold::Manifold unionWelded(std::vector<manifold::Manifold> parts);
+
 } // namespace oscadeval

@@ -32,7 +32,7 @@ std::optional<manifold::MeshGL> composeMesh(const std::vector<ColoredBody>& bodi
         if (b.body && !b.body->IsEmpty()) manifolds.push_back(*b.body);
     }
     if (manifolds.empty()) return std::nullopt;
-    return manifold::Manifold::BatchBoolean(manifolds, manifold::OpType::Add).GetMeshGL();
+    return unionWelded(std::move(manifolds)).GetMeshGL();
 }
 
 struct Vec3f {
@@ -463,6 +463,7 @@ struct ColorKey {
 
 struct Claimed {
     manifold::Manifold man;
+    std::vector<manifold::Manifold> more;   // same key, welded to `man` once all are in
     std::optional<std::array<float, 4>> color;
     std::vector<std::array<float, 4>> triColors;
     std::vector<uint32_t> sourceTris; // what triColors was indexed against
@@ -731,7 +732,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             parts.reserve(solids.size());
             for (const Solid& s : solids) parts.push_back(s.man);
             Claimed c;
-            c.man = addAll(parts);
+            c.man = unionWelded(std::move(parts));   // one colour: no wall between its parts
             c.color = solids[0].color;
             // Per-triangle colour cannot survive a weld across colours --
             // the union rebuilds the surface -- and a single-material
@@ -803,14 +804,18 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
                 if (it == claimedGroups.end()) {
                     claimedGroups.push_back(std::move(c));
                 } else {
-                    it->man = addAll({it->man, c.man});
+                    it->more.push_back(std::move(c.man));
                 }
             }
         }
     }
 
     std::vector<ExportObject> out;
-    for (const Claimed& g : claimedGroups) {
+    for (Claimed& g : claimedGroups) {
+        if (!g.more.empty()) {
+            g.more.insert(g.more.begin(), std::move(g.man));
+            g.man = unionWelded(std::move(g.more));
+        }
         // Decompose() is the rule-3 split, and it is opt-in: without it this
         // colour group stays one object however many disjoint pieces it is
         // in, which is what OpenSCAD writes. A named part follows the same
@@ -1205,7 +1210,7 @@ std::optional<manifold::MeshGL> mergeBodies(const std::vector<ColoredBody>& bodi
         offset += static_cast<uint32_t>(vertCount);
     };
     if (!solids.empty()) {
-        append(manifold::Manifold::BatchBoolean(solids, manifold::OpType::Add).GetMeshGL());
+        append(unionWelded(std::move(solids)).GetMeshGL());
     }
     for (const manifold::MeshGL* m : loose) append(*m);
     return out;

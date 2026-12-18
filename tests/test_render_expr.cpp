@@ -63,6 +63,18 @@ TEST(RenderExpr, MeasuresABooleanResult) {
     EXPECT_EQ(r.echoes[0], "ECHO: 875, 0");
 }
 
+// Two halves of a cube touching on a face that is coplanar only to rounding
+// (each tilted by its own rotation): the measurement is of the solid, so the
+// shared face is not counted twice and there is one shell, not two.
+TEST(RenderExpr, MeasuresTouchingPartsAsOneSolid) {
+    Measured r = runScript("o = render() { rotate([8,0,0]) {\n"
+                           "  difference() { cube(10); rotate(36) translate([0,-1,-1]) cube(20); }\n"
+                           "  intersection() { cube(10); rotate(36) translate([0,-1,-1]) cube(20); }\n"
+                           "} };\necho(round(o.area * 1e6) / 1e6, o.genus, len(o.faces));");
+    ASSERT_EQ(r.echoes.size(), 1u);
+    EXPECT_EQ(r.echoes[0], "ECHO: 600, 0, 12");
+}
+
 TEST(RenderExpr, ReportsGenusOfATorus) {
     // genus is the one measurement no other code path in this repo produces,
     // so it gets its own case. A torus is genus 1 however coarsely faceted.

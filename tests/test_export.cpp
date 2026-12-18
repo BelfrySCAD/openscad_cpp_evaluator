@@ -228,6 +228,53 @@ TEST(ExportSplit, ColoursStayApartWithTheSplitOff) {
     std::remove(path.c_str());
 }
 
+// A cube cut in two along a slanted plane and the halves tilted: each half
+// is moved by its own rotation, so their shared face is coplanar only to
+// rounding and a plain union keeps it twice -- a zero-volume wall inside the
+// solid (genus -1, 8 extra triangles) that every format wrote. Same colour
+// welds; a different colour keeps its own wall, as it is a separate object.
+const char* kTiltedHalves =
+    "module halves(a = \"gold\", b = \"gold\") rotate([8,0,0]) {\n"
+    "  color(a) difference() { cube(10); rotate(36) translate([0,-1,-1]) cube(20); }\n"
+    "  color(b) intersection() { cube(10); rotate(36) translate([0,-1,-1]) cube(20); }\n"
+    "}\n";
+
+double objectArea(const ExportObject& o) {
+    double area = 0;
+    for (size_t t = 0; t < o.tris.size(); t += 3) {
+        const float* a = &o.verts[3 * o.tris[t]];
+        const float* b = &o.verts[3 * o.tris[t + 1]];
+        const float* c = &o.verts[3 * o.tris[t + 2]];
+        const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const double x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+        area += std::sqrt(x * x + y * y + z * z) / 2;
+    }
+    return area;
+}
+
+TEST(ExportWeld, SameColourPartsTouchingOnATiltedFaceLeaveNoWall) {
+    const std::vector<ExportObject> objs = splitBodiesForExport(evalToBodies(std::string(kTiltedHalves) + "halves();"));
+    ASSERT_EQ(objs.size(), 1u);
+    EXPECT_NEAR(objectArea(objs[0]), 600.0, 1e-3);   // the cube's own six faces, nothing inside
+    EXPECT_EQ(objs[0].tris.size() / 3, 12u);         // and no seam left on them (a plain union: 28)
+}
+
+TEST(ExportWeld, DifferentColoursKeepTheirOwnFaces) {
+    const std::vector<ExportObject> objs =
+        splitBodiesForExport(evalToBodies(std::string(kTiltedHalves) + "halves(\"red\", \"blue\");"));
+    ASSERT_EQ(objs.size(), 2u);
+    EXPECT_GT(objectArea(objs[0]) + objectArea(objs[1]), 600.0 + 100.0);   // each closed on the cut
+}
+
+TEST(ExportWeld, StlOfTouchingPartsHasNoWall) {
+    const std::string path = tempPath("halves.stl").string();
+    const std::vector<std::string> warnings =
+        exportModel(path, evalToBodies(std::string(kTiltedHalves) + "halves(\"red\", \"blue\");"), ExportOptions{});
+    EXPECT_TRUE(warnings.empty()) << warnings[0];
+    EXPECT_EQ(readStl(path).triangleCount, 12u);   // STL has no colour: one solid
+    std::remove(path.c_str());
+}
+
 TEST(ExportAmf, MaterialAndObjectIdsStartAtOne) {
     // id 0 is reserved by the spec; a reader may drop anything using it.
     std::vector<ColoredBody> bodies = evalToBodies("cube(2);");
@@ -1090,11 +1137,11 @@ TEST(SplitColors, SingleMaterialWeldsTouchingColourRegions) {
 
     // Fewer triangles than the two objects have between them: the pair of
     // coincident faces along the seam is gone, which is the difference
-    // between a welded solid and two boxes stacked in one object. (Not
-    // the 12 of a plain 20x10x10 box -- Manifold keeps the seam's
-    // vertices, so the faces crossing it stay split.)
+    // between a welded solid and two boxes stacked in one object. The 12
+    // of a plain 20x10x10 box: the weld's Simplify drops the seam's
+    // vertices too (a plain union keeps them, giving 20).
     EXPECT_LT(single[0].tris.size() / 3, multiTris);
-    EXPECT_EQ(single[0].tris.size() / 3, 20u);
+    EXPECT_EQ(single[0].tris.size() / 3, 12u);
 }
 
 TEST(SplitColors, SingleMaterialKeepsTheWholeVolume) {
