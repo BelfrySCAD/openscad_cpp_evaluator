@@ -141,7 +141,7 @@ public:
             return;
         }
         vec.push_back(Entry{std::move(value), level});
-        dirty_[level].push_back(name);
+        dirtyAt(level).push_back(&vec);
     }
 
     // Pops every entry pushed at `level`, across every name that was
@@ -174,20 +174,16 @@ public:
     // it. Scans from the back (the common case -- this level's own push
     // usually IS at or near the top) rather than assuming position 0.
     void popLevel(int level) {
-        auto it = dirty_.find(level);
-        if (it != dirty_.end()) {
-            for (const std::string& name : it->second) {
-                auto sit = stacks_.find(name);
-                if (sit == stacks_.end()) continue;
-                std::vector<Entry>& vec = sit->second;
-                for (auto rit = vec.rbegin(); rit != vec.rend(); ++rit) {
+        if (static_cast<size_t>(level) < dirty_.size()) {
+            for (std::vector<Entry>* vec : dirty_[static_cast<size_t>(level)]) {
+                for (auto rit = vec->rbegin(); rit != vec->rend(); ++rit) {
                     if (rit->level == level) {
-                        vec.erase(std::next(rit).base());
+                        vec->erase(std::next(rit).base());
                         break;
                     }
                 }
             }
-            dirty_.erase(it);
+            dirty_[static_cast<size_t>(level)].clear();
         }
         markDead(level);
     }
@@ -275,7 +271,15 @@ private:
     };
     std::unordered_map<std::string, std::vector<Entry>> stacks_;
     std::vector<const std::string*> dollarNames_; // keys of stacks_ that start with '$'; node keys never move
-    std::unordered_map<int, std::vector<std::string>> dirty_;
+    // level -> the stacks set() pushed onto at that level. Indexed by level
+    // like parent_ (levels are dense and reused once popped), and pointing at
+    // stacks_' values, which never move. Slots keep their capacity for the
+    // next level to reuse that number.
+    std::vector<std::vector<std::vector<Entry>*>> dirty_;
+    std::vector<std::vector<Entry>*>& dirtyAt(int level) {
+        if (static_cast<size_t>(level) >= dirty_.size()) dirty_.resize(static_cast<size_t>(level) + 1);
+        return dirty_[static_cast<size_t>(level)];
+    }
     // level -> parent level (0 = chain terminates here, which is also what a
     // popped level reads back as). Levels come from `++nextLevel_`, so they are
     // dense and monotonic and this is a plain vector indexed BY level, with
@@ -484,7 +488,7 @@ public:
             return;
         }
         vec.push_back(Entry{std::move(value), level});
-        dirty_[level].push_back(id);
+        dirtyAt(level).push_back(id);
     }
 
     // Level-aware, NOT a blind pop_back() -- the exact fix
@@ -501,9 +505,8 @@ public:
     // children($fn=9) named-$ override read back as the root default 0
     // inside the forwarded child).
     void popLevel(int level) {
-        auto it = dirty_.find(level);
-        if (it != dirty_.end()) {
-            for (int id : it->second) {
+        if (static_cast<size_t>(level) < dirty_.size()) {
+            for (int id : dirty_[static_cast<size_t>(level)]) {
                 auto& stack = stacks_[static_cast<size_t>(id)];
                 for (auto rit = stack.rbegin(); rit != stack.rend(); ++rit) {
                     if (rit->level == level) {
@@ -512,7 +515,7 @@ public:
                     }
                 }
             }
-            dirty_.erase(it);
+            dirty_[static_cast<size_t>(level)].clear();
         }
         markDead(level);
     }
@@ -540,7 +543,7 @@ public:
                 return;
             }
             vec.push_back(Entry{std::move(value), dstLevel});
-            dirty_[dstLevel].push_back(id);
+            dirtyAt(dstLevel).push_back(id);
         };
         // Below the nearest level both chains share, dstLevel normally has
         // only itself: it was opened straight off that level. Then an entry
@@ -564,9 +567,8 @@ public:
         }
         srcOnly.push_back(dstLevel);
         for (int l : srcOnly) {
-            auto lv = dirty_.find(l);
-            if (lv == dirty_.end()) continue;
-            const std::vector<int> ids = lv->second;  // copyOne may append to dirty_[dstLevel]
+            if (static_cast<size_t>(l) >= dirty_.size()) continue;
+            const std::vector<int> ids = dirty_[static_cast<size_t>(l)];  // copyOne may append to dirty_[dstLevel]
             for (int id : ids) copyOne(id);
         }
     }
@@ -619,7 +621,11 @@ private:
     }
     std::shared_ptr<DynNameIntern> intern_;
     std::vector<std::vector<Entry>> stacks_;
-    std::unordered_map<int, std::vector<int>> dirty_;
+    std::vector<std::vector<int>> dirty_; // see ScopeTrailStorage::dirty_
+    std::vector<int>& dirtyAt(int level) {
+        if (static_cast<size_t>(level) >= dirty_.size()) dirty_.resize(static_cast<size_t>(level) + 1);
+        return dirty_[static_cast<size_t>(level)];
+    }
     std::vector<int> parent_{0}; // see ScopeTrailStorage::parent_
     int nextLevel_ = 0;
 

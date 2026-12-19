@@ -105,6 +105,17 @@ def test_csg_tree_shape_and_format():
     assert "union()" in dump
 
 
+def test_csg_tree_long_params_cross_as_their_length():
+    # A list longer than format_csg_tree prints comes over as its length only;
+    # the dump reads the same.
+    path = _write("polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1]], [[0,1,2],[0,3,1],[0,2,3],[1,3,2]]);")
+    ev = Evaluator()
+    ev.evaluate(path)
+    verts = ev.csg_tree[0].params["verts"]
+    assert not isinstance(verts, list) and len(verts) == 12
+    assert "verts=<list of 12>" in format_csg_tree(ev.csg_tree)
+
+
 def test_csg_tree_empty_for_direct_evaluate_bypass_is_not_applicable():
     # evaluate() always populates csg_tree (it's resolveTree()+generateTree()
     # internally) -- a fresh Evaluator() starts with an empty csg_tree before

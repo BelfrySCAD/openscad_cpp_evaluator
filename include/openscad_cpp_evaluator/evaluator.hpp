@@ -1428,16 +1428,10 @@ public:
         // runs). See moduleCallDepth_'s own doc comment for why this
         // exists at all.
         CallStackFrame::Kind kind = CallStackFrame::Kind::Function;
-        // The declaration this call pushed, for the SAME reason as
-        // `kind` above: exitUserCall* needs it to decrement
-        // activeDeclRefcount_'s own count for exactly this declaration,
-        // and callStack_.back() is already gone by the time it runs. See
-        // activeDeclRefcount_'s own doc comment.
-        const oscad::ASTNode* declNode = nullptr;
         // True only when THIS call incremented nativeUserCallDepth_ (i.e.
         // skipDepthGuard was false) -- exitUserCall* needs it to decrement
         // symmetrically, for the same "callStack_.back() is already gone"
-        // reason as `kind`/`declNode` above. See nativeUserCallDepth_'s
+        // reason as `kind` above. See nativeUserCallDepth_'s
         // own doc comment for why this can't just be "always decrement".
         bool countedTowardNativeDepth = false;
     };
@@ -1468,6 +1462,8 @@ public:
     // shared by exitUserCallSuccess/exitUserCallException/
     // recordTailCallHop's own "retire the old declaration" half.
     void noteActiveDeclExit(const oscad::ASTNode* declNode);
+    // Distinct declarations with a call in progress (0 between top-level statements).
+    size_t activeDeclarationCount() const { return activeDeclRefcount_.size(); }
 
     // The CALLER's own callStack_ index right before a new frame is pushed
     // for it, needed by the explicit-frame-stack driver's own push helper (a free function in a separate translation unit,
@@ -1744,14 +1740,15 @@ private:
     // Anklet.scad render) where this costs none after warmup, while the
     // every-call containment scan above walks contiguous memory instead of a
     // hash table's buckets. Same flat-vector-over-small-map trade CallArgs and
-    // BoundArgs already make. Entry order is not meaningful (the scan visits
-    // all of them), so removal swaps with the back.
+    // BoundArgs already make. Entries stay in first-entry order, so enter and
+    // exit search from the back, where the declaration being entered again or
+    // left almost always is.
     std::vector<std::pair<const oscad::ASTNode*, int>> activeDeclRefcount_;
     // ++count for `decl`, appending an entry if it has none yet.
     void noteActiveDeclEnter(const oscad::ASTNode* declNode) {
-        for (auto& entry : activeDeclRefcount_) {
-            if (entry.first == declNode) {
-                ++entry.second;
+        for (auto it = activeDeclRefcount_.rbegin(); it != activeDeclRefcount_.rend(); ++it) {
+            if (it->first == declNode) {
+                ++it->second;
                 return;
             }
         }

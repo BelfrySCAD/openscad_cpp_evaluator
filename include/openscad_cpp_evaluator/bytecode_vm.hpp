@@ -160,7 +160,7 @@ struct VmFrame {
     size_t pc = 0;
     std::vector<Value> slots;
     std::vector<Value> stack;
-    std::vector<bool> bound;
+    std::vector<char> bound; // not vector<bool>: assign() per call was a bit loop
     std::vector<ListBuilder> accumStack;
     std::vector<IterList> iterLists;
     // std::deque, NOT vector: Evaluator::enterUserCall stores

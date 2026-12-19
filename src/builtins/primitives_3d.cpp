@@ -509,14 +509,23 @@ CSGParams resolveSphere(Evaluator& ev, const oscad::ModularCall& node, EvalConte
     }
 
     const int hsides = fnSegmentsFromCtx(effCtx, r, [&](const std::string& m) { ev.warn(m, &node.position()); });
-    const int vsides = std::max(2, static_cast<int>(std::ceil(hsides / 2.0)));
-
+    // The mesh follows from style, r and segs, so generateSphere builds it:
+    // keeping it here as one Value per number made a high-$fn sphere's
+    // params several times the size of its mesh, held for the whole run.
     CSGParams params;
     params["style"] = Value{style};
     params["r"] = Value{r};
     params["segs"] = Value{static_cast<double>(hsides)};
     params["color"] = colorToValue(effCtx.color);
+    return params;
+}
 
+std::vector<ColoredBody> generateSphere(Evaluator& ev, const CSGParams& params, const std::vector<std::unique_ptr<CSGNode>>&,
+                                         const oscad::ASTNode& node) {
+    const std::string& style = std::get<SharedString>(params.at("style"));
+    const double r = std::get<double>(params.at("r"));
+    const int hsides = static_cast<int>(std::get<double>(params.at("segs")));
+    const int vsides = std::max(2, static_cast<int>(std::ceil(hsides / 2.0)));
     // Nothing for r <= 0 or a non-finite r. A
     // negative r built an inside-out sphere that corrupted any boolean.
     const bool valid = r > 0 && std::isfinite(r);
@@ -526,28 +535,10 @@ CSGParams resolveSphere(Evaluator& ev, const oscad::ModularCall& node, EvalConte
                          : style == "icosa"   ? buildIcosa(r, hsides)
                          : style == "octa"    ? buildOcta(r, hsides)
                                               : buildOrig(r, hsides, vsides);
-
-    std::vector<Value> vertsValues;
-    vertsValues.reserve(m.verts.size());
-    for (double v : m.verts) vertsValues.push_back(Value{v});
-    std::vector<Value> trisValues;
-    trisValues.reserve(m.tris.size());
-    for (int t : m.tris) trisValues.push_back(Value{static_cast<double>(t)});
-    params["verts"] = Value{makeList(std::move(vertsValues))};
-    params["tris"] = Value{makeList(std::move(trisValues))};
-    return params;
-}
-
-std::vector<ColoredBody> generateSphere(Evaluator& ev, const CSGParams& params, const std::vector<std::unique_ptr<CSGNode>>&,
-                                         const oscad::ASTNode& node) {
     manifold::MeshGL64 mesh;
     mesh.numProp = 3;
-    for (const Value& v : std::get<ListPtr>(params.at("verts"))->items) {
-        mesh.vertProperties.push_back(std::get<double>(v));
-    }
-    for (const Value& t : std::get<ListPtr>(params.at("tris"))->items) {
-        mesh.triVerts.push_back(static_cast<uint64_t>(std::get<double>(t)));
-    }
+    mesh.vertProperties.assign(m.verts.begin(), m.verts.end());
+    mesh.triVerts.assign(m.tris.begin(), m.tris.end());
     manifold::Manifold body(mesh);
     return {ev.tagGenerated(std::move(body), node, params.at("color"))};
 }
