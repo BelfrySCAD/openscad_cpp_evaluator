@@ -291,16 +291,17 @@ std::vector<ColoredBody> Evaluator::evaluateImpl(const NodeList& nodes, EvalCont
 // every ancestor has already been applied to it.
 void Evaluator::rerootAtShowOnly(std::vector<std::unique_ptr<CSGNode>>& tree) {
     std::vector<std::unique_ptr<CSGNode>*> found;
-    // Pre-order, so `found.front()` is the first one in the source.
-    std::function<void(std::vector<std::unique_ptr<CSGNode>>&)> walk =
-        [&](std::vector<std::unique_ptr<CSGNode>>& nodes) {
-            for (std::unique_ptr<CSGNode>& n : nodes) {
-                if (!n) continue;
-                if (n->kind == "show_only") found.push_back(&n);
-                walk(n->children);
-            }
-        };
-    walk(tree);
+    // Pre-order, so `found.front()` is the first one in the source. A heap
+    // stack: a tree may be kMaxCsgTreeDepth deep.
+    std::vector<std::unique_ptr<CSGNode>*> stack;
+    for (auto it = tree.rbegin(); it != tree.rend(); ++it) stack.push_back(&*it);
+    while (!stack.empty()) {
+        std::unique_ptr<CSGNode>& n = *stack.back();
+        stack.pop_back();
+        if (!n) continue;
+        if (n->kind == "show_only") found.push_back(&n);
+        for (auto it = n->children.rbegin(); it != n->children.rend(); ++it) stack.push_back(&*it);
+    }
     if (found.empty()) return;
 
     if (found.size() > 1) {

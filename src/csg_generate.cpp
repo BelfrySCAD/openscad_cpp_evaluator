@@ -2,6 +2,7 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <unordered_set>
 #include <cstring>
 #include <exception>
@@ -50,17 +51,58 @@ std::optional<std::string> Evaluator::manifoldCacheKey(CSGNode& node) {
 }
 
 void Evaluator::touchCachedDescendants(CSGNode& node) {
-    for (const std::unique_ptr<CSGNode>& c : node.children) {
-        if (auto key = manifoldCacheKey(*c)) manifoldCache_->touch(*key);
-        touchCachedDescendants(*c);
+    std::vector<CSGNode*> stack{&node};   // heap stack: see kMaxCsgTreeDepth
+    while (!stack.empty()) {
+        CSGNode& n = *stack.back();
+        stack.pop_back();
+        for (const std::unique_ptr<CSGNode>& c : n.children) {
+            if (auto key = manifoldCacheKey(*c)) manifoldCache_->touch(*key);
+            stack.push_back(c.get());
+        }
     }
 }
 
 std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>& tree) {
     std::vector<ColoredBody> topLevelBodies;
     const auto& dispatch = generateDispatch();
-    for (CSGNode* nodePtr : tree) {
-        CSGNode& node = *nodePtr;
+
+    // Children before parents, with a heap stack of the nodes under way: a
+    // tree may be kMaxCsgTreeDepth deep, and this walk used to recurse once
+    // per level (about 1 KB of native stack each). A Frame keeps what the
+    // recursive version kept in locals across the call into the children.
+    // A deque, so a frame stays put while others are pushed: warnCapture
+    // points into one.
+    struct Frame {
+        CSGNode* node;
+        bool profiled;
+        std::chrono::steady_clock::time_point profileStart;
+        std::optional<std::string> key;
+        bool savedInsideHull;
+        // Everything this subtree warns about, so put() can store it with
+        // the bodies. Only collected when the result is actually cacheable --
+        // an uncacheable node (rands() taint, a closure in the key)
+        // regenerates every time and warns every time by itself.
+        std::vector<std::string> subtreeWarnings;
+        std::vector<std::string>* savedCapture;
+        // Everything minted from here to the put() is this subtree's -- see
+        // mintLog_.
+        size_t mintStart;
+        size_t nextChild;
+    };
+    std::deque<Frame> stack;
+    // RAII, unlike the plain save/restore insideHull and generateWarnEntry
+    // use: an EvalError thrown out of a GenerateFn would otherwise leave
+    // warnCapture pointing into a destroyed frame for any warning raised
+    // afterwards.
+    struct CaptureGuard {
+        Evaluator& ev;
+        std::vector<std::string>* saved;
+        ~CaptureGuard() { ev.warnCapture = saved; }
+    } captureGuard{*this, warnCapture};
+
+    // Starts a node. A cache hit is finished here; a miss pushes a frame,
+    // and finishMiss() runs once its children have been generated.
+    auto begin = [&](CSGNode& node) {
         checkCancel();
         // profile_time(): timed from before the cache lookup, so a hit
         // still reports (as cached) rather than vanishing.
@@ -102,148 +144,145 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
                                  producer == cacheProducer_.end() ? nullptr : producer->second,
                                  cached->attribution);
             }
+            if (profiled) {
+                reportProfile(node,
+                              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count(),
+                              true);
+            }
+            return;
+        }
+        Frame& f = stack.emplace_back();
+        f.node = &node;
+        f.profiled = profiled;
+        f.profileStart = profileStart;
+        f.key = std::move(key);
+        f.nextChild = 0;
+        // Saved and restored rather than left set, exactly as
+        // generateWarnEntry is: a sibling generated afterwards is not
+        // inside this hull.
+        f.savedInsideHull = insideHull;
+        if (node.isBuiltin && node.kind == "hull") insideHull = true;
+        f.savedCapture = warnCapture;
+        if (f.key) warnCapture = &f.subtreeWarnings;
+        f.mintStart = mintLog_.size();
+    };
+
+    auto finishMiss = [&](Frame& f) {
+        CSGNode& node = *f.node;
+        const std::optional<std::string>& key = f.key;
+        insideHull = f.savedInsideHull;
+
+        applyDimensionRules(node);
+        ++generatedNodeCount;
+
+        auto it = dispatch.find(node.kind);
+        if (node.isBuiltin && it != dispatch.end()) {
+            // Resolve captured which user-level call reached this node;
+            // republish it so a warning raised inside the GenerateFn
+            // can name that line. Restored after (rather than left set)
+            // so a sibling generated at top level doesn't inherit it.
+            const oscad::Position* savedWarnEntry = generateWarnEntry;
+            const uint32_t savedCallChain = generateCallChain;
+            const CSGNode* savedGenerating = generatingNode_;
+            generateWarnEntry = node.warnEntry;
+            generateCallChain = node.callChain;
+            generatingNode_ = &node;
+            // An operation (union, offset, hull, linear_extrude, ...)
+            // sees its 2D children where OpenSCAD's F6 would: with any
+            // transform they carry projected onto the plane. Only the
+            // transforms, color() and the modifier wrappers pass the
+            // carried transform on untouched, so a lifted or tilted 2D
+            // shape still displays in place. See projectSectionXform.
+            static const std::unordered_set<std::string> kCarriesSectionXform = {
+                "translate", "rotate", "scale", "mirror", "multmatrix", "resize",
+                "color", "highlight", "background", "show_only", "children"};
+            if (!kCarriesSectionXform.count(node.kind)) {
+                for (const std::unique_ptr<CSGNode>& c : node.children)
+                    for (ColoredBody& b : c->bodies)
+                        if (!projectSectionXform(b)) warn(kZeroScale2dWarning, nullptr);
+            }
+            try {
+                node.bodies = it->second(*this, node.params, node.children, *node.node);
+            } catch (const std::exception& e) {
+                // ponytail: matched on Clipper2's fixed message rather than
+                // its Clipper2Exception type, whose header is internal to
+                // Manifold's build; anything else is rethrown untouched.
+                if (std::strcmp(e.what(), "Values exceed permitted range") != 0) throw;
+                // Clipper2, under every 2D boolean and offset, refuses
+                // coordinates beyond ~2.3e18 and throws. Uncaught, one
+                // oversized shape -- union(){ square(1e20); ... } --
+                // aborted the whole render. OpenSCAD itself silently
+                // draws nothing for such a node; this draws nothing too,
+                // but says why, and keeps the rest of the model.
+                warn(node.kind + "(): " + e.what() + " -- coordinates too large for 2D geometry; skipped",
+                     &node.node->position());
+                node.bodies.clear();
+            }
+            if (!measuring_) tagSections(node.bodies, *node.node, node.callChain);
+            generateWarnEntry = savedWarnEntry;
+            generateCallChain = savedCallChain;
+            generatingNode_ = savedGenerating;
         } else {
-            // Recurse into children first (bottom-up) -- populates each
-            // child's own .bodies in place so flattenCsgTree/a GenerateFn
-            // can read them back.
-            std::vector<CSGNode*> childPtrs;
-            childPtrs.reserve(node.children.size());
-            for (const std::unique_ptr<CSGNode>& c : node.children) childPtrs.push_back(c.get());
-            // Saved and restored rather than left set, exactly as
-            // generateWarnEntry is: a sibling generated afterwards is not
-            // inside this hull.
-            const bool savedInsideHull = insideHull;
-            if (node.isBuiltin && node.kind == "hull") insideHull = true;
-            // Collect everything this subtree warns about, so put() below can
-            // store it with the bodies. Only worth doing when the result is
-            // actually cacheable -- an uncacheable node (rands() taint, a
-            // closure in the key) regenerates every time and warns every time
-            // by itself.
-            std::vector<std::string> subtreeWarnings;
-            // RAII, unlike the plain save/restore insideHull and
-            // generateWarnEntry use above: those restore a value, this one
-            // restores a POINTER to a stack vector. An EvalError thrown out
-            // of a GenerateFn would otherwise leave warnCapture dangling at
-            // a destroyed vector for any warning raised afterwards.
-            struct CaptureGuard {
-                Evaluator& ev;
-                std::vector<std::string>* saved;
-                ~CaptureGuard() { ev.warnCapture = saved; }
-            } captureGuard{*this, warnCapture};
-            if (key) warnCapture = &subtreeWarnings;
-            // Everything minted from here to the put() below is this
-            // subtree's -- see mintLog_.
-            const size_t mintStart = mintLog_.size();
-            generateTreeImpl(childPtrs);
-            insideHull = savedInsideHull;
-
-            applyDimensionRules(node);
-            ++generatedNodeCount;
-
-            auto it = dispatch.find(node.kind);
-            if (node.isBuiltin && it != dispatch.end()) {
-                // Resolve captured which user-level call reached this node;
-                // republish it so a warning raised inside the GenerateFn
-                // can name that line. Restored after (rather than left set)
-                // so a sibling generated at top level doesn't inherit it.
-                const oscad::Position* savedWarnEntry = generateWarnEntry;
-                const uint32_t savedCallChain = generateCallChain;
-                const CSGNode* savedGenerating = generatingNode_;
-                generateWarnEntry = node.warnEntry;
-                generateCallChain = node.callChain;
-                generatingNode_ = &node;
-                // An operation (union, offset, hull, linear_extrude, ...)
-                // sees its 2D children where OpenSCAD's F6 would: with any
-                // transform they carry projected onto the plane. Only the
-                // transforms, color() and the modifier wrappers pass the
-                // carried transform on untouched, so a lifted or tilted 2D
-                // shape still displays in place. See projectSectionXform.
-                static const std::unordered_set<std::string> kCarriesSectionXform = {
-                    "translate", "rotate", "scale", "mirror", "multmatrix", "resize",
-                    "color", "highlight", "background", "show_only", "children"};
-                if (!kCarriesSectionXform.count(node.kind)) {
-                    for (const std::unique_ptr<CSGNode>& c : node.children)
-                        for (ColoredBody& b : c->bodies)
-                            if (!projectSectionXform(b)) warn(kZeroScale2dWarning, nullptr);
-                }
-                try {
-                    node.bodies = it->second(*this, node.params, node.children, *node.node);
-                } catch (const std::exception& e) {
-                    // ponytail: matched on Clipper2's fixed message rather than
-                    // its Clipper2Exception type, whose header is internal to
-                    // Manifold's build; anything else is rethrown untouched.
-                    if (std::strcmp(e.what(), "Values exceed permitted range") != 0) throw;
-                    // Clipper2, under every 2D boolean and offset, refuses
-                    // coordinates beyond ~2.3e18 and throws. Uncaught, one
-                    // oversized shape -- union(){ square(1e20); ... } --
-                    // aborted the whole render. OpenSCAD itself silently
-                    // draws nothing for such a node; this draws nothing too,
-                    // but says why, and keeps the rest of the model.
-                    warn(node.kind + "(): " + e.what() + " -- coordinates too large for 2D geometry; skipped",
-                         &node.node->position());
-                    node.bodies.clear();
-                }
-                if (!measuring_) tagSections(node.bodies, *node.node, node.callChain);
-                generateWarnEntry = savedWarnEntry;
-                generateCallChain = savedCallChain;
-                generatingNode_ = savedGenerating;
-            } else {
-                // No registered GenerateFn for this kind (a builtin with
-                // display-only semantics like render(), or a non-builtin
-                // node): default to concatenating children's bodies,
-                // matching a module body's plain concatenation semantics.
-                // Mirrors generate_tree()'s own fallback.
-                node.bodies = flattenCsgTree(node.children);
-            }
-            if (key) {
-                warnCapture = captureGuard.saved;
-                // Merge inward-out: an ancestor still capturing must end up
-                // holding this subtree's lines too, since a hit at ITS level
-                // skips everything down here.
-                if (warnCapture != nullptr)
-                    warnCapture->insert(warnCapture->end(), subtreeWarnings.begin(), subtreeWarnings.end());
-                // The geometry itself is still cached while measuring --
-                // cacheKey is content-addressed, so the real render can
-                // legitimately reuse it. Only the PRODUCER attribution is
-                // suppressed: a node that gets discarded must never be
-                // recorded as the origin of geometry a later render draws.
-                std::vector<std::pair<uint32_t, uint32_t>> attribution;
-                if (node.preorder != UINT32_MAX) {
-                    for (size_t i = mintStart; i < mintLog_.size(); ++i) {
-                        const CSGNode* minter = mintLog_[i].second;
-                        if (minter->preorder == UINT32_MAX || minter->preorder < node.preorder) continue;
-                        attribution.emplace_back(mintLog_[i].first, minter->preorder - node.preorder);
-                    }
-                }
-                manifoldCache_->put(*key, node.bodies, std::move(subtreeWarnings), std::move(attribution));
-                if (!measuring_) cacheProducer_[*key] = node.node;
-            }
-                // The children's bodies have been consumed (by the dispatch above,
-                // or flattened into this node's own) and nothing reads them again:
-                // only a TOP-LEVEL node's bodies leave this function, a cache hit
-                // re-fills a node from the cache, and the CSG-tree facade in the
-                // bindings never used them. Keeping them held every intermediate
-                // result of the whole tree alive until the tree died -- one
-                // transformed copy per level per leaf. A cache, when there is one,
-                // already holds its own reference to whatever it wants to keep.
-            // The children's bodies have been consumed (by the dispatch above,
-            // or flattened into this node's own) and nothing reads them again:
-            // only a TOP-LEVEL node's bodies leave this function, a cache hit
-            // re-fills a node from the cache, and the CSG-tree facade in the
-            // bindings never used them. Keeping them held every intermediate
-            // result of the whole tree alive until the tree died -- one
-            // transformed copy per level per leaf. A cache, when there is one,
-            // already holds its own reference to whatever it wants to keep.
-            // Move-assign a fresh vector, not clear() or `= {}`: both keep the
-            // capacity, and 35K nodes' worth of 592-byte slots was 230MB.
-            for (const std::unique_ptr<CSGNode>& c : node.children) c->bodies = std::vector<ColoredBody>();
+            // No registered GenerateFn for this kind (a builtin with
+            // display-only semantics like render(), or a non-builtin
+            // node): default to concatenating children's bodies,
+            // matching a module body's plain concatenation semantics.
+            // Mirrors generate_tree()'s own fallback.
+            node.bodies = flattenCsgTree(node.children);
         }
-        if (profiled) {
+        if (key) {
+            warnCapture = f.savedCapture;
+            // Merge inward-out: an ancestor still capturing must end up
+            // holding this subtree's lines too, since a hit at ITS level
+            // skips everything down here.
+            if (warnCapture != nullptr)
+                warnCapture->insert(warnCapture->end(), f.subtreeWarnings.begin(), f.subtreeWarnings.end());
+            // The geometry itself is still cached while measuring --
+            // cacheKey is content-addressed, so the real render can
+            // legitimately reuse it. Only the PRODUCER attribution is
+            // suppressed: a node that gets discarded must never be
+            // recorded as the origin of geometry a later render draws.
+            std::vector<std::pair<uint32_t, uint32_t>> attribution;
+            if (node.preorder != UINT32_MAX) {
+                for (size_t i = f.mintStart; i < mintLog_.size(); ++i) {
+                    const CSGNode* minter = mintLog_[i].second;
+                    if (minter->preorder == UINT32_MAX || minter->preorder < node.preorder) continue;
+                    attribution.emplace_back(mintLog_[i].first, minter->preorder - node.preorder);
+                }
+            }
+            manifoldCache_->put(*key, node.bodies, std::move(f.subtreeWarnings), std::move(attribution));
+            if (!measuring_) cacheProducer_[*key] = node.node;
+        }
+        // The children's bodies have been consumed (by the dispatch above,
+        // or flattened into this node's own) and nothing reads them again:
+        // only a TOP-LEVEL node's bodies leave this function, a cache hit
+        // re-fills a node from the cache, and the CSG-tree facade in the
+        // bindings never used them. Keeping them held every intermediate
+        // result of the whole tree alive until the tree died -- one
+        // transformed copy per level per leaf. A cache, when there is one,
+        // already holds its own reference to whatever it wants to keep.
+        // Move-assign a fresh vector, not clear() or `= {}`: both keep the
+        // capacity, and 35K nodes' worth of 592-byte slots was 230MB.
+        for (const std::unique_ptr<CSGNode>& c : node.children) c->bodies = std::vector<ColoredBody>();
+        if (f.profiled) {
             reportProfile(node,
-                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count(),
-                          cached.has_value());
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f.profileStart).count(),
+                          false);
         }
-        for (const ColoredBody& b : node.bodies) topLevelBodies.push_back(b);
+    };
+
+    for (CSGNode* top : tree) {
+        begin(*top);
+        while (!stack.empty()) {
+            Frame& f = stack.back();
+            if (f.nextChild < f.node->children.size()) {
+                begin(*f.node->children[f.nextChild++]);
+                continue;
+            }
+            finishMiss(f);
+            stack.pop_back();
+        }
+        for (const ColoredBody& b : top->bodies) topLevelBodies.push_back(b);
     }
     return topLevelBodies;
 }

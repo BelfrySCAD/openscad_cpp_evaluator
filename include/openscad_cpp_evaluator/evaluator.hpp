@@ -1801,12 +1801,11 @@ private:
     // go anywhere near this many levels); revisit with the same
     // CI-diagnostic-loop method kMaxUserCallDepth's own history used if
     // it ever needs recalibrating.
-    // Raised from 2000 to 5000 to match OpenSCAD 2026.11-RC1, which nests a
-    // recursive translate() 3,000 to 5,000 levels deep. The recursive tree
-    // walks (generateTreeImpl, walkExportAs) take about 1 KB of native
-    // stack per level, so 5,000 levels need about 5 MB: fine on an 8 MB
-    // main thread and BelfrySCAD's 64 MB evaluation threads, not on
-    // Windows' 1 MB default.
+    // Since then every walk over the tree, and its destructor, keeps a heap
+    // stack instead of recursing (a full-depth tree runs in 256 KB; see
+    // CsgTree.AFullDepthTreeNeedsNoDeepNativeStack), so this is no longer a
+    // stack limit. 5000 matches OpenSCAD 2026.11-RC1, which nests a
+    // recursive translate() 3,000 to 5,000 levels deep (it was 2000).
     static constexpr int kMaxCsgTreeDepth = 5000;
 
     // See lastChildrenPositions()'s own doc comment.

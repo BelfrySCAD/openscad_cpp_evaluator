@@ -4,6 +4,12 @@
 
 #include <gtest/gtest.h>
 
+#include <exception>
+#include <functional>
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+
 using namespace oscadeval;
 using namespace oscadeval::test;
 
@@ -203,6 +209,44 @@ TEST(CsgTree, IncrementalGeometryChainHitsTheDepthGuardCleanlyInsteadOfCrashing)
         EXPECT_NE(std::string(e.what()).find("Recursion too deep"), std::string::npos);
     }
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// Runs fn on a thread with a 256 KB stack and rethrows what it threw.
+static void onSmallStack(const std::function<void()>& fn) {
+    struct Job {
+        const std::function<void()>* fn;
+        std::exception_ptr error;
+    } job{&fn, nullptr};
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_t t;
+    ASSERT_EQ(pthread_create(&t, &attr, [](void* p) -> void* {
+        auto* j = static_cast<Job*>(p);
+        try { (*j->fn)(); } catch (...) { j->error = std::current_exception(); }
+        return nullptr;
+    }, &job), 0);
+    pthread_join(t, nullptr);
+    pthread_attr_destroy(&attr);
+    if (job.error) std::rethrow_exception(job.error);
+}
+
+TEST(CsgTree, AFullDepthTreeNeedsNoDeepNativeStack) {
+    // Every walk over the tree (resolve, cache keys, generate, export_as and
+    // profile_time checks, cache-hit touches, teardown) keeps its own heap
+    // stack, so a tree at kMaxCsgTreeDepth runs in 256 KB. Recursive, these
+    // walks took about 1 KB per level and crashed here.
+    const std::string src =
+        "module m(n) { if (n > 0) translate([0, 0, 0.001]) m(n - 1); else cube(1); }\n"
+        "export_as(\"a\") profile_time(\"p\") m(4990);";
+    onSmallStack([&] {
+        EXPECT_EQ(evaluateSrc(src).bodies.size(), 1u);
+        auto cache = std::make_shared<ManifoldCache>();
+        EXPECT_EQ(evalSrcWithCache(src, cache).bodies.size(), 1u);
+        EXPECT_EQ(evalSrcWithCache(src, cache).bodies.size(), 1u);   // a cache hit
+    });
+}
+#endif
 
 TEST(CsgTree, DeepNonTailChainErrorTraceStaysBoundedInsteadOfMegabytes) {
     // Same shape as IncrementalGeometryChainHitsTheDepthGuardCleanlyInstead

@@ -55,9 +55,15 @@ void Evaluator::reportProfile(const CSGNode& node, double geometryMs, bool cache
 }
 
 void Evaluator::reportCachedProfiles(const CSGNode& node) {
-    for (const std::unique_ptr<CSGNode>& c : node.children) {
-        if (c->isBuiltin && c->kind == "profile_time") reportProfile(*c, 0.0, true);
-        reportCachedProfiles(*c);
+    // Pre-order, source order, with a heap stack: a tree may be
+    // kMaxCsgTreeDepth deep.
+    std::vector<const CSGNode*> stack;
+    for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) stack.push_back(it->get());
+    while (!stack.empty()) {
+        const CSGNode& c = *stack.back();
+        stack.pop_back();
+        if (c.isBuiltin && c.kind == "profile_time") reportProfile(c, 0.0, true);
+        for (auto it = c.children.rbegin(); it != c.children.rend(); ++it) stack.push_back(it->get());
     }
 }
 
