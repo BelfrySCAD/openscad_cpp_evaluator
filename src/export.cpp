@@ -465,33 +465,15 @@ struct Claimed {
     manifold::Manifold man;
     std::vector<manifold::Manifold> more;   // same key, welded to `man` once all are in
     std::optional<std::array<float, 4>> color;
-    std::vector<std::array<float, 4>> triColors;
-    std::vector<uint32_t> sourceTris; // what triColors was indexed against
+    // Per-triangle colour by run provenance (see runColors); empty for a
+    // body in one colour.
+    std::map<uint32_t, std::array<float, 4>> idColor;
     ColorKey key;
 };
 
 manifold::Manifold addAll(const std::vector<manifold::Manifold>& parts) {
     if (parts.size() == 1) return parts[0];
     return manifold::Manifold::BatchBoolean(parts, manifold::OpType::Add);
-}
-
-// `triColors` if it still lines up with `outTris`, else empty.
-//
-// A per-triangle colour array indexes the triangle list it was built
-// against, and every boolean rewrites that list -- so the array can only
-// survive an object whose triangles came through untouched. Rather than
-// reason about which paths are no-ops, this checks: BatchBoolean over a
-// single operand and Decompose() of a single component both return the
-// triangles unchanged, and anything that actually cut geometry will not
-// match. Falling back to empty costs the object its per-triangle detail and
-// it exports in its base colour, which is what happened before any of this.
-std::vector<std::array<float, 4>> carryTriColors(const std::vector<std::array<float, 4>>& triColors,
-                                                  const std::vector<uint32_t>& sourceTris,
-                                                  const std::vector<uint32_t>& outTris) {
-    if (triColors.empty() || sourceTris.empty()) return {};
-    if (triColors.size() * 3 != sourceTris.size()) return {};
-    if (sourceTris != outTris) return {};
-    return triColors;
 }
 
 } // namespace
@@ -588,12 +570,43 @@ static manifold::Manifold tagRunsByColor(const manifold::Manifold& m,
     return manifold::Manifold(mesh);
 }
 
+// Each triangle's colour by Manifold's run provenance: its run's original
+// ID in `idColor` (see tagRunsByColor), else `fallback`, which a face a cut
+// exposed takes, as it would on a body in one colour. Unlike matching
+// triangle lists, this survives any boolean or Decompose: a body cut by an
+// overlapping later one used to lose every colour it had.
+static std::vector<std::array<float, 4>> runColors(const manifold::MeshGL& mesh,
+                                                   const std::map<uint32_t, std::array<float, 4>>& idColor,
+                                                   const std::array<float, 4>& fallback) {
+    const size_t numTris = mesh.triVerts.size() / 3;
+    std::vector<std::array<float, 4>> colors(numTris, fallback);
+    for (size_t r = 0; r + 1 < mesh.runIndex.size(); ++r) {
+        const auto found = idColor.find(mesh.runOriginalID[r]);
+        if (found == idColor.end()) continue;
+        for (size_t t = mesh.runIndex[r] / 3; t < std::min<size_t>(mesh.runIndex[r + 1] / 3, numTris); ++t)
+            colors[t] = found->second;
+    }
+    return colors;
+}
+
+// What is left of a body cut by a near-copy of itself -- BOSL2's zrot(360)
+// is not quite the identity -- is a closed sheet with no volume, which was
+// written as an object of its own. Judged by mean thickness rather than
+// volume, so a real part however small survives.
+// ponytail: a fixed 1e-6 model units; such slivers measure ~1e-10, and the
+// thinnest printable wall is ~0.1 mm.
+static bool isSliver(const manifold::Manifold& m) {
+    const double area = m.SurfaceArea();
+    return area > 0 && 2 * std::abs(m.Volume()) / area < 1e-6;
+}
+
 std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& bodies, std::vector<int>* openParts,
                                                 bool splitComponents, bool splitColors) {
     struct Solid {
         manifold::Manifold man;
         std::optional<std::array<float, 4>> color;
         std::vector<std::array<float, 4>> triColors;
+        std::map<uint32_t, std::array<float, 4>> idColor;   // set from triColors below
         std::vector<uint32_t> tris;
         std::optional<std::string> name;
         std::vector<std::string> owners;
@@ -682,14 +695,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             s.owners = solids[i].owners;
             const manifold::MeshGL mesh = s.man.GetMeshGL();
             s.tris = mesh.triVerts;
-            const size_t numTris = s.tris.size() / 3;
-            std::vector<std::array<float, 4>> colors(numTris, kDefaultGeometryColor);
-            for (size_t r = 0; r + 1 < mesh.runIndex.size(); ++r) {
-                const auto found = idColor.find(mesh.runOriginalID[r]);
-                if (found == idColor.end()) continue;
-                for (size_t t = mesh.runIndex[r] / 3; t < std::min<size_t>(mesh.runIndex[r + 1] / 3, numTris); ++t)
-                    colors[t] = found->second;
-            }
+            std::vector<std::array<float, 4>> colors = runColors(mesh, idColor, kDefaultGeometryColor);
             if (std::all_of(colors.begin(), colors.end(), [&](const auto& c) { return c == colors.front(); }))
                 s.color = colors.empty() ? s.color : std::optional(colors.front());
             else
@@ -698,6 +704,13 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         }
         solids = std::move(merged);
     }
+
+    // From here on per-triangle colour rides on run provenance, so the cuts
+    // and the split into pieces below cannot scramble it.
+    if (splitColors)
+        for (Solid& s : solids)
+            if (!s.triColors.empty())
+                s.man = tagRunsByColor(s.man, s.triColors, s.color.value_or(kDefaultGeometryColor), s.idColor);
 
     std::vector<Claimed> claimedGroups;
     if (!solids.empty()) {
@@ -737,8 +750,7 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             // Per-triangle colour cannot survive a weld across colours --
             // the union rebuilds the surface -- and a single-material
             // print has no use for it anyway.
-            c.triColors = splitColors ? solids[0].triColors : std::vector<std::array<float, 4>>{};
-            c.sourceTris = solids[0].tris;
+            if (splitColors) c.idColor = solids[0].idColor;
             c.key = keys[0];
             claimedGroups.push_back(std::move(c));
         } else {
@@ -784,12 +796,11 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
                 }
                 manifold::Manifold piece = s.man;
                 if (!blockers.empty()) piece = s.man - addAll(blockers);
-                if (piece.IsEmpty()) continue;
+                if (piece.IsEmpty() || isSliver(piece)) continue;
                 Claimed c;
                 c.man = std::move(piece);
                 c.color = s.color;
-                if (splitColors) c.triColors = s.triColors;
-                c.sourceTris = s.tris;
+                if (splitColors) c.idColor = s.idColor;
                 c.key = keys[n];
                 owned.push_back(std::move(c));
             }
@@ -826,12 +837,20 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         if (splitComponents) parts = g.man.Decompose();
         if (parts.empty()) parts.push_back(g.man);
         for (const manifold::Manifold& part : parts) {
-            if (part.IsEmpty()) continue;
+            if (part.IsEmpty() || isSliver(part)) continue;
             ExportObject obj;
-            meshToArrays(part.GetMeshGL(), obj.verts, obj.tris);
+            const manifold::MeshGL mesh = part.GetMeshGL();
+            meshToArrays(mesh, obj.verts, obj.tris);
             if (obj.tris.empty()) continue;
             obj.color = g.color.value_or(kDefaultExportColor);
-            obj.triColors = carryTriColors(g.triColors, g.sourceTris, obj.tris);
+            if (!g.idColor.empty()) {
+                std::vector<std::array<float, 4>> colors =
+                    runColors(mesh, g.idColor, g.color.value_or(kDefaultGeometryColor));
+                if (std::all_of(colors.begin(), colors.end(), [&](const auto& c) { return c == colors.front(); }))
+                    obj.color = colors.front();
+                else
+                    obj.triColors = std::move(colors);
+            }
             obj.name = g.key.name.value_or("");
             obj.owners = g.key.owners;
             out.push_back(std::move(obj));
