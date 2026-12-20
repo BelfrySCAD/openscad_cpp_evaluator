@@ -1043,9 +1043,9 @@ TEST(ModuleBodyCompiles, RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitC
 // that runs entirely on the heap-based vmCallStack_, so it SUCCEEDS instead
 // of hitting the native-reentry guard at all. Depth 1500 (not the old
 // 3000): comfortably past the old ~40-55 native-reentry ceiling, but under
-// kMaxCsgTreeDepth's own 2000 -- translate() genuinely nests real tree
-// structure (unlike a bare module call, which splices flat), so 3000 would
-// now hit THAT unrelated guard instead, which isn't what this test is
+// kMaxCsgTreeDepth's own 5000 -- translate() genuinely nests real tree
+// structure (unlike a bare module call, which splices flat), so a depth past
+// it would hit THAT unrelated guard instead, which isn't what this test is
 // about; see CsgTree's own depth-guard tests (test_csg_tree.cpp) for that
 // one. See UnionWrappedRecursionStillHitsTheNativeReentryGuardControlled-
 // Error, below, for proof the guard itself still works for a construct
@@ -1098,7 +1098,7 @@ TEST(ModuleBodyCompiles, RecursiveModifierWrappedCallSucceedsWellPastTheOldNativ
 // in-VM push, so the whole chain never touches driveVmNativeDepth_.
 // Depth 1500 (same figure the PushBuiltinWrap/CallChildren tests above use)
 // comfortably clears the old 40-level Windows-unsafe native-reentry ceiling
-// while staying under kMaxCsgTreeDepth=2000 -- each `recur` level's own
+// while staying under kMaxCsgTreeDepth=5000 -- each `recur` level's own
 // union() still contributes one real CSGNode to the tree (this fix
 // eliminates native-stack cost, not CSG-tree depth, which is an orthogonal,
 // unrelated cap on the RESULT shape, not the call chain).
@@ -1109,9 +1109,9 @@ TEST(ModuleBodyCompiles, UnionWrappedRecursionSucceedsWellPastTheOldNativeReentr
     ASSERT_EQ(e.bodies.size(), 1u);
 }
 
-// The SAME chain pushed deep enough (3000 levels, one union() CSGNode per
+// The SAME chain pushed deep enough (6000 levels, one union() CSGNode per
 // `recur` level) now hits the orthogonal, pre-existing CSG-TREE-depth guard
-// (kMaxCsgTreeDepth=2000, csg_resolve.cpp) instead of a native-reentry
+// (kMaxCsgTreeDepth=5000, csg_resolve.cpp) instead of a native-reentry
 // guard -- proves the native-reentry elimination didn't silently trade one
 // crash risk for an unguarded one; something still stops an unreasonably
 // deep result, just a different (and correctly-named) error now.
@@ -1119,7 +1119,7 @@ TEST(ModuleBodyCompiles, UnionWrappedRecursionPastCsgTreeDepthLimitStillErrorsCl
     try {
         evalSrc("module recur(n) { union() { recur2(n); } }\n"
                 "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"
-                "recur(3000);");
+                "recur(6000);");
         FAIL() << "expected EvalError";
     } catch (const EvalError& e) {
         const std::string what = e.what();
@@ -1203,7 +1203,7 @@ TEST(ModuleBodyCompiles, CompiledCsgWrapEvaluatesAllAssignmentsBeforeAnyGeometry
 // -- itself rather than a new bracket (see that op's own doc comment). ------
 // Every test here mirrors UnionWrappedRecursionSucceedsWellPastTheOldNative
 // ReentryLimit's own shape/depth (1500 -- comfortably past the old 40-level
-// native ceiling, comfortably under kMaxCsgTreeDepth=2000). Dimension-
+// native ceiling, comfortably under kMaxCsgTreeDepth=5000). Dimension-
 // mismatched constructs (linear_extrude/rotate_extrude/projection/offset/
 // roof all expect 2D children, but nesting one inside itself recursively
 // means every non-leaf level's own "child" is really the 3D/2D RESULT of
@@ -1321,7 +1321,7 @@ TEST(ModuleBodyCompiles, CompiledRoofWarningsComeBeforeChildrensOwnEcho) {
 // native reentry per level, capped at the old kMaxDriveVmNativeDepth=40.
 // `i=[0:0]` (a single-element range) keeps this to one group per level,
 // same shape/depth as the union/difference/intersection depth tests above
-// (comfortably under kMaxCsgTreeDepth=2000).
+// (comfortably under kMaxCsgTreeDepth=5000).
 TEST(ModuleBodyCompiles, IntersectionForWrappedRecursionSucceedsWellPastTheOldNativeReentryLimit) {
     Evaluated e = evalSrc("module recur(n) { intersection_for (i = [0:0]) { recur2(n); } }\n"
                           "module recur2(n) { if (n > 0) { recur(n - 1); } else { cube(1); } }\n"

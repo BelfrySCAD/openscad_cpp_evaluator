@@ -187,9 +187,9 @@ void appendParams(std::string& out, const CSGParams& params) {
 
 } // namespace
 
-const std::string& cacheKey(CSGNode& node) {
-    if (node.cachedKey) return *node.cachedKey;
-
+namespace {
+// One node's key, from its children's keys, which must already be set.
+void keyNode(CSGNode& node) {
     bool hasClosure = false;
     for (const auto& [k, v] : node.params) {
         if (valueHasClosure(v)) { hasClosure = true; break; }
@@ -201,7 +201,7 @@ const std::string& cacheKey(CSGNode& node) {
     appendParams(out, node.params);
     out += std::to_string(node.children.size()) + "[";
     for (const auto& c : node.children) {
-        appendDigest(out, cacheKey(*c));
+        appendDigest(out, *c->cachedKey);
         // A closure anywhere below poisons this key too: it is built from
         // the children's keys.
         hasClosure = hasClosure || c->keyHasClosure;
@@ -209,7 +209,22 @@ const std::string& cacheKey(CSGNode& node) {
     out += "])";
     node.keyHasClosure = hasClosure;
     node.cachedKey = std::move(out);
-    return *node.cachedKey;
+}
+} // namespace
+
+const std::string& cacheKey(CSGNode& root) {
+    // Children first, with a heap stack: a tree may be kMaxCsgTreeDepth deep.
+    std::vector<CSGNode*> stack{&root};
+    while (!stack.empty()) {
+        CSGNode& n = *stack.back();
+        if (n.cachedKey) { stack.pop_back(); continue; }
+        bool ready = true;
+        for (const auto& c : n.children) {
+            if (!c->cachedKey) { stack.push_back(c.get()); ready = false; }
+        }
+        if (ready) { keyNode(n); stack.pop_back(); }
+    }
+    return *root.cachedKey;
 }
 
 } // namespace oscadeval

@@ -4,6 +4,12 @@
 
 #include <gtest/gtest.h>
 
+#include <exception>
+#include <functional>
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <pthread.h>
+#endif
+
 using namespace oscadeval;
 using namespace oscadeval::test;
 
@@ -178,7 +184,7 @@ TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
     // Splicing collapses every level away -- 16,000 calls deep (just under
     // kMaxModuleCallDepth), but the
     // FINAL tree is still just the one leaf cube. Proves the new guard
-    // (kMaxCsgTreeDepth = 2000) doesn't false-positive on the shape Stage
+    // (kMaxCsgTreeDepth = 5000) doesn't false-positive on the shape Stage
     // 2's own deep-recursion tests already rely on.
     Evaluated e = evalSrc("module recur(n) { if (n>0) recur(n-1); else cube(1); }\nrecur(16000);");
     ASSERT_EQ(e.tree.size(), 1u);
@@ -188,21 +194,59 @@ TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
 
 TEST(CsgTree, IncrementalGeometryChainHitsTheDepthGuardCleanlyInsteadOfCrashing) {
     // Compiled module recursion is not capped at kMaxUserCallDepth (30), so
-    // this tests THIS guard (kMaxCsgTreeDepth=2000).
+    // this tests THIS guard (kMaxCsgTreeDepth=5000).
     // Each level adds its own cube(0.1) alongside the recursive call, so
-    // the tree grows one level per call -- 5000 is comfortably past
-    // kMaxCsgTreeDepth (2000). Before this guard, a script shaped exactly
+    // the tree grows one level per call -- 8000 is comfortably past
+    // kMaxCsgTreeDepth (5000). Before this guard, a script shaped exactly
     // like this segfaulted (confirmed directly: resolveTree() itself
     // returned successfully and printed its own result; the crash was
     // purely from destroying the resulting tree afterward, generateTree()
     // never even reached).
     try {
-        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(5000);");
+        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(8000);");
         FAIL() << "expected EvalError";
     } catch (const EvalError& e) {
         EXPECT_NE(std::string(e.what()).find("Recursion too deep"), std::string::npos);
     }
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// Runs fn on a thread with a 256 KB stack and rethrows what it threw.
+static void onSmallStack(const std::function<void()>& fn) {
+    struct Job {
+        const std::function<void()>* fn;
+        std::exception_ptr error;
+    } job{&fn, nullptr};
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_t t;
+    ASSERT_EQ(pthread_create(&t, &attr, [](void* p) -> void* {
+        auto* j = static_cast<Job*>(p);
+        try { (*j->fn)(); } catch (...) { j->error = std::current_exception(); }
+        return nullptr;
+    }, &job), 0);
+    pthread_join(t, nullptr);
+    pthread_attr_destroy(&attr);
+    if (job.error) std::rethrow_exception(job.error);
+}
+
+TEST(CsgTree, AFullDepthTreeNeedsNoDeepNativeStack) {
+    // Every walk over the tree (resolve, cache keys, generate, export_as and
+    // profile_time checks, cache-hit touches, teardown) keeps its own heap
+    // stack, so a tree at kMaxCsgTreeDepth runs in 256 KB. Recursive, these
+    // walks took about 1 KB per level and crashed here.
+    const std::string src =
+        "module m(n) { if (n > 0) translate([0, 0, 0.001]) m(n - 1); else cube(1); }\n"
+        "export_as(\"a\") profile_time(\"p\") m(4990);";
+    onSmallStack([&] {
+        EXPECT_EQ(evaluateSrc(src).bodies.size(), 1u);
+        auto cache = std::make_shared<ManifoldCache>();
+        EXPECT_EQ(evalSrcWithCache(src, cache).bodies.size(), 1u);
+        EXPECT_EQ(evalSrcWithCache(src, cache).bodies.size(), 1u);   // a cache hit
+    });
+}
+#endif
 
 TEST(CsgTree, DeepNonTailChainErrorTraceStaysBoundedInsteadOfMegabytes) {
     // Same shape as IncrementalGeometryChainHitsTheDepthGuardCleanlyInstead
@@ -215,7 +259,7 @@ TEST(CsgTree, DeepNonTailChainErrorTraceStaysBoundedInsteadOfMegabytes) {
     // appears and the total TRACE-line count stays small regardless of
     // how deep the actual chain was.
     try {
-        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(5000);");
+        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(8000);");
         FAIL() << "expected EvalError";
     } catch (const EvalError& e) {
         const std::string msg = e.what();

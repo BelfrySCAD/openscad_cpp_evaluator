@@ -283,20 +283,38 @@ nb::object paramToPy(const oscadeval::Value& v) {
     return valueToPy(v);
 }
 
-nb::object csgNodeToPy(const oscadeval::CSGNode& node) {
-    nb::dict params;
-    for (const auto& [k, v] : node.params) params[nb::str(k.c_str())] = paramToPy(v);
-    // Deliberately no bodies. This used to GetMeshGL() every body of every
-    // node in the tree into numpy on every evaluate() -- and the only
-    // consumer, format_csg_tree(), never read them. Since v1.17.0 an inner
-    // node's bodies are released once its parent has consumed them (see
-    // generateTreeImpl), so there is nothing here to convert anyway; and a
-    // body the tree still holds may be a LAZY Manifold whose GetMeshGL()
-    // would materialise the very transform that release exists to avoid.
-    nb::list bodies;
-    nb::list children;
-    for (const std::unique_ptr<oscadeval::CSGNode>& child : node.children) children.append(csgNodeToPy(*child));
-    return facadeAttr("_CSGNode")(node.kind, params, bodies, node.isBuiltin, children);
+nb::object csgNodeToPy(const oscadeval::CSGNode& root) {
+    // Children first, with a heap stack: a tree may be kMaxCsgTreeDepth deep.
+    struct Frame {
+        const oscadeval::CSGNode* node;
+        nb::list children;
+        size_t next = 0;
+    };
+    std::vector<Frame> stack;
+    stack.push_back({&root, nb::list()});
+    while (true) {
+        Frame& f = stack.back();
+        if (f.next < f.node->children.size()) {
+            const oscadeval::CSGNode* child = f.node->children[f.next++].get();
+            stack.push_back({child, nb::list()});
+            continue;
+        }
+        const oscadeval::CSGNode& node = *f.node;
+        nb::dict params;
+        for (const auto& [k, v] : node.params) params[nb::str(k.c_str())] = paramToPy(v);
+        // Deliberately no bodies. This used to GetMeshGL() every body of every
+        // node in the tree into numpy on every evaluate() -- and the only
+        // consumer, format_csg_tree(), never read them. Since v1.17.0 an inner
+        // node's bodies are released once its parent has consumed them (see
+        // generateTreeImpl), so there is nothing here to convert anyway; and a
+        // body the tree still holds may be a LAZY Manifold whose GetMeshGL()
+        // would materialise the very transform that release exists to avoid.
+        nb::list bodies;
+        nb::object made = facadeAttr("_CSGNode")(node.kind, params, bodies, node.isBuiltin, f.children);
+        stack.pop_back();
+        if (stack.empty()) return made;
+        stack.back().children.append(made);
+    }
 }
 
 nb::list csgTreeToPy(const std::vector<std::unique_ptr<oscadeval::CSGNode>>& tree) {

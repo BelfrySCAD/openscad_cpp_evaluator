@@ -53,11 +53,30 @@ bool keepsChildBodies(const CSGNode& n) {
     return !n.isBuiltin || kinds.count(n.kind) > 0;
 }
 
-void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& nodes, const CSGNode* merger,
+// Pre-order, source order, with a heap stack of levels: a tree may be
+// kMaxCsgTreeDepth deep.
+void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& tree,
                   std::vector<std::string>& path, std::map<std::vector<std::string>, int>& uses) {
-    for (const std::unique_ptr<CSGNode>& c : nodes) {
+    struct Level {
+        const std::vector<std::unique_ptr<CSGNode>>* nodes;
+        const CSGNode* merger;
+        size_t next = 0;
+        bool pushed = false;   // the node last entered pushed a name onto path
+    };
+    std::vector<Level> stack{{&tree, nullptr}};
+    while (!stack.empty()) {
+        Level& level = stack.back();
+        if (level.pushed) {
+            path.pop_back();
+            level.pushed = false;
+        }
+        if (level.next == level.nodes->size()) {
+            stack.pop_back();
+            continue;
+        }
+        const std::unique_ptr<CSGNode>& c = (*level.nodes)[level.next++];
+        const CSGNode* merger = level.merger;
         const CSGNode* childMerger = merger;
-        bool pushed = false;
         if (c->isBuiltin && c->kind == "export_as") {
             auto it = c->params.find("name");
             if (it != c->params.end() && c->node) {
@@ -70,7 +89,7 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& no
                     // Keyed by the full nesting path: one part name under
                     // two different parents is two parts.
                     path.push_back(name);
-                    pushed = true;
+                    level.pushed = true;
                     if (++uses[path] == 2) {
                         ev.warn("export_as(\"" + name + "\") is used more than once; those parts are merged into " +
                                     "one part named \"" + name + "\"",
@@ -81,8 +100,7 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& no
         } else if (!merger && !keepsChildBodies(*c)) {
             childMerger = c.get();
         }
-        walkExportAs(ev, c->children, childMerger, path, uses);
-        if (pushed) path.pop_back();
+        stack.push_back({&c->children, childMerger});
     }
 }
 
@@ -91,7 +109,7 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& no
 void Evaluator::checkExportNames(const std::vector<std::unique_ptr<CSGNode>>& tree) {
     std::vector<std::string> path;
     std::map<std::vector<std::string>, int> uses;
-    walkExportAs(*this, tree, nullptr, path, uses);
+    walkExportAs(*this, tree, path, uses);
 }
 
 } // namespace oscadeval

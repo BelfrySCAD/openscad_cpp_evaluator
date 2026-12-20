@@ -110,6 +110,22 @@ struct CSGNode {
     // that exists, such a subtree just does not participate in the cache.
     // See csg_generate.cpp's lookup.
     bool keyHasClosure = false;
+
+    CSGNode() = default;
+    CSGNode(const CSGNode&) = delete;
+    CSGNode& operator=(const CSGNode&) = delete;
+    // Tears the subtree down with a heap stack: the default destructor
+    // recurses once per level, and a tree may be kMaxCsgTreeDepth deep.
+    ~CSGNode() {
+        std::vector<std::unique_ptr<CSGNode>> pending = std::move(children);
+        while (!pending.empty()) {
+            std::unique_ptr<CSGNode> n = std::move(pending.back());
+            pending.pop_back();
+            if (!n) continue;   // a slot rerootAtShowOnly moved out of
+            for (std::unique_ptr<CSGNode>& c : n->children) pending.push_back(std::move(c));
+            n->children.clear();
+        }
+    }
 };
 
 

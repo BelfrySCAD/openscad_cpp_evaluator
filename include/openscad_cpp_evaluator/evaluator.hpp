@@ -1801,7 +1801,12 @@ private:
     // go anywhere near this many levels); revisit with the same
     // CI-diagnostic-loop method kMaxUserCallDepth's own history used if
     // it ever needs recalibrating.
-    static constexpr int kMaxCsgTreeDepth = 2000;
+    // Since then every walk over the tree, and its destructor, keeps a heap
+    // stack instead of recursing (a full-depth tree runs in 256 KB; see
+    // CsgTree.AFullDepthTreeNeedsNoDeepNativeStack), so this is no longer a
+    // stack limit. 5000 matches OpenSCAD 2026.11-RC1, which nests a
+    // recursive translate() 3,000 to 5,000 levels deep (it was 2000).
+    static constexpr int kMaxCsgTreeDepth = 5000;
 
     // See lastChildrenPositions()'s own doc comment.
     std::optional<std::vector<std::pair<std::string, int>>> lastChildrenPositions_;
