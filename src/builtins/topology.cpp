@@ -678,6 +678,17 @@ namespace {
 // corner crosses at the other end). A quarter of DBL_MAX so that sums of
 // weighted corners and bandDistance's subtraction cannot overflow. NaN, or
 // anything not a number, has no meaning and is nullopt.
+// The most samples one levelset() grid may hold: with the marcher's edge
+// table that is about 32 bytes each, so ~3 GB. Checked in double, before any
+// size_t product, so huge, infinite or denormal bounds and edges are refused
+// rather than wrapping into a short buffer that the sample loop overruns.
+constexpr double kMaxLevelsetSamples = 1e8;
+bool gridTooBig(std::initializer_list<double> dims) {
+    double p = 1;
+    for (const double d : dims) p *= d;
+    return !(p <= kMaxLevelsetSamples);   // NaN too
+}
+
 std::optional<double> fieldSample(const Value& item) {
     const double* d = std::get_if<double>(&item);
     if (!d || std::isnan(*d)) return std::nullopt;
@@ -745,6 +756,8 @@ std::optional<ScalarField> readField(const Value& val) {
             if (!zs || !*zs || (*zs)->items.empty()) return std::nullopt;
             if (i == 0 && j == 0) {
                 f.nz = (*zs)->items.size();
+                // Shared rows make a huge field cheap to build.
+                if (gridTooBig({double(f.nx), double(f.ny), double(f.nz)})) return std::nullopt;
                 f.v.assign(f.nx * f.ny * f.nz, 0.0);
             } else if ((*zs)->items.size() != f.nz) {
                 return std::nullopt;
@@ -1284,8 +1297,13 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         }
         // Counted from the array, not floor(width / spacing): rounding there
         // could drop the last sample row.
-        const size_t nx = ownSamples ? px : static_cast<size_t>(std::floor(wx / ex)) + 1;
-        const size_t ny = ownSamples ? py : static_cast<size_t>(std::floor(wy / ey)) + 1;
+        const double fx = ownSamples ? double(px) : std::floor(wx / ex) + 1;
+        const double fy = ownSamples ? double(py) : std::floor(wy / ey) + 1;
+        if (gridTooBig({fx + 2, fy + 2})) {
+            ev.warn("levelset(): too many samples; use a larger edge= or smaller bounds", &node.position());
+            return {};
+        }
+        const size_t nx = static_cast<size_t>(fx), ny = static_cast<size_t>(fy);
         if (nx < 2 || ny < 2) {
             ev.warn("levelset(): edge is larger than the bounds", &node.position());
             return {};
@@ -1317,6 +1335,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         // BOSL2's closed=true, and the only behaviour offered.
         g.v.assign(g.nx * g.ny, -1.0);
         for (size_t i = 0; i < nx; ++i) {
+            ev.checkCancel();
             for (size_t j = 0; j < ny; ++j) {
                 const double x = x0 + static_cast<double>(i) * sx, y = y0 + static_cast<double>(j) * sy;
                 double val;
@@ -1442,22 +1461,26 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     // A per-axis edge that does not divide the box is shrunk to the nearest
     // one that does, never grown: never coarser than the caller asked.
     std::array<double, 3> h = spacing;
-    size_t cells[3];
+    double c[3];
     for (int a = 0; a < 3; ++a) {
         const double w = (*hi)[a] - origin[a];
-        if (marchGrid) {
-            cells[a] = static_cast<size_t>(std::llround(w / spacing[a]));
-        } else {
-            const double e = edgeVec ? edgeV[a] : edge;
-            cells[a] = std::max<size_t>(1, static_cast<size_t>(std::ceil(w / e - 1e-9)));
-            h[a] = w / static_cast<double>(cells[a]);
-        }
+        const double e = edgeVec ? edgeV[a] : edge;
+        c[a] = marchGrid ? std::round(w / spacing[a]) : std::max(1.0, std::ceil(w / e - 1e-9));
+    }
+    if (gridTooBig({c[0] + 3, c[1] + 3, c[2] + 3})) {
+        ev.warn("levelset(): too many samples; use a larger edge= or smaller bounds", &node.position());
+        return {};
+    }
+    size_t cells[3];
+    for (int a = 0; a < 3; ++a) {
+        cells[a] = static_cast<size_t>(c[a]);
+        if (!marchGrid) h[a] = ((*hi)[a] - origin[a]) / c[a];
     }
     // One "outside" node beyond the box on every side, so every surface
     // closes; the clip below cuts that overhang back to the box.
     const size_t n[3] = {cells[0] + 3, cells[1] + 3, cells[2] + 3};
     std::vector<double> d(n[0] * n[1] * n[2], -1.0);
-    for (size_t k = 0; k + 2 < n[2]; ++k)
+    for (size_t k = 0; k + 2 < n[2]; ++k, ev.checkCancel())
         for (size_t j = 0; j + 2 < n[1]; ++j)
             for (size_t i = 0; i + 2 < n[0]; ++i) {
                 const double x = origin[0] + h[0] * static_cast<double>(i);

@@ -1251,6 +1251,21 @@ TEST(LevelSet, MalformedFieldsWarn) {
     }
 }
 
+TEST(LevelSet, OversizedGridsWarnInsteadOfOverflowing) {
+    // Each of these once wrapped a size_t product into a short buffer that
+    // the sample loop wrote past, or asked for tens of GB.
+    for (const char* code : {
+             "levelset(function(x,y,z) -x, bounds=[[0,0,0],[9223372036854775808,1,1]], edge=1);",
+             "levelset(function(x,y,z) -x, bounds=[[0,0,0],[1/0,1,1]], edge=1);",
+             "levelset(function(x,y,z) -x, bounds=[[0,0,0],[1,1,1]], edge=0.001);",
+             "levelset(function(x,y) -x, bounds=[[0,0],[9223372036854775808,1]], edge=1);",
+             "r=[for(k=[0:1625]) 0]; p=[for(j=[0:1625]) r];"
+             "levelset([for(i=[0:1625]) p], bounds=[[0,0,0],[1,1,1]]);",
+         }) {
+        EXPECT_FALSE(levelsetWarnings(code).empty()) << "silent on: " << code;
+    }
+}
+
 TEST(LevelSet, InfinityIsASampleNotAMalformedField) {
     // INF is BOSL2's name for 1/0, not a builtin, so each script defines it.
     // #744 on BelfrySCAD: a metaball field is 1/0 where a grid point lands on
