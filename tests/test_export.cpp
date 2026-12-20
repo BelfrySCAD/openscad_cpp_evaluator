@@ -1480,7 +1480,11 @@ TEST(ExportSplit, LaterBodiesClaimVolumeAndDisjointOnesAreLeftAlone) {
     const std::vector<ExportObject> merged = splitBodiesForExport(bodies);
     // two-tone, green, yellow, cyan, uncoloured, magenta; white swallowed.
     ASSERT_EQ(merged.size(), 6u);
-    EXPECT_TRUE(merged[0].triColors.empty()) << "cut, so its colours no longer line up";
+    // Cut by the magenta cube, and still red and blue: colour follows run
+    // provenance, not a triangle list the cut rewrote.
+    const auto& tc = merged[0].triColors;
+    EXPECT_TRUE(std::any_of(tc.begin(), tc.end(), [](const auto& c) { return c[0] > 0.9f && c[2] < 0.1f; }));
+    EXPECT_TRUE(std::any_of(tc.begin(), tc.end(), [](const auto& c) { return c[2] > 0.9f && c[0] < 0.1f; }));
     const auto volumeOf = [](const ExportObject& o) {
         double v = 0;
         for (size_t t = 0; t < o.tris.size(); t += 3) {

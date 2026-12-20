@@ -295,3 +295,51 @@ TEST(MultiColorExport, SameColourBodiesAreNotCutByEachOther) {
         for (const auto& [edge, n] : uses) EXPECT_EQ(n, 2);
     }
 }
+
+namespace {
+// A grey plate with a green strip set into it and standing proud (flush,
+// the union would merge the strip's top into the plate's): one body
+// carrying per-triangle colour, as a user's inlaid panels were.
+const char* kInlaid =
+    "module plate() union() { cube([10, 10, 2]); color(\"green\") translate([2, 2, 1]) cube([2, 6, 2]); }\n";
+
+size_t greenTris(const ExportObject& o) {
+    return std::count_if(o.triColors.begin(), o.triColors.end(),
+                         [](const auto& c) { return approxEqual(c, {0.0f, 128 / 255.0f, 0.0f, 1.0f}, 1e-2f); });
+}
+} // namespace
+
+TEST(MultiColorExport, ATwoToneBodyCutByALaterOneKeepsItsColours) {
+    // The cut retriangulates the plate, and colours used to be carried only
+    // when its triangles came out unchanged -- so it went all one colour.
+    Evaluated alone = evalSrc(std::string(kInlaid) + "plate();");
+    ASSERT_GT(greenTris(splitBodiesForExport(alone.bodies, nullptr, false, true).at(0)), 0u);
+    Evaluated e = evalSrc(std::string(kInlaid) +
+                          "plate(); color(\"red\") translate([8, 0, 0]) cube([4, 10, 2]);");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies, nullptr, false, true);
+    ASSERT_EQ(objs.size(), 2u);
+    EXPECT_GT(greenTris(objs[0]), 0u);
+    EXPECT_LT(greenTris(objs[0]), objs[0].tris.size() / 3);   // grey too, not all green
+}
+
+TEST(MultiColorExport, SplittingIntoPiecesKeepsEachPiecesColours) {
+    Evaluated e = evalSrc(std::string(kInlaid) +
+                          "union() { plate(); translate([20, 0, 0]) plate(); }");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies, nullptr, true, true);
+    ASSERT_EQ(objs.size(), 2u);
+    for (const ExportObject& o : objs) EXPECT_GT(greenTris(o), 0u);
+}
+
+TEST(MultiColorExport, ACopyCutByItsNearTwinLeavesNoSliver) {
+    // BOSL2's zrot(360) is not quite the identity (sin 360 = -2.4e-16). Two
+    // overlapping plates and that copy of them: each earlier plate, cut by
+    // its twin and the other plate, left a few zero-volume triangles as an
+    // object of their own.
+    Evaluated e = evalSrc(std::string(kInlaid) +
+                          "module pair() { plate(); translate([0, 1, 0]) rotate([90, 0, 0]) plate(); }\n"
+                          "pair(); multmatrix([[1, 2.4492935982947064e-16, 0, 0],"
+                          " [-2.4492935982947064e-16, 1, 0, 0], [0, 0, 1, 0]]) pair();");
+    const std::vector<ExportObject> objs = splitBodiesForExport(e.bodies, nullptr, false, true);
+    EXPECT_EQ(objs.size(), 2u);
+    for (const ExportObject& o : objs) EXPECT_GT(o.tris.size(), 12u);
+}

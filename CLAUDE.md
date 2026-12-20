@@ -1238,6 +1238,15 @@ grep for `ponytail:`.
   per-triangle colour is dropped because such a print has no use for it. Implemented by forcing
   `splitBodiesForExport`'s `allSame` branch, which already unions rather than concatenates —
   concatenating the per-colour objects instead would have left the seam.
+  **A body's per-triangle colour survives the cuts and the split into pieces** because it rides on
+  Manifold's run provenance (`tagRunsByColor` once per such body, then `runColors` per output
+  object), not on its triangle list. It used to be carried only when the triangles came out
+  unchanged, so a two-tone body cut by any overlapping later body went all one colour: a user's
+  assembled panels, each inlaid with green lines, kept the green on only the last one. A face a
+  cut exposes takes the body's own base colour. **A piece thinner than 1e-6 on average**
+  (`isSliver`: 2·volume / area) is dropped, after a cut and per output object: cutting a body by a
+  near-copy of itself (BOSL2's `zrot(360)` is not quite the identity) left zero-volume sheets that
+  were written as objects of their own.
   **Every same-colour union an export makes goes through `unionWelded`** (colored_body.cpp) —
   `splitBodiesForExport`'s colour groups, `mergeBodies` (STL/OFF), and `render()`'s measurement —
   because a plain union is not enough: Manifold's booleans have **no tolerance**, so two parts
