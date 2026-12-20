@@ -178,7 +178,7 @@ TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
     // Splicing collapses every level away -- 16,000 calls deep (just under
     // kMaxModuleCallDepth), but the
     // FINAL tree is still just the one leaf cube. Proves the new guard
-    // (kMaxCsgTreeDepth = 2000) doesn't false-positive on the shape Stage
+    // (kMaxCsgTreeDepth = 5000) doesn't false-positive on the shape Stage
     // 2's own deep-recursion tests already rely on.
     Evaluated e = evalSrc("module recur(n) { if (n>0) recur(n-1); else cube(1); }\nrecur(16000);");
     ASSERT_EQ(e.tree.size(), 1u);
@@ -188,16 +188,16 @@ TEST(CsgTree, BareModuleRecursionStaysTreeDepthOneRegardlessOfCallDepth) {
 
 TEST(CsgTree, IncrementalGeometryChainHitsTheDepthGuardCleanlyInsteadOfCrashing) {
     // Compiled module recursion is not capped at kMaxUserCallDepth (30), so
-    // this tests THIS guard (kMaxCsgTreeDepth=2000).
+    // this tests THIS guard (kMaxCsgTreeDepth=5000).
     // Each level adds its own cube(0.1) alongside the recursive call, so
-    // the tree grows one level per call -- 5000 is comfortably past
-    // kMaxCsgTreeDepth (2000). Before this guard, a script shaped exactly
+    // the tree grows one level per call -- 8000 is comfortably past
+    // kMaxCsgTreeDepth (5000). Before this guard, a script shaped exactly
     // like this segfaulted (confirmed directly: resolveTree() itself
     // returned successfully and printed its own result; the crash was
     // purely from destroying the resulting tree afterward, generateTree()
     // never even reached).
     try {
-        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(5000);");
+        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(8000);");
         FAIL() << "expected EvalError";
     } catch (const EvalError& e) {
         EXPECT_NE(std::string(e.what()).find("Recursion too deep"), std::string::npos);
@@ -215,7 +215,7 @@ TEST(CsgTree, DeepNonTailChainErrorTraceStaysBoundedInsteadOfMegabytes) {
     // appears and the total TRACE-line count stays small regardless of
     // how deep the actual chain was.
     try {
-        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(5000);");
+        evalSrc("module recur(n) { if (n>0) { cube(0.1); recur(n-1); } else { cube(1); } }\nrecur(8000);");
         FAIL() << "expected EvalError";
     } catch (const EvalError& e) {
         const std::string msg = e.what();
