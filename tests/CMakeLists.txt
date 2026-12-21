@@ -15,6 +15,7 @@ add_executable(oscad_eval_tests
   test_bytecode_compiler.cpp
   test_expr_eval.cpp
   test_csg_tree.cpp
+  test_deep_values.cpp
   test_export.cpp
   test_primitives.cpp
   test_openscad_parity.cpp

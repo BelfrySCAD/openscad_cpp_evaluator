@@ -1683,6 +1683,25 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 }
             }
         }
+    } catch (const ValueTooDeep& e) {
+        // Thrown from deep inside a comparison, arithmetic or builtin with
+        // no node to hand: reported at the instruction's node if it has
+        // one, else the call it ran in, as "Recursion too deep" is above.
+        // At top level there is no call: the nearest operator position
+        // at or before the instruction says where instead.
+        const VmFrame& f = *ev.vmCallStack_.back();
+        const oscad::ASTNode* node = f.pc < f.codeSize ? f.code[f.pc].node : nullptr;
+        if (!node) node = ev.currentCallDeclNode();
+        if (!node) node = f.chunk->selfDecl;
+        const oscad::Position* pos = nullptr;
+        for (size_t i = std::min(f.pc + 1, f.codeSize); !pos && i-- > 0;) pos = f.code[i].pos;
+        try {
+            if (node) ev.error(e.what(), *node);
+            throw EvalError(formatError(e.what(), pos, {}));   // no call is running
+        } catch (...) {
+            teardownVmCallStackDownTo(ev, floor);
+            throw;
+        }
     } catch (...) {
         teardownVmCallStackDownTo(ev, floor);
         throw;

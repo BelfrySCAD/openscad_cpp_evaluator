@@ -98,12 +98,14 @@ Value jsonToValue(const nlohmann::ordered_json& j) {
     if (j.is_array()) {
         std::vector<Value> items;
         items.reserve(j.size());
+        const ValueDepthGuard level;
         for (const auto& el : j) items.push_back(jsonToValue(el));
         return Value{makeList(std::move(items))};
     }
     if (j.is_object()) {
         std::vector<std::pair<std::string, Value>> items;
         items.reserve(j.size());
+        const ValueDepthGuard level;
         for (auto it = j.begin(); it != j.end(); ++it) items.emplace_back(it.key(), jsonToValue(it.value()));
         return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})};
     }

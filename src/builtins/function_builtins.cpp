@@ -1429,6 +1429,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
                 }
                 if (const ListPtr* l = std::get_if<ListPtr>(&c); l && *l) {
                     std::string out;
+                    const ValueDepthGuard level;
                     for (const Value& item : (*l)->items) out += encode(item);
                     return out;
                 }

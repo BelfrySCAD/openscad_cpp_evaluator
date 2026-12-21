@@ -1,5 +1,7 @@
 #include "openscad_cpp_evaluator/value.hpp"
 
+#include "openscad_cpp_evaluator/eval_error.hpp"
+
 #include "openscad_cpp_evaluator/format_closure.hpp"
 #include "openscad_cpp_evaluator/utf8.hpp"
 #include "openscad_cpp_parser/ast/declarations.hpp"
@@ -43,7 +45,8 @@ std::string oscTypeName(const Value& v) {
     return "undefined";
 }
 
-bool oscEqual(const Value& a, const Value& b) {
+namespace {
+bool equalAt(const Value& a, const Value& b, int depth) {
     const bool aIsBool = std::holds_alternative<bool>(a);
     const bool bIsBool = std::holds_alternative<bool>(b);
     if (aIsBool != bIsBool) return false;
@@ -55,8 +58,9 @@ bool oscEqual(const Value& a, const Value& b) {
         const auto& ia = (*la)->items;
         const auto& ib = (*lb)->items;
         if (ia.size() != ib.size()) return false;
+        checkValueDepth(++depth);
         for (size_t i = 0; i < ia.size(); ++i) {
-            if (!oscEqual(ia[i], ib[i])) return false;
+            if (!equalAt(ia[i], ib[i], depth)) return false;
         }
         return true;
     }
@@ -69,9 +73,10 @@ bool oscEqual(const Value& a, const Value& b) {
         const auto& pb = (*ob)->items;
         if (pa.size() != pb.size()) return false;
         // Key order does not matter (OpenSCAD 2026.11, upstream #7176).
+        checkValueDepth(++depth);
         for (const auto& [key, val] : pa) {
             const Value* other = (*ob)->find(key);
-            if (!other || !oscEqual(val, *other)) return false;
+            if (!other || !equalAt(val, *other, depth)) return false;
         }
         return true;
     }
@@ -93,6 +98,9 @@ bool oscEqual(const Value& a, const Value& b) {
     // (variant::operator== checks the active index first).
     return a == b;
 }
+} // namespace
+
+bool oscEqual(const Value& a, const Value& b) { return equalAt(a, b, 0); }
 
 double toDoubleLenient(const Value& v) {
     if (const double* d = std::get_if<double>(&v)) return *d;
@@ -121,25 +129,34 @@ bool oscComparable(const Value& a, const Value& b) {
     return false;
 }
 
-Value scale(double scalarValue, const Value& value) {
+namespace {
+Value scaleAt(double scalarValue, const Value& value, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        for (const Value& v : (*list)->items) out.push_back(scale(scalarValue, v));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(scaleAt(scalarValue, v, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
     if (const double* d = std::get_if<double>(&value)) return Value{scalarValue * *d};
     return Value{};
 }
+} // namespace
 
-Value divScale(const Value& value, double divisor) {
+Value scale(double scalarValue, const Value& value) {
+    return scaleAt(scalarValue, value, 0);
+}
+
+namespace {
+Value divScaleAt(const Value& value, double divisor, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        for (const Value& v : (*list)->items) out.push_back(divScale(v, divisor));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(divScaleAt(v, divisor, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
@@ -151,13 +168,20 @@ Value divScale(const Value& value, double divisor) {
     }
     return Value{};
 }
+} // namespace
 
-Value divInto(double numerator, const Value& value) {
+Value divScale(const Value& value, double divisor) {
+    return divScaleAt(value, divisor, 0);
+}
+
+namespace {
+Value divIntoAt(double numerator, const Value& value, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        for (const Value& v : (*list)->items) out.push_back(divInto(numerator, v));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(divIntoAt(numerator, v, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
@@ -170,13 +194,18 @@ Value divInto(double numerator, const Value& value) {
     }
     return Value{};
 }
+} // namespace
+
+Value divInto(double numerator, const Value& value) {
+    return divIntoAt(numerator, value, 0);
+}
 
 namespace {
 
 // Shared body for vecAdd/vecSub: list/list recursion (zip -- truncates to
 // the shorter length) plus the numeric-fallback op, everything else undef.
 template <typename NumericOp>
-Value vecCombine(const Value& a, const Value& b, NumericOp numericOp) {
+Value vecCombine(const Value& a, const Value& b, NumericOp numericOp, int depth = 0) {
     const ListPtr* la = std::get_if<ListPtr>(&a);
     const ListPtr* lb = std::get_if<ListPtr>(&b);
     if (la && lb) {
@@ -186,7 +215,8 @@ Value vecCombine(const Value& a, const Value& b, NumericOp numericOp) {
         const size_t n = std::min(ia.size(), ib.size());
         std::vector<Value> out;
         out.reserve(n);
-        for (size_t i = 0; i < n; ++i) out.push_back(vecCombine(ia[i], ib[i], numericOp));
+        checkValueDepth(++depth);
+        for (size_t i = 0; i < n; ++i) out.push_back(vecCombine(ia[i], ib[i], numericOp, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(a) || std::holds_alternative<bool>(b)) return Value{};
@@ -599,46 +629,16 @@ std::string formatNumber(double v) {
     return s;
 }
 
-std::string fmtValue(const Value& v) {
+namespace {
+
+// A value that is not a list or object holding elements.
+std::string fmtLeaf(const Value& v) {
     if (std::holds_alternative<std::monostate>(v)) return "undef";
     if (const bool* b = std::get_if<bool>(&v)) return *b ? "true" : "false";
     if (const OscRange* r = std::get_if<OscRange>(&v)) {
         return "[" + formatNumber(r->start) + " : " + formatNumber(r->step) + " : " + formatNumber(r->end) + "]";
     }
     if (const double* d = std::get_if<double>(&v)) return formatNumber(*d);
-    if (const ListPtr* l = std::get_if<ListPtr>(&v)) {
-        if (!*l) return "[]";
-        std::string s = "[";
-        const auto& items = (*l)->items;
-        for (size_t i = 0; i < items.size(); ++i) {
-            if (i) s += ", ";
-            s += fmtValue(items[i]);
-        }
-        return s + "]";
-    }
-    if (const ObjectPtr* o = std::get_if<ObjectPtr>(&v)) {
-        // `{ a : 1, b : "x" }`, OpenSCAD 2026.11's OEP8 spelling (upstream
-        // #7200; before it, `{ a = 1; b = "x"; }`). A key that is not an
-        // ASCII identifier is quoted, as upstream's keyIsIdentifier decides.
-        if (!*o || (*o)->items.empty()) return "{ }";
-        const auto isIdent = [](const std::string& k) {
-            for (size_t i = 0; i < k.size(); ++i) {
-                const unsigned char c = static_cast<unsigned char>(k[i]);
-                if (c >= 0x80) return false;
-                if (i == 0 ? !(std::isalpha(c) || c == '$' || c == '_') : !(std::isalnum(c) || c == '_')) return false;
-            }
-            return true;
-        };
-        std::string s = "{";
-        const char* sep = " ";
-        for (const auto& [key, val] : (*o)->items) {
-            s += sep;
-            s += isIdent(key) ? key : "\"" + key + "\"";
-            s += " : " + fmtValue(val);
-            sep = ", ";
-        }
-        return s + " }";
-    }
     if (const SharedString* s = std::get_if<SharedString>(&v)) return "\"" + *s + "\"";
     if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v)) {
         // The reference prints a function literal as its own source. Falling
@@ -652,6 +652,73 @@ std::string fmtValue(const Value& v) {
         if (*c && !(*c)->builtinModule.empty()) return "module " + (*c)->builtinModule;
     }
     return "<function-literal>"; // OscRange handled above
+}
+
+// A key printed bare: an ASCII identifier, as upstream's keyIsIdentifier.
+bool isIdentKey(const std::string& k) {
+    for (size_t i = 0; i < k.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(k[i]);
+        if (c >= 0x80) return false;
+        if (i == 0 ? !(std::isalpha(c) || c == '$' || c == '_') : !(std::isalnum(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+// Iterative, with one output string: a script can nest a list a million
+// levels deep, and a recursive walk overflowed the native stack printing it
+// (and copied every level's text into the level above, quadratic in depth).
+std::string fmtValue(const Value& v) {
+    // `{ a : 1, b : "x" }`, OpenSCAD 2026.11's OEP8 spelling (upstream
+    // #7200; before it, `{ a = 1; b = "x"; }`). A key that is not an
+    // ASCII identifier is quoted.
+    struct Level {
+        const ListItems* list;                                    // or
+        const std::vector<std::pair<std::string, Value>>* object;
+        size_t next = 0;
+    };
+    std::string out;
+    std::vector<Level> open;
+    const Value* cur = &v;
+    for (;;) {
+        if (cur) {
+            const ListPtr* l = std::get_if<ListPtr>(cur);
+            const ObjectPtr* o = std::get_if<ObjectPtr>(cur);
+            if (l && *l && !(*l)->items.empty()) {
+                out += '[';
+                open.push_back({&(*l)->items, nullptr});
+            } else if (o && *o && !(*o)->items.empty()) {
+                out += '{';
+                open.push_back({nullptr, &(*o)->items});
+            } else {
+                out += l ? "[]" : o ? "{ }" : fmtLeaf(*cur);
+            }
+            cur = nullptr;
+        }
+        if (open.empty()) return out;
+        Level& top = open.back();
+        if (top.list) {
+            if (top.next == top.list->size()) {
+                out += ']';
+                open.pop_back();
+                continue;
+            }
+            if (top.next) out += ", ";
+            cur = &(*top.list)[top.next++];
+        } else {
+            if (top.next == top.object->size()) {
+                out += " }";
+                open.pop_back();
+                continue;
+            }
+            const auto& [key, val] = (*top.object)[top.next++];
+            out += top.next == 1 ? " " : ", ";
+            out += isIdentKey(key) ? key : "\"" + key + "\"";
+            out += " : ";
+            cur = &val;
+        }
+    }
 }
 
 // (Range::numValues()'s own count, closed-form) -- 1 + floor((end-start)/step),
@@ -814,6 +881,85 @@ const Value* ValueObject::find(std::string_view key) const {
 const Value& ListItems::at(size_t i) const {
     if (i >= n_) throw std::out_of_range("list index out of range");
     return data()[i];
+}
+
+thread_local int ValueDepthGuard::depth_ = 0;
+
+void throwValueTooDeep() {
+    throw ValueTooDeep("a list or object nested more than " + std::to_string(kMaxValueDepth) + " levels deep");
+}
+
+ValueDepthGuard::ValueDepthGuard() {
+    if (++depth_ > kMaxValueDepth) {
+        --depth_;
+        throwValueTooDeep();
+    }
+}
+
+namespace {
+
+// Freeing a list frees its elements, and a list among them frees its own:
+// natively recursive, a level at a time, so a list a script nested a million
+// levels deep overflowed the stack when it died. Up to kFreeInPlace levels
+// free as before; a list or object met deeper than that is set aside, and
+// the outermost free empties the pile, one at a time, each of those again
+// free in place to that depth. The common case, shallow nesting, never
+// touches the pile.
+constexpr int kFreeInPlace = 64;
+thread_local int tFreeDepth = 0;
+thread_local std::vector<Value> tSetAside;
+
+class FreeLevel {
+public:
+    FreeLevel() { ++tFreeDepth; }
+    ~FreeLevel() {
+        if (tFreeDepth == 1) {
+            // Each popped value dies at the end of its turn, still inside
+            // this level, so whatever it sets aside lands back here.
+            while (!tSetAside.empty()) {
+                Value dying = std::move(tSetAside.back());
+                tSetAside.pop_back();
+            }
+        }
+        --tFreeDepth;
+    }
+    FreeLevel(const FreeLevel&) = delete;
+    FreeLevel& operator=(const FreeLevel&) = delete;
+    bool deep() const { return tFreeDepth > kFreeInPlace; }
+};
+
+void setAsideIfNested(Value& v) {
+    if (std::holds_alternative<ListPtr>(v) || std::holds_alternative<ObjectPtr>(v)) tSetAside.push_back(std::move(v));
+}
+
+} // namespace
+
+// The elements are destroyed inside the body, not by the member destructor
+// that runs after it, so that FreeLevel counts the levels below this one.
+namespace {
+bool holdsNested(const std::vector<Value>& v) {
+    for (const Value& x : v)
+        if (std::holds_alternative<ListPtr>(x) || std::holds_alternative<ObjectPtr>(x)) return true;
+    return false;
+}
+} // namespace
+
+ListBuffer::~ListBuffer() {
+    if (!holdsNested(v)) return;   // [x, y, z]: nothing below to count
+    const FreeLevel level;
+    if (level.deep())
+        for (Value& x : v) setAsideIfNested(x);
+    v.clear();
+}
+
+ValueObject::~ValueObject() {
+    {
+        const FreeLevel level;
+        if (level.deep())
+            for (auto& kv : items) setAsideIfNested(kv.second);
+        items.clear();
+    }
+    delete[] index_.load(std::memory_order_relaxed);
 }
 
 namespace {
