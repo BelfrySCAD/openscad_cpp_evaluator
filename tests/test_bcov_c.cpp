@@ -1146,3 +1146,13 @@ TEST(BcovSvgImport, WhitespaceQuotingBadTransformArgsPageUnitsAndAspectRatios) {
     expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\" viewBox=\"0 0 40 5\" preserveAspectRatio=\"xMidYFoo\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 0.0078, 1.764, 1.896, 1.852, 1.984); // k8
     expectSvg(importSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\" 10\" height=\"10\"><rect x=\"20\" width=\"1\" height=\"1\"/></svg>"), 1, 20, 2.528, 21, 3.528); // k9
 }
+
+// A step too small to move the start (1 at 1e17, where doubles are 16
+// apart) used to leave the walk stuck, hanging uncancellably. It now
+// stops at the range's element count, as OpenSCAD 2026.11-RC1 does:
+// 97 elements, and 1 for [1e17:1:1e17+3] (whose end rounds to the start).
+TEST(BcovExprEval, ARangeWhoseStepCannotMoveItsStartEndsAtItsCount) {
+    EXPECT_EQ(run("x = [for (i = [1e17:1:1e17+96]) i]; echo(len(x), x[96]);"
+                  "for (i = [1e17:1:1e17+3]) echo(i);"),
+              (std::vector<std::string>{"ECHO: 97, 1e+17", "ECHO: 1e+17"}));
+}

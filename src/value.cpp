@@ -759,7 +759,8 @@ std::optional<size_t> rangeElementCount(const OscRange& r) {
 IterableValues expandIterable(const Value& v, const RangeTooManyFn& onTooMany) {
     if (std::holds_alternative<std::monostate>(v)) return IterableValues{};
     if (const OscRange* r = std::get_if<OscRange>(&v)) {
-        if (const std::optional<size_t> count = rangeElementCount(*r); count && *count >= 1'000'000) {
+        const std::optional<size_t> count = rangeElementCount(*r);
+        if (count && *count >= 1'000'000) {
             if (onTooMany) onTooMany(*count);
             return IterableValues{};
         }
@@ -772,7 +773,7 @@ IterableValues expandIterable(const Value& v, const RangeTooManyFn& onTooMany) {
         // termination condition (a zero step is naturally empty: neither
         // `x <= end` nor `x >= end` branch ever fires for it) without
         // building a vector here.
-        return IterableValues{r->start, r->step, r->end};
+        return IterableValues{r->start, r->step, r->end, count.value_or(0)};
     }
     if (const ObjectPtr* o = std::get_if<ObjectPtr>(&v)) {
         std::vector<Value> out;

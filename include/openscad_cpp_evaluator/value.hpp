@@ -454,8 +454,12 @@ public:
     explicit IterableValues(ListPtr list) : list_(std::move(list)) {}
     explicit IterableValues(std::vector<Value> owned)
         : owned_(std::make_shared<std::vector<Value>>(std::move(owned))) {}
-    IterableValues(double rangeStart, double rangeStep, double rangeEnd)
-        : rangeStart_(rangeStart), rangeStep_(rangeStep), rangeEnd_(rangeEnd), isRange_(true) {}
+    // `maxCount` caps the walk at the range's closed-form element count, as
+    // OpenSCAD counts it: a step too small to change `start` (1 at 1e17)
+    // leaves x where it is, and `inRange(x)` alone then never ends --
+    // uncancellably. [1e17:1:1e17+96] has 97 elements there too.
+    IterableValues(double rangeStart, double rangeStep, double rangeEnd, size_t maxCount)
+        : rangeStart_(rangeStart), rangeStep_(rangeStep), rangeEnd_(rangeEnd), rangeMax_(maxCount), isRange_(true) {}
 
     // O(1) for list/owned. For a range this walks the whole sequence once
     // (the same cost expandIterable's old eager version always paid to
@@ -467,7 +471,7 @@ public:
     size_t size() const {
         if (!isRange_) return list_ ? list_->items.size() : (owned_ ? owned_->size() : 0);
         size_t n = 0;
-        for (double x = rangeStart_; inRange(x); x += rangeStep_) ++n;
+        for (double x = rangeStart_; n < rangeMax_ && inRange(x); x += rangeStep_) ++n;
         return n;
     }
 
@@ -526,15 +530,12 @@ private:
     }
 
     void advance(Iterator::State& s) const {
-        if (isRange_) {
-            s.x += rangeStep_;
-        } else {
-            ++s.idx;
-        }
+        if (isRange_) s.x += rangeStep_;
+        ++s.idx;
     }
 
     bool exhausted(const Iterator::State& s) const {
-        if (isRange_) return !inRange(s.x);
+        if (isRange_) return s.idx >= rangeMax_ || !inRange(s.x);
         const size_t n = list_ ? list_->items.size() : (owned_ ? owned_->size() : 0);
         return s.idx >= n;
     }
@@ -542,6 +543,7 @@ private:
     ListPtr list_;
     std::shared_ptr<std::vector<Value>> owned_;
     double rangeStart_ = 0, rangeStep_ = 0, rangeEnd_ = 0;
+    size_t rangeMax_ = 0;
     bool isRange_ = false;
 
     struct Cursor {
