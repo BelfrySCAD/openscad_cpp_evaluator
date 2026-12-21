@@ -262,3 +262,51 @@ TEST(UseStatement, UsesDoublingAtEveryLevelLoadEachFileOnce) {
     std::filesystem::remove(main);
     for (const auto& f : files) std::filesystem::remove(f);
 }
+
+// --- more parity with OpenSCAD 2026.11-RC1 (each checked against it) --------
+
+TEST(UseStatement, AFileUsedAgainTakesItsPlaceAtItsLastUse) {
+    // x and y both define n(): `use x; use y; use x` gives x's, and without
+    // the second use of x, y's. Each file is injected once, where it was
+    // last used, so the last definition is the same file as before.
+    auto x = writeFile("prec_x.scad", "function n() = \"x\";\n");
+    auto y = writeFile("prec_y.scad", "function n() = \"y\";\n");
+    auto xyx = writeFile("prec_xyx.scad",
+                         "use <oscad_use_test_prec_x.scad>\nuse <oscad_use_test_prec_y.scad>\nuse <oscad_use_test_prec_x.scad>\necho(n());\n");
+    auto xy = writeFile("prec_xy.scad", "use <oscad_use_test_prec_x.scad>\nuse <oscad_use_test_prec_y.scad>\necho(n());\n");
+    std::vector<std::string> a, b;
+    evalFile(xyx, [&](const std::string& m) { a.push_back(m); });
+    evalFile(xy, [&](const std::string& m) { b.push_back(m); });
+    EXPECT_EQ(a, std::vector<std::string>{"ECHO: \"x\""});
+    EXPECT_EQ(b, std::vector<std::string>{"ECHO: \"y\""});
+    for (const auto& f : {x, y, xyx, xy}) std::filesystem::remove(f);
+}
+
+TEST(UseStatement, AFileReachedTwoWaysIsLoadedOnceWithOneSetOfGlobals) {
+    // main uses l and r, which both use base: one base, read by both.
+    auto base = writeFile("dia_base.scad", "k = 5;\nfunction fbase() = k;\n");
+    auto l = writeFile("dia_l.scad", "use <oscad_use_test_dia_base.scad>\nfunction fl() = fbase();\n");
+    auto r = writeFile("dia_r.scad", "use <oscad_use_test_dia_base.scad>\nfunction fr() = fbase();\n");
+    auto main = writeFile("dia_main.scad",
+                          "use <oscad_use_test_dia_l.scad>\nuse <oscad_use_test_dia_r.scad>\necho([fl(), fr()]);\n");
+    std::vector<std::string> echoed;
+    UseEvaluated e = evalFile(main, [&](const std::string& m) { echoed.push_back(m); });
+    EXPECT_EQ(echoed, std::vector<std::string>{"ECHO: [5, 5]"});
+    EXPECT_EQ(e.used.usedFileAsts.size(), 3u);     // l, r and base, once each
+    EXPECT_EQ(e.used.usedFileGlobals.size(), 3u);  // and one set of globals each
+    for (const auto& f : {base, l, r, main}) std::filesystem::remove(f);
+}
+
+TEST(UseStatement, ACycleDoesNotPassNamesThrough) {
+    // main uses p; p and q use each other. p sees q's fq(), main does not.
+    auto p = writeFile("thru_p.scad", "use <oscad_use_test_thru_q.scad>\nfunction fp() = fq() * 2;\n");
+    auto q = writeFile("thru_q.scad", "use <oscad_use_test_thru_p.scad>\nfunction fq() = 21;\n");
+    auto main = writeFile("thru_main.scad", "use <oscad_use_test_thru_p.scad>\necho(fp());\necho(fq());\n");
+    std::vector<std::string> echoed;
+    evalFile(main, [&](const std::string& m) { echoed.push_back(m); });
+    ASSERT_EQ(echoed.size(), 3u);
+    EXPECT_EQ(echoed[0], "ECHO: 42");
+    EXPECT_NE(echoed[1].find("WARNING: Ignoring unknown function 'fq'"), std::string::npos) << echoed[1];
+    EXPECT_EQ(echoed[2], "ECHO: undef");
+    for (const auto& f : {p, q, main}) std::filesystem::remove(f);
+}
