@@ -204,3 +204,51 @@ TEST(IncludeReassignment, IncludeOverwritingTheMainFileWarnsNamingIt) {
     std::filesystem::remove(lib);
     std::filesystem::remove(main);
 }
+
+// --- cycles and fan-out (2026-12 security audit) ----------------------------
+
+TEST(UseStatement, AFileUsingItselfIsQuietAndStillWorks) {
+    // Recursed until the stack overflowed.
+    auto self = writeFile("self.scad", "use <oscad_use_test_self.scad>\nfunction f() = 1;\necho(f());\n");
+    std::vector<std::string> echoed;
+    evalFile(self, [&](const std::string& m) { echoed.push_back(m); });
+    EXPECT_EQ(echoed, std::vector<std::string>{"ECHO: 1"});
+    std::filesystem::remove(self);
+}
+
+TEST(UseStatement, AUseCycleIsSkippedWithAWarning) {
+    // b uses c uses b: OpenSCAD runs it (fc() = 3); we skip the use that
+    // closes the cycle, so c cannot see fb, and say so.
+    auto b = writeFile("cyc_b.scad", "use <oscad_use_test_cyc_c.scad>\nfunction fb() = 2;\necho(fc());\n");
+    auto c = writeFile("cyc_c.scad", "use <oscad_use_test_cyc_b.scad>\nfunction fc() = fb() + 1;\n");
+    std::vector<std::string> echoed;
+    evalFile(b, [&](const std::string& m) { echoed.push_back(m); });
+    ASSERT_FALSE(echoed.empty());
+    EXPECT_NE(echoed[0].find("WARNING: use <oscad_use_test_cyc_b.scad> is skipped: that file is already being loaded"),
+              std::string::npos)
+        << echoed[0];
+    EXPECT_EQ(echoed.back(), "ECHO: undef");
+    std::filesystem::remove(b);
+    std::filesystem::remove(c);
+}
+
+TEST(UseStatement, UsesDoublingAtEveryLevelStopAtTheBudget) {
+    // f_k uses g_k and h_k, which both use f_{k+1}: 2^40 resolutions of the
+    // last file, with no cycle anywhere.
+    const int levels = 40;
+    std::vector<std::filesystem::path> files;
+    for (int k = 0; k < levels; ++k) {
+        const std::string next = "oscad_use_test_fan_f" + std::to_string(k + 1) + ".scad";
+        files.push_back(writeFile("fan_f" + std::to_string(k) + ".scad",
+                                  "use <oscad_use_test_fan_g" + std::to_string(k) + ".scad>\nuse <oscad_use_test_fan_h" +
+                                      std::to_string(k) + ".scad>\nfunction f" + std::to_string(k) + "() = 1;\n"));
+        files.push_back(writeFile("fan_g" + std::to_string(k) + ".scad", "use <" + next + ">\n"));
+        files.push_back(writeFile("fan_h" + std::to_string(k) + ".scad", "use <" + next + ">\n"));
+    }
+    files.push_back(writeFile("fan_f" + std::to_string(levels) + ".scad", "x = 1;\n"));
+    std::vector<std::string> echoed;
+    evalFile(files[0], [&](const std::string& m) { echoed.push_back(m); });
+    ASSERT_EQ(echoed.size(), 1u);
+    EXPECT_NE(echoed[0].find("ERROR: more than 10000 used files to load"), std::string::npos) << echoed[0];
+    for (const auto& f : files) std::filesystem::remove(f);
+}
