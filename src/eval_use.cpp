@@ -334,6 +334,19 @@ struct FileWarnings {
 };
 using ParseWarnings = std::unordered_map<std::string, FileWarnings>;
 
+// Every file used is parsed and resolved again where it is used, so a
+// script's own files can make a graph whose resolutions double at each
+// level (each file using two that both use the next) with no cycle at all.
+// Far beyond a real library's use graph.
+constexpr size_t kMaxUseResolutions = 10'000;
+
+// The files being resolved right now, outermost first -- a use of one of
+// them closes a cycle -- and how many resolutions this run has made.
+struct UseWalk {
+    std::vector<std::string> active;
+    size_t resolved = 0;
+};
+
 // OpenSCAD prints a file's warnings as it parses it, then loads the files it
 // uses, each parsed once per run however often it is used.
 void emitParseWarnings(const std::string& file, const ParseWarnings& all, std::unordered_set<std::string>& done,
@@ -355,8 +368,13 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
                                         const std::string& currentFile,
                                         const std::string& mainFile,
                                         const std::function<void(const std::string&)>& logFn,
-                                        oscad::ScopeTable& table, ParseWarnings& parseWarnings) {
+                                        oscad::ScopeTable& table, ParseWarnings& parseWarnings, UseWalk& walk) {
     ResolvedUseScopes result;
+    walk.active.push_back(normalPath(currentFile));
+    struct Leave {
+        UseWalk& w;
+        ~Leave() { w.active.pop_back(); }
+    } leave{walk};
     // A file used again needs no second scan: OpenSCAD parses it once.
     const auto [mine, firstLoad] = parseWarnings.try_emplace(normalPath(currentFile));
     FileWarnings* warnings = firstLoad ? &mine->second : nullptr;
@@ -396,6 +414,24 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
             warnings->uses.insert(warnings->uses.begin(), used);
         }
         if (lib.ast.empty()) continue;
+        // ponytail: a use that closes a cycle is skipped, so the file it
+        // names adds nothing there. OpenSCAD runs one, each file seeing the
+        // other's declarations; reproducing that needs one resolution per
+        // file shared by all its users. Until then, say so rather than recurse
+        // until the stack overflows.
+        const std::string usedPath = normalPath(lib.resolvedPath);
+        if (std::find(walk.active.begin(), walk.active.end(), usedPath) != walk.active.end()) {
+            if (logFn && usedPath != walk.active.back())  // a file using itself loses nothing
+                logFn("WARNING: use <" + useNode.filepath->val +
+                      "> is skipped: that file is already being loaded (a use cycle)" + locSuffix(&useNode.position()));
+            continue;
+        }
+        if (++walk.resolved > kMaxUseResolutions) {
+            if (walk.resolved == kMaxUseResolutions + 1 && logFn)
+                logFn("ERROR: more than " + std::to_string(kMaxUseResolutions) +
+                      " used files to load; the rest are skipped" + locSuffix(&useNode.position()));
+            continue;
+        }
 
         // Move the library's AST into a stable slot in usedFileAsts before
         // recursing, so the recursive call's own raw pointers (into this
@@ -407,7 +443,7 @@ ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>&
         libBorrowed.reserve(libAst.size());
         for (const auto& n : libAst) libBorrowed.push_back(n.get());
         ResolvedUseScopes nested =
-            resolveUseScopesInto(libBorrowed, lib.resolvedPath, mainFile, logFn, table, parseWarnings);
+            resolveUseScopesInto(libBorrowed, lib.resolvedPath, mainFile, logFn, table, parseWarnings, walk);
 
         std::vector<const oscad::ASTNode*> libInjected;
         for (const oscad::ASTNode* n : nested.ownNodesFiltered) {
@@ -481,7 +517,9 @@ ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& own
     setDocumentRoot(currentFile);
     auto table = std::make_unique<oscad::ScopeTable>();
     ParseWarnings parseWarnings;
-    ResolvedUseScopes result = resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table, parseWarnings);
+    UseWalk walk;
+    ResolvedUseScopes result =
+        resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table, parseWarnings, walk);
     if (logFn) {
         std::unordered_set<std::string> done;
         emitParseWarnings(normalPath(currentFile), parseWarnings, done, logFn);
