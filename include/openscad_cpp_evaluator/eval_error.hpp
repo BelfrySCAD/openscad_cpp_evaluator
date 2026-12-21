@@ -26,6 +26,14 @@ public:
     explicit EvalError(const std::string& message) : std::runtime_error(message) {}
 };
 
+// A list or object nested past kMaxValueDepth for a walk into it (see
+// ValueDepthGuard, value.hpp). Plain text, no location: driveVm turns it
+// into a located error().
+class ValueTooDeep : public EvalError {
+public:
+    using EvalError::EvalError;
+};
+
 // One call-stack frame (module or function invocation). `declPosition` (the
 // callee's own declaration start) is only meaningful for Module frames --
 // see traceLines()'s TRACE-line-pair behavior below. Non-owning: valid only

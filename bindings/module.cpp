@@ -108,12 +108,14 @@ nb::object valueToPy(const oscadeval::Value& v) {
     if (const oscadeval::SharedString* s = std::get_if<oscadeval::SharedString>(&v)) return nb::cast(*s);
     if (const oscadeval::ListPtr* lp = std::get_if<oscadeval::ListPtr>(&v)) {
         nb::list out;
+        const oscadeval::ValueDepthGuard level;
         if (*lp)
             for (const oscadeval::Value& item : (*lp)->items) out.append(valueToPy(item));
         return out;
     }
     if (const oscadeval::ObjectPtr* op = std::get_if<oscadeval::ObjectPtr>(&v)) {
         nb::dict data;
+        const oscadeval::ValueDepthGuard level;
         if (*op)
             for (const auto& [k, val] : (*op)->items) data[nb::str(k.c_str())] = valueToPy(val);
         return facadeAttr("OscObject")(data);
@@ -277,6 +279,7 @@ nb::object paramToPy(const oscadeval::Value& v) {
         const size_t n = *lp ? (*lp)->items.size() : 0;
         if (n > kDumpListItems) return facadeAttr("_ElidedList")(n);
         nb::list out;
+        const oscadeval::ValueDepthGuard level;
         for (size_t i = 0; i < n; ++i) out.append(paramToPy((*lp)->items[i]));
         return out;
     }

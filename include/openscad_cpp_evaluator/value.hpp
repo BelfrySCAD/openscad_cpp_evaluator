@@ -156,6 +156,9 @@ struct ListBuffer {
     // concat's result is allocated at exactly its size.
     bool fromAppend = false;
     bool fromPrepend = false;
+    // Frees the elements without recursing once per level of nesting: see
+    // value.cpp's FreeLevel.
+    ~ListBuffer();
 };
 
 // A list's elements: the first `size()` of a buffer. A list made by
@@ -261,7 +264,7 @@ struct ValueObject {
     explicit ValueObject(std::vector<std::pair<std::string, Value>> pairs) : items(std::move(pairs)) {}
     ValueObject(const ValueObject& other) : items(other.items) {}   // the index is not copied
     ValueObject& operator=(const ValueObject&) = delete;
-    ~ValueObject() { delete[] index_.load(std::memory_order_relaxed); }
+    ~ValueObject();   // frees its values as ~ListBuffer does
 
     const Value* find(std::string_view key) const;
 
@@ -270,6 +273,30 @@ private:
     // [0] the slot mask, then one slot per bucket: a position in `items`
     // plus one, 0 when empty. Published once, by compare-and-swap.
     mutable std::atomic<const uint32_t*> index_{nullptr};
+};
+
+// How deeply nested a list or object the operations that walk into one --
+// comparison, arithmetic, chr(), cache keys, conversion to Python -- will
+// follow. A script can build one far deeper (a recursive function adds a
+// level per call), and those walks recurse natively, once per level, so past
+// this they stop with an error rather than overflow the stack: 1,000 levels
+// stays well inside even a 1 MB thread. Printing and freeing walk with their
+// own work lists and take any depth.
+inline constexpr int kMaxValueDepth = 1000;
+
+// One level of such a walk, held while walking a list's or object's
+// elements. Throws ValueTooDeep (an EvalError, declared in eval_error.hpp)
+// when it would be the kMaxValueDepth+1'th; the VM reports it at the call
+// it happened in.
+class ValueDepthGuard {
+public:
+    ValueDepthGuard();
+    ~ValueDepthGuard() { --depth_; }
+    ValueDepthGuard(const ValueDepthGuard&) = delete;
+    ValueDepthGuard& operator=(const ValueDepthGuard&) = delete;
+
+private:
+    static thread_local int depth_;
 };
 
 // "undefined" | "bool" | "number" | "string" | "vector" | "object" -- used

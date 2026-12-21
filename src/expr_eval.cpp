@@ -54,6 +54,7 @@ std::optional<bool> vectorLess(const Value& a, const Value& b, std::string& err)
     const ListPtr& lb = std::get<ListPtr>(b);
     const auto& ia = la ? la->items : kEmpty;
     const auto& ib = lb ? lb->items : kEmpty;
+    const ValueDepthGuard level;
     const size_t n = std::min(ia.size(), ib.size());
     for (size_t i = 0; i < n; ++i) {
         const double* da = std::get_if<double>(&ia[i]);

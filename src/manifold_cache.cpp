@@ -109,6 +109,7 @@ void appendCanon(std::string& out, const Value& v) {
                 out += 'L';
                 out += std::to_string(val ? val->items.size() : 0);
                 out += '(';
+                const ValueDepthGuard level;
                 if (val)
                     for (const Value& item : val->items) appendCanon(out, item);
                 out += ')';
@@ -125,6 +126,7 @@ void appendCanon(std::string& out, const Value& v) {
                 out += 'O';
                 out += std::to_string(val ? val->items.size() : 0);
                 out += '(';
+                const ValueDepthGuard level;
                 if (val) {
                     for (const auto& [k, vv] : val->items) {
                         appendLenPrefixed(out, k);
@@ -152,11 +154,13 @@ bool valueHasClosure(const Value& v) {
                 return true;
             } else if constexpr (std::is_same_v<T, ListPtr>) {
                 if (!val) return false;
+                const ValueDepthGuard level;
                 for (const Value& item : val->items)
                     if (valueHasClosure(item)) return true;
                 return false;
             } else if constexpr (std::is_same_v<T, ObjectPtr>) {
                 if (!val) return false;
+                const ValueDepthGuard level;
                 for (const auto& [k, vv] : val->items)
                     if (valueHasClosure(vv)) return true;
                 return false;
