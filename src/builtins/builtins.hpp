@@ -110,6 +110,7 @@ inline bool isObject(const Value& v) {
 // primitives_3d.cpp, both of which report why a mesh wouldn't build.
 std::string manifoldErrorName(manifold::Manifold::Error e);
 std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBody>& bodies);
+manifold::CrossSection closeHairlines(const manifold::CrossSection& cs);
 
 // Merges a statement's bodies into one (3D union, else 2D union, else an
 // empty Manifold) -- defined in control.cpp (intersection_for's own
