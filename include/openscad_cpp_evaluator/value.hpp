@@ -288,6 +288,15 @@ inline constexpr int kMaxValueDepth = 1000;
 // elements. Throws ValueTooDeep (an EvalError, declared in eval_error.hpp)
 // when it would be the kMaxValueDepth+1'th; the VM reports it at the call
 // it happened in.
+[[noreturn]] void throwValueTooDeep();
+
+// The same check with the level passed down as an argument, for the hot
+// walks -- equality, arithmetic, ordering, cache keys -- where a
+// thread-local counter cost Dalek 6.7% more instructions.
+inline void checkValueDepth(int depth) {
+    if (depth > kMaxValueDepth) throwValueTooDeep();
+}
+
 class ValueDepthGuard {
 public:
     ValueDepthGuard();

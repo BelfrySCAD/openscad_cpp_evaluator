@@ -45,7 +45,8 @@ std::string oscTypeName(const Value& v) {
     return "undefined";
 }
 
-bool oscEqual(const Value& a, const Value& b) {
+namespace {
+bool equalAt(const Value& a, const Value& b, int depth) {
     const bool aIsBool = std::holds_alternative<bool>(a);
     const bool bIsBool = std::holds_alternative<bool>(b);
     if (aIsBool != bIsBool) return false;
@@ -57,9 +58,9 @@ bool oscEqual(const Value& a, const Value& b) {
         const auto& ia = (*la)->items;
         const auto& ib = (*lb)->items;
         if (ia.size() != ib.size()) return false;
-        const ValueDepthGuard level;
+        checkValueDepth(++depth);
         for (size_t i = 0; i < ia.size(); ++i) {
-            if (!oscEqual(ia[i], ib[i])) return false;
+            if (!equalAt(ia[i], ib[i], depth)) return false;
         }
         return true;
     }
@@ -72,10 +73,10 @@ bool oscEqual(const Value& a, const Value& b) {
         const auto& pb = (*ob)->items;
         if (pa.size() != pb.size()) return false;
         // Key order does not matter (OpenSCAD 2026.11, upstream #7176).
-        const ValueDepthGuard level;
+        checkValueDepth(++depth);
         for (const auto& [key, val] : pa) {
             const Value* other = (*ob)->find(key);
-            if (!other || !oscEqual(val, *other)) return false;
+            if (!other || !equalAt(val, *other, depth)) return false;
         }
         return true;
     }
@@ -97,6 +98,9 @@ bool oscEqual(const Value& a, const Value& b) {
     // (variant::operator== checks the active index first).
     return a == b;
 }
+} // namespace
+
+bool oscEqual(const Value& a, const Value& b) { return equalAt(a, b, 0); }
 
 double toDoubleLenient(const Value& v) {
     if (const double* d = std::get_if<double>(&v)) return *d;
@@ -125,27 +129,34 @@ bool oscComparable(const Value& a, const Value& b) {
     return false;
 }
 
-Value scale(double scalarValue, const Value& value) {
+namespace {
+Value scaleAt(double scalarValue, const Value& value, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        const ValueDepthGuard level;
-        for (const Value& v : (*list)->items) out.push_back(scale(scalarValue, v));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(scaleAt(scalarValue, v, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
     if (const double* d = std::get_if<double>(&value)) return Value{scalarValue * *d};
     return Value{};
 }
+} // namespace
 
-Value divScale(const Value& value, double divisor) {
+Value scale(double scalarValue, const Value& value) {
+    return scaleAt(scalarValue, value, 0);
+}
+
+namespace {
+Value divScaleAt(const Value& value, double divisor, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        const ValueDepthGuard level;
-        for (const Value& v : (*list)->items) out.push_back(divScale(v, divisor));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(divScaleAt(v, divisor, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
@@ -157,14 +168,20 @@ Value divScale(const Value& value, double divisor) {
     }
     return Value{};
 }
+} // namespace
 
-Value divInto(double numerator, const Value& value) {
+Value divScale(const Value& value, double divisor) {
+    return divScaleAt(value, divisor, 0);
+}
+
+namespace {
+Value divIntoAt(double numerator, const Value& value, int depth) {
     if (const ListPtr* list = std::get_if<ListPtr>(&value)) {
         if (!*list) return Value{};
         std::vector<Value> out;
         out.reserve((*list)->items.size());
-        const ValueDepthGuard level;
-        for (const Value& v : (*list)->items) out.push_back(divInto(numerator, v));
+        checkValueDepth(++depth);
+        for (const Value& v : (*list)->items) out.push_back(divIntoAt(numerator, v, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(value)) return Value{};
@@ -177,13 +194,18 @@ Value divInto(double numerator, const Value& value) {
     }
     return Value{};
 }
+} // namespace
+
+Value divInto(double numerator, const Value& value) {
+    return divIntoAt(numerator, value, 0);
+}
 
 namespace {
 
 // Shared body for vecAdd/vecSub: list/list recursion (zip -- truncates to
 // the shorter length) plus the numeric-fallback op, everything else undef.
 template <typename NumericOp>
-Value vecCombine(const Value& a, const Value& b, NumericOp numericOp) {
+Value vecCombine(const Value& a, const Value& b, NumericOp numericOp, int depth = 0) {
     const ListPtr* la = std::get_if<ListPtr>(&a);
     const ListPtr* lb = std::get_if<ListPtr>(&b);
     if (la && lb) {
@@ -193,8 +215,8 @@ Value vecCombine(const Value& a, const Value& b, NumericOp numericOp) {
         const size_t n = std::min(ia.size(), ib.size());
         std::vector<Value> out;
         out.reserve(n);
-        const ValueDepthGuard level;
-        for (size_t i = 0; i < n; ++i) out.push_back(vecCombine(ia[i], ib[i], numericOp));
+        checkValueDepth(++depth);
+        for (size_t i = 0; i < n; ++i) out.push_back(vecCombine(ia[i], ib[i], numericOp, depth));
         return listValue(std::move(out));
     }
     if (std::holds_alternative<bool>(a) || std::holds_alternative<bool>(b)) return Value{};
@@ -863,10 +885,14 @@ const Value& ListItems::at(size_t i) const {
 
 thread_local int ValueDepthGuard::depth_ = 0;
 
+void throwValueTooDeep() {
+    throw ValueTooDeep("a list or object nested more than " + std::to_string(kMaxValueDepth) + " levels deep");
+}
+
 ValueDepthGuard::ValueDepthGuard() {
     if (++depth_ > kMaxValueDepth) {
         --depth_;
-        throw ValueTooDeep("a list or object nested more than " + std::to_string(kMaxValueDepth) + " levels deep");
+        throwValueTooDeep();
     }
 }
 
@@ -910,7 +936,16 @@ void setAsideIfNested(Value& v) {
 
 // The elements are destroyed inside the body, not by the member destructor
 // that runs after it, so that FreeLevel counts the levels below this one.
+namespace {
+bool holdsNested(const std::vector<Value>& v) {
+    for (const Value& x : v)
+        if (std::holds_alternative<ListPtr>(x) || std::holds_alternative<ObjectPtr>(x)) return true;
+    return false;
+}
+} // namespace
+
 ListBuffer::~ListBuffer() {
+    if (!holdsNested(v)) return;   // [x, y, z]: nothing below to count
     const FreeLevel level;
     if (level.deep())
         for (Value& x : v) setAsideIfNested(x);

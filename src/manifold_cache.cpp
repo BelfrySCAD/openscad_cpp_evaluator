@@ -89,9 +89,9 @@ void appendDigest(std::string& out, std::string_view s) {
 // below ends unambiguously on its own (a tag, then fixed-width hex, a
 // length-prefixed string or a counted, closed list), so a run of them
 // back to back never needs a length of its own.
-void appendCanon(std::string& out, const Value& v) {
+void appendCanon(std::string& out, const Value& v, int depth = 0) {
     std::visit(
-        [&out](const auto& val) {
+        [&out, depth](const auto& val) {
             using T = std::decay_t<decltype(val)>;
             if constexpr (std::is_same_v<T, std::monostate>) {
                 out += 'u';
@@ -109,9 +109,9 @@ void appendCanon(std::string& out, const Value& v) {
                 out += 'L';
                 out += std::to_string(val ? val->items.size() : 0);
                 out += '(';
-                const ValueDepthGuard level;
+                checkValueDepth(depth + 1);
                 if (val)
-                    for (const Value& item : val->items) appendCanon(out, item);
+                    for (const Value& item : val->items) appendCanon(out, item, depth + 1);
                 out += ')';
             } else if constexpr (std::is_same_v<T, OscRange>) {
                 out += 'r';
@@ -126,11 +126,11 @@ void appendCanon(std::string& out, const Value& v) {
                 out += 'O';
                 out += std::to_string(val ? val->items.size() : 0);
                 out += '(';
-                const ValueDepthGuard level;
+                checkValueDepth(depth + 1);
                 if (val) {
                     for (const auto& [k, vv] : val->items) {
                         appendLenPrefixed(out, k);
-                        appendCanon(out, vv);
+                        appendCanon(out, vv, depth + 1);
                     }
                 }
                 out += ')';
@@ -146,23 +146,23 @@ void appendCanon(std::string& out, const Value& v) {
 // True if `v` is a function literal, or a list/object holding one at any
 // depth. Drives CSGNode::keyHasClosure -- see its doc comment for why a
 // closure cannot be keyed.
-bool valueHasClosure(const Value& v) {
+bool valueHasClosure(const Value& v, int depth = 0) {
     return std::visit(
-        [](const auto& val) -> bool {
+        [depth](const auto& val) -> bool {
             using T = std::decay_t<decltype(val)>;
             if constexpr (std::is_same_v<T, ClosurePtr>) {
                 return true;
             } else if constexpr (std::is_same_v<T, ListPtr>) {
                 if (!val) return false;
-                const ValueDepthGuard level;
+                checkValueDepth(depth + 1);
                 for (const Value& item : val->items)
-                    if (valueHasClosure(item)) return true;
+                    if (valueHasClosure(item, depth + 1)) return true;
                 return false;
             } else if constexpr (std::is_same_v<T, ObjectPtr>) {
                 if (!val) return false;
-                const ValueDepthGuard level;
+                checkValueDepth(depth + 1);
                 for (const auto& [k, vv] : val->items)
-                    if (valueHasClosure(vv)) return true;
+                    if (valueHasClosure(vv, depth + 1)) return true;
                 return false;
             } else {
                 return false;
