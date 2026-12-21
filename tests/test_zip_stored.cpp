@@ -502,3 +502,44 @@ TEST(ZipStored, BadDeflateDataIsRefused) {
     b[35] = 0xFF;  // BFINAL with the reserved block type 3
     EXPECT_NE(readError(b).find("failed to inflate"), std::string::npos);
 }
+
+// --- hostile archives (2026-12 security audit) ------------------------------
+
+TEST(ZipStored, Zip64RecordOffsetNearTwoToTheSixtyFourIsRefused) {
+    // `z64 + 56 > size` wrapped for z64 near 2^64, and the record was then
+    // read from before the start of the file's buffer.
+    std::vector<uint8_t> out;
+    putLE<uint32_t>(out, 0x07064b50u);           // ZIP64 end-of-central-directory locator
+    putLE<uint32_t>(out, 0);
+    putLE<uint64_t>(out, ~uint64_t{0} - 8);      // its record's offset
+    putLE<uint32_t>(out, 1);
+    putLE<uint32_t>(out, 0x06054b50u);           // end of central directory
+    putLE<uint16_t>(out, 0);
+    putLE<uint16_t>(out, 0);
+    putLE<uint16_t>(out, 0xFFFF);
+    putLE<uint16_t>(out, 0xFFFF);
+    putLE<uint32_t>(out, 0);
+    putLE<uint32_t>(out, 0xFFFFFFFFu);
+    putLE<uint16_t>(out, 0);
+    const auto path = tempPath("wrap64.zip");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    }
+    EXPECT_THROW(readStoredZipEntry(path.string(), "x"), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
+TEST(ZipStored, DeflateEntryDeclaringAnImpossibleSizeIsRefusedBeforeAllocating) {
+    // Two compressed bytes claiming 4 GB: the buffer was allocated and zeroed
+    // before inflating found out.
+    const auto path = tempPath("liar.zip");
+    writeSingleEntryZip(path.string(), "x", /*method=*/8, /*crc=*/0, /*uncompressedSize=*/0xFFFFFFF0u, {0x03, 0x00});
+    try {
+        readStoredZipEntry(path.string(), "x");
+        ADD_FAILURE() << "no error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("impossible size"), std::string::npos) << e.what();
+    }
+    std::filesystem::remove(path);
+}

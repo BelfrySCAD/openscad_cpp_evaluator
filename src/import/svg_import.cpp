@@ -2,6 +2,7 @@
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "../builtins/builtins.hpp"
+#include "import_limits.hpp"
 
 #include <clipper2/clipper.h>
 #include <manifold/cross_section.h>
@@ -14,7 +15,6 @@
 #include <fstream>
 #include <map>
 #include <optional>
-#include <regex>
 #include <sstream>
 #include <stdexcept>
 
@@ -109,6 +109,31 @@ void appendUtf8(std::string& out, unsigned long cp) {
 // non-predefined name are an error.
 using Entities = std::map<std::string, std::string>;
 
+// Each `<!ENTITY name "value">` (or 'value') in a DOCTYPE's internal subset,
+// as the regex <!ENTITY\s+([^\s%]+)\s+(?:"([^"]*)"|'([^']*)')\s*> finds
+// them, first declaration winning. A linear scan: std::regex can recurse per
+// character and overflow the stack on a large subset.
+void scanEntities(const std::string& t, Entities& ents) {
+    const auto ws = [&](size_t k) { return k < t.size() && std::isspace(static_cast<unsigned char>(t[k])); };
+    for (size_t at = t.find("<!ENTITY"); at != std::string::npos; at = t.find("<!ENTITY", at + 1)) {
+        size_t k = at + 8;
+        if (!ws(k)) continue;
+        while (ws(k)) ++k;
+        const size_t nameStart = k;
+        while (k < t.size() && !ws(k) && t[k] != '%') ++k;
+        if (k == nameStart || !ws(k)) continue;
+        const size_t nameEnd = k;
+        while (ws(k)) ++k;
+        if (k >= t.size() || (t[k] != '"' && t[k] != '\'')) continue;
+        const size_t close = t.find(t[k], k + 1);
+        if (close == std::string::npos) continue;
+        size_t e = close + 1;
+        while (ws(e)) ++e;
+        if (e >= t.size() || t[e] != '>') continue;
+        ents.emplace(t.substr(nameStart, nameEnd - nameStart), t.substr(k + 1, close - k - 1));
+    }
+}
+
 std::string decodeAttrValue(const std::string& s, const Entities& ents) {
     std::string out;
     out.reserve(s.size());
@@ -185,7 +210,9 @@ void skipWs(const std::string& s, size_t& i) {
 // (which must be '<' of an opening tag), advancing `i` past its closing
 // tag. Returns nullopt for a construct that isn't a real element (comment,
 // prolog, DOCTYPE, CDATA-only content) -- the caller skips and retries.
-std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& ents) {
+// `depth` counts the open elements around this one, and `decoded` the
+// attribute bytes decoded so far, which entities can multiply.
+std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& ents, int depth, size_t& decoded) {
     if (s.compare(i, 4, "<!--") == 0) {
         const size_t end = s.find("-->", i);
         i = (end == std::string::npos) ? s.size() : end + 3;
@@ -208,10 +235,7 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& e
         const size_t open = s.find('[', i);
         if (open < end) {
             const size_t close = s.find(']', open);
-            static const std::regex entity(R"re(<!ENTITY\s+([^\s%]+)\s+(?:"([^"]*)"|'([^']*)')\s*>)re");
-            const std::string subset = s.substr(open, close == std::string::npos ? std::string::npos : close - open);
-            for (std::sregex_iterator m(subset.begin(), subset.end(), entity), none; m != none; ++m)
-                ents.emplace((*m)[1], (*m)[2].matched ? (*m)[2].str() : (*m)[3].str()); // first declaration wins
+            scanEntities(s.substr(open, close == std::string::npos ? std::string::npos : close - open), ents);
             end = close == std::string::npos ? close : s.find('>', close);
         }
         i = (end == std::string::npos) ? s.size() : end + 1;
@@ -220,6 +244,11 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& e
 
     ++i; // '<'
     XmlNode node;
+    if (depth >= kMaxImportDepth) {  // as libxml2, whose default limit this is
+        node.closed = false;
+        i = s.size();
+        return node;
+    }
     size_t nameStart = i;
     while (i < s.size() && !std::isspace(static_cast<unsigned char>(s[i])) && s[i] != '>' && s[i] != '/') ++i;
     node.tag = s.substr(nameStart, i - nameStart);
@@ -266,6 +295,15 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& e
             break;
         }
         node.attrs.emplace_back(attrName, decodeAttrValue(s.substr(valStart, valEnd - valStart), ents));
+        // Decoding only shrinks text, but for entities: one declared once and
+        // named in every attribute grows the file quadratically. libxml2
+        // refuses such amplification too.
+        decoded += node.attrs.back().second.size();
+        if (decoded > s.size() + (size_t{16} << 20)) {
+            node.closed = false;
+            i = s.size();
+            break;
+        }
         i = valEnd + 1;
     }
 
@@ -287,7 +325,7 @@ std::optional<XmlNode> parseElement(const std::string& s, size_t& i, Entities& e
                 i = (end == std::string::npos) ? s.size() : end + 1;
                 break;
             }
-            std::optional<XmlNode> child = parseElement(s, i, ents);
+            std::optional<XmlNode> child = parseElement(s, i, ents, depth + 1, decoded);
             if (child) {
                 if (!child->closed) node.closed = false;
                 node.children.push_back(std::move(*child));
@@ -304,6 +342,7 @@ std::optional<XmlNode> parseXmlRoot(const std::string& text) {
     size_t i = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
     std::optional<XmlNode> root;
     Entities ents;
+    size_t decoded = 0;
     for (;;) {
         skipWs(text, i);
         if (i >= text.size()) return root;
@@ -311,7 +350,7 @@ std::optional<XmlNode> parseXmlRoot(const std::string& text) {
             if (root) root->closed = false;
             return root;
         }
-        std::optional<XmlNode> el = parseElement(text, i, ents);
+        std::optional<XmlNode> el = parseElement(text, i, ents, 0, decoded);
         if (el) root = std::move(el);
     }
 }
@@ -847,6 +886,7 @@ struct Walk {
     std::vector<PathList> shapes;                 // one entry per drawn element
     bool matched = false;
     int images = 0;                               // drawn <image>s: bitmaps, no outline
+    size_t emitted = 0;                           // elements walked and points drawn, clones included
 
     enum class Mode { Normal, Defs, Clone };
 
@@ -871,6 +911,9 @@ struct Walk {
     // selected or display:none ancestor-or-self decides, and with neither,
     // a filtered import leaves the element out and an unfiltered one keeps it.
     void walk(const XmlNode& el, const Mat3& mat, bool included, std::vector<std::string> layers, Mode mode) {
+        // Every <use> copies a whole <defs> group again, so a small file can
+        // draw a great many points.
+        if (++emitted > kMaxImportElements) throwImportTooLarge("SVG");
         if (el.tag == "defs") mode = Mode::Defs;
         if (!isShapeTag(el.tag)) {  // not a shape: transparent, transform and all
             if (el.tag == "image" && included && mode != Mode::Defs) ++images;
@@ -891,8 +934,11 @@ struct Walk {
             if (const std::string* id = el.findAttr("id"); id && !isPage) defs.emplace(*id, &el);
         } else if (inChain) {
             PathList paths = elementPaths(el, disc);
-            for (Path& p : paths)
+            for (Path& p : paths) {
+                if (p.size() > kMaxImportElements - std::min(emitted, kMaxImportElements)) throwImportTooLarge("SVG");
+                emitted += p.size();
                 for (auto& pt : p) pt = applyMat(m, pt);
+            }
             if (!paths.empty()) shapes.push_back(std::move(paths));
         }
         if (el.tag == "use" && mode == Mode::Normal) {
