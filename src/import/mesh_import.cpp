@@ -2,6 +2,7 @@
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/zip_stored.hpp"
+#include "import_limits.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -444,7 +445,16 @@ LoadedMesh loadThreeMf(const std::string& path) {
     };
     loadPart(root);
 
+    // Components can name the same object many times at every level, so a
+    // small file can expand exponentially: count every instance and every
+    // triangle placed.
+    size_t placedCount = 0;
+    const auto count = [&](size_t n) {
+        if (n > kMaxImportElements - placedCount) throwImportTooLarge("3MF file '" + path + "'");
+        placedCount += n;
+    };
     const auto place = [&](const LoadedMesh& mesh, const Affine3& m) {
+        count(mesh.tris.size());
         const double det = m.a[0][0] * (m.a[1][1] * m.a[2][2] - m.a[1][2] * m.a[2][1]) -
                            m.a[0][1] * (m.a[1][0] * m.a[2][2] - m.a[1][2] * m.a[2][0]) +
                            m.a[0][2] * (m.a[1][0] * m.a[2][1] - m.a[1][1] * m.a[2][0]);
@@ -477,6 +487,7 @@ LoadedMesh loadThreeMf(const std::string& path) {
             if (it == objects.end())
                 throw std::runtime_error("3MF file '" + path + "': object " + id + (part.empty() ? "" : " of " + part) + " is used but never defined");
             if (depth > 64) throw std::runtime_error("3MF file '" + path + "': components nest more than 64 deep (a cycle?)");
+            count(1);
             if (it->second.hasMesh) place(it->second.mesh, m);
             for (const auto& c : it->second.components) instance(c.part, c.objectId, compose(m, c.transform), depth + 1);
         };
