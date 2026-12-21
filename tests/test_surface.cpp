@@ -160,3 +160,23 @@ TEST(Surface, ImageRowOrderMatchesBottomRowIsYZero) {
     EXPECT_NEAR(lowY.BoundingBox().max.z, 100.0, 1.0);
     std::filesystem::remove(path);
 }
+
+// rows x cols past the import element limit, from a file of ~18 KB: one
+// row of 5,000 numbers and 4,001 rows of one. Refused with a warning
+// before anything is sized; rows * cols wrapped a 32-bit size_t (wasm)
+// and overflowed the grid's int indices. Audit X-54345487c0.
+TEST(Surface, AGridPastTheImportLimitIsRefusedWithAWarning) {
+    const auto path = tempPath("huge.dat");
+    {
+        std::ofstream f(path);
+        for (int j = 0; j < 5000; ++j) f << "1 ";
+        f << "\n";
+        for (int i = 0; i < 4001; ++i) f << "1\n";
+    }
+    std::vector<std::string> log;
+    Evaluated e = evalSrc("surface(file=\"" + path.generic_string() + "\");", [&](const std::string& m) { log.push_back(m); });
+    EXPECT_TRUE(e.bodies.empty() || !e.bodies[0].body.has_value() || e.bodies[0].body->IsEmpty());
+    ASSERT_FALSE(log.empty());
+    EXPECT_NE(log[0].find("has more than 20000000 heights"), std::string::npos) << log[0];
+    std::filesystem::remove(path);
+}

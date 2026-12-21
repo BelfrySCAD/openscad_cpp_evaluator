@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/surface_load.hpp"
+#include "import_limits.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -31,6 +32,15 @@ bool hasImageExtension(const std::string& path) {
     return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif";
 }
 
+// More heights than any import may produce: refused with a warning before
+// anything is sized, since rows * cols wraps a 32-bit size_t (wasm) and the
+// grid's int indices well before memory runs out (audit X-54345487c0).
+bool tooManyHeights(const std::string& path, size_t rows, size_t cols, SurfaceData& out) {
+    if (cols == 0 || rows <= kMaxImportElements / cols) return false;
+    out.warnings.push_back("The file '" + path + "' has more than " + std::to_string(kMaxImportElements) + " heights.");
+    return true;
+}
+
 // An image's heights: 0..100 by luminance on 16-bit channels, the bottom
 // image row at y = 0; negated by `invert`.
 void readImage(const std::string& path, const std::string& bytes, bool invert, SurfaceData& out) {
@@ -39,6 +49,10 @@ void readImage(const std::string& path, const std::string& bytes, bool invert, S
                                            &w, &h, &channels, 3);
     if (!px) {
         out.warnings.push_back("Can't read PNG image '" + path + "'");
+        return;
+    }
+    if (tooManyHeights(path, static_cast<size_t>(h), static_cast<size_t>(w), out)) {
+        stbi_image_free(px);
         return;
     }
     out.rows = h;
@@ -95,6 +109,7 @@ void readGrid(const std::string& path, const std::string& text, SurfaceData& out
 
     size_t cols = 0;
     for (const auto& row : grid) cols = std::max(cols, row.size());
+    if (tooManyHeights(path, grid.size(), cols, out)) return;
     out.rows = static_cast<int>(grid.size());
     out.cols = static_cast<int>(cols);
     out.minVal = minVal;
