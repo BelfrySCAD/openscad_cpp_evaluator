@@ -334,19 +334,6 @@ struct FileWarnings {
 };
 using ParseWarnings = std::unordered_map<std::string, FileWarnings>;
 
-// Every file used is parsed and resolved again where it is used, so a
-// script's own files can make a graph whose resolutions double at each
-// level (each file using two that both use the next) with no cycle at all.
-// Far beyond a real library's use graph.
-constexpr size_t kMaxUseResolutions = 10'000;
-
-// The files being resolved right now, outermost first -- a use of one of
-// them closes a cycle -- and how many resolutions this run has made.
-struct UseWalk {
-    std::vector<std::string> active;
-    size_t resolved = 0;
-};
-
 // OpenSCAD prints a file's warnings as it parses it, then loads the files it
 // uses, each parsed once per run however often it is used.
 void emitParseWarnings(const std::string& file, const ParseWarnings& all, std::unordered_set<std::string>& done,
@@ -357,149 +344,132 @@ void emitParseWarnings(const std::string& file, const ParseWarnings& all, std::u
     for (const std::string& used : it->second.uses) emitParseWarnings(used, all, done, logFn);
 }
 
-// The recursion. `table` is threaded through every level rather than each
-// level building its own: `use <file>` gives each used file its own root
-// Scope, but one evaluation reads all of them back, so every node's scope
-// has to land in ONE table. A table per level meant the outer evaluation
-// could not see anything a nested resolution recorded -- every node of a
-// used file read back as having no scope, and `use` silently resolved to
-// undef. BelfrySCAD's own suite caught that; this repo's did not.
-ResolvedUseScopes resolveUseScopesInto(const std::vector<const oscad::ASTNode*>& ownNodesIn,
-                                        const std::string& currentFile,
-                                        const std::string& mainFile,
-                                        const std::function<void(const std::string&)>& logFn,
-                                        oscad::ScopeTable& table, ParseWarnings& parseWarnings, UseWalk& walk) {
-    ResolvedUseScopes result;
-    walk.active.push_back(normalPath(currentFile));
-    struct Leave {
-        UseWalk& w;
-        ~Leave() { w.active.pop_back(); }
-    } leave{walk};
-    // A file used again needs no second scan: OpenSCAD parses it once.
-    const auto [mine, firstLoad] = parseWarnings.try_emplace(normalPath(currentFile));
-    FileWarnings* warnings = firstLoad ? &mine->second : nullptr;
-    const std::vector<const oscad::ASTNode*> ownNodes =
-        mergeTopLevel(ownNodesIn, mainFile, warnings ? &warnings->lines : nullptr);
+// One file of the use graph. Each is loaded and scoped ONCE per run, however
+// many files use it -- as OpenSCAD keeps one SourceFile per path -- which is
+// what lets two files use each other: each one's declarations exist, and its
+// root scope is built, before any file's injected declarations are anchored.
+struct UseFile {
+    std::string path;                                  // as found; the main file's as given
+    std::vector<std::unique_ptr<oscad::ASTNode>> ast;  // empty for the main file (the caller owns it)
+    std::vector<const oscad::ASTNode*> own;            // its merged top level, minus UseStatements
+    std::vector<size_t> uses;                          // the files it uses, each once, in injection order
+    std::vector<const oscad::ASTNode*> processed;      // what it is evaluated as: injected, then own
+    std::unique_ptr<oscad::Scope> root;
+    bool used = false;                                 // whether another file injects its declarations
+};
 
-    std::vector<const oscad::ASTNode*> injected;
-    // Declarations pulled in from one used file, paired with that file's
-    // own root scope to reanchor them onto once the combined scope below
-    // is built -- mirrors the reference's `reanchor` list exactly.
-    std::vector<std::pair<std::vector<const oscad::ASTNode*>, oscad::Scope*>> reanchor;
+bool isDeclaration(const oscad::ASTNode* n) {
+    return n->kind() == oscad::NodeKind::ModuleDeclaration || n->kind() == oscad::NodeKind::FunctionDeclaration;
+}
 
-    for (const oscad::ASTNode* nodePtr : ownNodes) {
-        if (nodePtr->kind() != oscad::NodeKind::UseStatement) continue;
-        const auto& useNode = static_cast<const oscad::UseStatement&>(*nodePtr);
+// Two passes. Load walks the use graph from the main file, parsing every file
+// it reaches once (a worklist: a chain of files is not a native recursion,
+// and a cycle is just a file already loaded). Scope then builds every file's
+// root from its own nodes plus the declarations of the files it uses
+// directly, and finally anchors each file's declarations back onto its own
+// root, so a body resolves names against its own file's globals whichever
+// file called it. `table` is shared by all of them: one evaluation reads
+// every file's scopes back.
+ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& mainNodes, const std::string& mainFile,
+                                  const std::function<void(const std::string&)>& logFn, oscad::ScopeTable& table,
+                                  ParseWarnings& parseWarnings) {
+    std::vector<UseFile> files;
+    std::unordered_map<std::string, size_t> byPath;
+    files.push_back(UseFile{mainFile, {}, {}, {}, {}, nullptr, false});
+    byPath.emplace(normalPath(mainFile), 0);
 
-        // include<>'d files are flattened into ownNodes at parse time, so a
-        // use statement may have originated from a different file than
-        // currentFile -- resolve relative paths against where it was
-        // actually written.
-        const std::string& origin = useNode.position().origin;
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::vector<const oscad::ASTNode*> nodesIn;
+        if (i == 0) {
+            nodesIn = mainNodes;
+        } else {
+            for (const auto& n : files[i].ast) nodesIn.push_back(n.get());
+        }
+        FileWarnings& warnings = parseWarnings[normalPath(files[i].path)];
+        const std::vector<const oscad::ASTNode*> merged = mergeTopLevel(nodesIn, mainFile, &warnings.lines);
 
-        oscad::LibraryFileResult lib;
-        try {
-            lib = oscad::getASTFromLibraryFile(origin.empty() ? currentFile : origin, useNode.filepath->val,
-                                                /*includeComments=*/false);
-        } catch (const std::exception& e) {
-            const std::string msg = e.what();
-            if (msg.find("not found") == std::string::npos && msg.find("No such file") == std::string::npos) {
-                logFn(std::string("use error: ") + msg);
+        for (const oscad::ASTNode* nodePtr : merged) {
+            if (nodePtr->kind() != oscad::NodeKind::UseStatement) {
+                files[i].own.push_back(nodePtr);
+                continue;
             }
-            continue;
-        }
-        if (warnings) {
-            const std::string used = normalPath(lib.resolvedPath);
-            std::erase(warnings->uses, used);
-            warnings->uses.insert(warnings->uses.begin(), used);
-        }
-        if (lib.ast.empty()) continue;
-        // ponytail: a use that closes a cycle is skipped, so the file it
-        // names adds nothing there. OpenSCAD runs one, each file seeing the
-        // other's declarations; reproducing that needs one resolution per
-        // file shared by all its users. Until then, say so rather than recurse
-        // until the stack overflows.
-        const std::string usedPath = normalPath(lib.resolvedPath);
-        if (std::find(walk.active.begin(), walk.active.end(), usedPath) != walk.active.end()) {
-            if (logFn && usedPath != walk.active.back())  // a file using itself loses nothing
-                logFn("WARNING: use <" + useNode.filepath->val +
-                      "> is skipped: that file is already being loaded (a use cycle)" + locSuffix(&useNode.position()));
-            continue;
-        }
-        if (++walk.resolved > kMaxUseResolutions) {
-            if (walk.resolved == kMaxUseResolutions + 1 && logFn)
-                logFn("ERROR: more than " + std::to_string(kMaxUseResolutions) +
-                      " used files to load; the rest are skipped" + locSuffix(&useNode.position()));
-            continue;
-        }
-
-        // Move the library's AST into a stable slot in usedFileAsts before
-        // recursing, so the recursive call's own raw pointers (into this
-        // same vector) stay valid once stored there.
-        result.usedFileAsts.push_back(std::move(lib.ast));
-        const std::vector<std::unique_ptr<oscad::ASTNode>>& libAst = result.usedFileAsts.back();
-
-        std::vector<const oscad::ASTNode*> libBorrowed;
-        libBorrowed.reserve(libAst.size());
-        for (const auto& n : libAst) libBorrowed.push_back(n.get());
-        ResolvedUseScopes nested =
-            resolveUseScopesInto(libBorrowed, lib.resolvedPath, mainFile, logFn, table, parseWarnings, walk);
-
-        std::vector<const oscad::ASTNode*> libInjected;
-        for (const oscad::ASTNode* n : nested.ownNodesFiltered) {
-            if (n->kind() == oscad::NodeKind::ModuleDeclaration || n->kind() == oscad::NodeKind::FunctionDeclaration) {
-                libInjected.push_back(n);
+            const auto& useNode = static_cast<const oscad::UseStatement&>(*nodePtr);
+            // include<>'d files are flattened into the top level at parse
+            // time, so a use may come from another file than this one:
+            // resolve relative paths against where it was actually written.
+            const std::string& origin = useNode.position().origin;
+            size_t j = 0;
+            try {
+                const auto found = oscad::findLibraryFile(origin.empty() ? files[i].path : origin, useNode.filepath->val);
+                if (!found) continue;  // a missing file is silent, as in OpenSCAD
+                const std::string key = normalPath(*found);
+                if (const auto it = byPath.find(key); it != byPath.end()) {
+                    j = it->second;
+                } else {
+                    auto ast = oscad::getASTFromFile(*found, /*includeComments=*/false, /*processIncludes=*/true);
+                    j = files.size();
+                    files.push_back(UseFile{*found, std::move(ast), {}, {}, {}, nullptr, false});
+                    byPath.emplace(key, j);
+                }
+            } catch (const std::exception& e) {
+                const std::string msg = e.what();
+                if (msg.find("not found") == std::string::npos && msg.find("No such file") == std::string::npos) {
+                    if (logFn) logFn(std::string("use error: ") + msg);
+                }
+                continue;
             }
+            // SourceFile::registerUse: a repeated use moves to the front.
+            const std::string usedKey = normalPath(files[j].path);
+            std::erase(warnings.uses, usedKey);
+            warnings.uses.insert(warnings.uses.begin(), usedKey);
+            if (j == i || (j != 0 && files[j].ast.empty())) continue;  // itself, or an empty file: nothing to add
+            // Each file once, at its last use: the order in which a name
+            // defined by two used files is last defined stays the same.
+            std::erase(files[i].uses, j);
+            files[i].uses.push_back(j);
         }
-        injected.insert(injected.end(), libInjected.begin(), libInjected.end());
-
-        // Absorb the nested resolution's own owned pools so everything
-        // transitively pulled in (a used file that itself uses another
-        // file) stays alive as long as `result` does.
-        for (auto& ast : nested.usedFileAsts) result.usedFileAsts.push_back(std::move(ast));
-        for (auto& sc : nested.usedFileScopes) result.usedFileScopes.push_back(std::move(sc));
-        result.usedFileScopes.push_back(std::move(nested.rootScope));
-        if (!libInjected.empty()) reanchor.emplace_back(std::move(libInjected), result.usedFileScopes.back().get());
-        for (auto& g : nested.usedFileGlobals) result.usedFileGlobals.push_back(std::move(g));
-        UsedFileGlobals globals{result.usedFileScopes.back().get(), {}};
-        for (const oscad::ASTNode* n : nested.ownNodesFiltered) {
-            if (n->kind() == oscad::NodeKind::Assignment) globals.assignments.push_back(n);
-        }
-        for (const oscad::ASTNode* n : nested.processedNodes) {
-            if (n->kind() == oscad::NodeKind::ModuleDeclaration || n->kind() == oscad::NodeKind::FunctionDeclaration) {
-                globals.declarations.push_back(n);
-            }
-        }
-        result.usedFileGlobals.push_back(std::move(globals));
     }
 
-    for (const oscad::ASTNode* nodePtr : ownNodes) {
-        if (nodePtr->kind() != oscad::NodeKind::UseStatement) result.ownNodesFiltered.push_back(nodePtr);
+    for (UseFile& f : files) {
+        for (const size_t j : f.uses) {
+            for (const oscad::ASTNode* n : files[j].own)
+                if (isDeclaration(n)) f.processed.push_back(n);
+            files[j].used = true;
+        }
+        f.processed.insert(f.processed.end(), f.own.begin(), f.own.end());
+        // buildScopesInto takes mutable nodes (scope-building writes each
+        // node's scope); everything else here reads them as const.
+        std::vector<oscad::ASTNode*> mutableProcessed;
+        mutableProcessed.reserve(f.processed.size());
+        for (const oscad::ASTNode* n : f.processed) mutableProcessed.push_back(const_cast<oscad::ASTNode*>(n));
+        f.root = oscad::buildScopesInto(mutableProcessed, table);
     }
-
-    result.processedNodes = injected;
-    result.processedNodes.insert(result.processedNodes.end(), result.ownNodesFiltered.begin(), result.ownNodesFiltered.end());
-
-    // oscad::buildScopes()'s raw-pointer overload takes mutable ASTNode*
-    // (matching Scope's own internal storage, e.g. defineVariable's
-    // ASTNode* parameter -- scope-building always needs to write each
-    // node's own .scope_) -- processedNodes stays const ASTNode* to match
-    // evaluate()'s/evalChildren's own read-only-traversal convention
-    // everywhere else in this port, so build one throwaway mutable view
-    // just for this call.
-    std::vector<oscad::ASTNode*> mutableProcessed;
-    mutableProcessed.reserve(result.processedNodes.size());
-    for (const oscad::ASTNode* n : result.processedNodes) mutableProcessed.push_back(const_cast<oscad::ASTNode*>(n));
-    result.rootScope = oscad::buildScopesInto(mutableProcessed, table);
-
     {
-        // Re-anchoring writes scopes too, into the same shared table.
+        // Building a user's scope anchored the declarations it injected onto
+        // that user; put each back on its own file's root, now that all exist.
         oscad::ScopeTableScope recording(table);
-        for (const auto& [libInjected, libRootScope] : reanchor) {
-            for (const oscad::ASTNode* n : libInjected) const_cast<oscad::ASTNode*>(n)->buildScope(*libRootScope);
+        for (UseFile& f : files) {
+            if (!f.used) continue;
+            for (const oscad::ASTNode* n : f.own)
+                if (isDeclaration(n)) const_cast<oscad::ASTNode*>(n)->buildScope(*f.root);
         }
     }
 
+    ResolvedUseScopes result;
+    for (size_t i = 1; i < files.size(); ++i) {
+        UseFile& f = files[i];
+        UsedFileGlobals globals{f.root.get(), {}, {}};
+        for (const oscad::ASTNode* n : f.own)
+            if (n->kind() == oscad::NodeKind::Assignment) globals.assignments.push_back(n);
+        for (const oscad::ASTNode* n : f.processed)
+            if (isDeclaration(n)) globals.declarations.push_back(n);
+        result.usedFileGlobals.push_back(std::move(globals));
+        result.usedFileAsts.push_back(std::move(f.ast));
+        result.usedFileScopes.push_back(std::move(f.root));
+    }
+    result.processedNodes = std::move(files[0].processed);
+    result.ownNodesFiltered = std::move(files[0].own);
+    result.rootScope = std::move(files[0].root);
     return result;
 }
 
@@ -517,9 +487,7 @@ ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& own
     setDocumentRoot(currentFile);
     auto table = std::make_unique<oscad::ScopeTable>();
     ParseWarnings parseWarnings;
-    UseWalk walk;
-    ResolvedUseScopes result =
-        resolveUseScopesInto(ownNodes, currentFile, currentFile, logFn, *table, parseWarnings, walk);
+    ResolvedUseScopes result = resolveUseGraph(ownNodes, currentFile, logFn, *table, parseWarnings);
     if (logFn) {
         std::unordered_set<std::string> done;
         emitParseWarnings(normalPath(currentFile), parseWarnings, done, logFn);

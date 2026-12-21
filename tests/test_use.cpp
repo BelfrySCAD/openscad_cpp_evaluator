@@ -216,25 +216,31 @@ TEST(UseStatement, AFileUsingItselfIsQuietAndStillWorks) {
     std::filesystem::remove(self);
 }
 
-TEST(UseStatement, AUseCycleIsSkippedWithAWarning) {
-    // b uses c uses b: OpenSCAD runs it (fc() = 3); we skip the use that
-    // closes the cycle, so c cannot see fb, and say so.
-    auto b = writeFile("cyc_b.scad", "use <oscad_use_test_cyc_c.scad>\nfunction fb() = 2;\necho(fc());\n");
-    auto c = writeFile("cyc_c.scad", "use <oscad_use_test_cyc_b.scad>\nfunction fc() = fb() + 1;\n");
+TEST(UseStatement, TwoFilesUsingEachOtherSeeEachOthersDeclarations) {
+    // b uses c uses b: as in OpenSCAD (checked, 2026.11-RC1), c's fc() can
+    // call b's fb(), and each body reads its own file's globals.
+    auto b = writeFile("cyc_b.scad", "use <oscad_use_test_cyc_c.scad>\nbv = 2;\nfunction fb() = bv;\necho(fc());\n");
+    auto c = writeFile("cyc_c.scad", "use <oscad_use_test_cyc_b.scad>\ncv = 1;\nfunction fc() = fb() + cv;\n");
     std::vector<std::string> echoed;
     evalFile(b, [&](const std::string& m) { echoed.push_back(m); });
-    ASSERT_FALSE(echoed.empty());
-    EXPECT_NE(echoed[0].find("WARNING: use <oscad_use_test_cyc_b.scad> is skipped: that file is already being loaded"),
-              std::string::npos)
-        << echoed[0];
-    EXPECT_EQ(echoed.back(), "ECHO: undef");
+    EXPECT_EQ(echoed, std::vector<std::string>{"ECHO: 3"});
     std::filesystem::remove(b);
     std::filesystem::remove(c);
 }
 
-TEST(UseStatement, UsesDoublingAtEveryLevelStopAtTheBudget) {
-    // f_k uses g_k and h_k, which both use f_{k+1}: 2^40 resolutions of the
-    // last file, with no cycle anywhere.
+TEST(UseStatement, AUseBackToTheMainFileSeesItsDeclarations) {
+    auto a = writeFile("back_a.scad", "use <oscad_use_test_back_b.scad>\nfunction fa() = 10;\necho(fb());\n");
+    auto b = writeFile("back_b.scad", "use <oscad_use_test_back_a.scad>\nfunction fb() = fa() + 1;\n");
+    std::vector<std::string> echoed;
+    evalFile(a, [&](const std::string& m) { echoed.push_back(m); });
+    EXPECT_EQ(echoed, std::vector<std::string>{"ECHO: 11"});
+    std::filesystem::remove(a);
+    std::filesystem::remove(b);
+}
+
+TEST(UseStatement, UsesDoublingAtEveryLevelLoadEachFileOnce) {
+    // f_k uses g_k and h_k, which both use f_{k+1}: each file used to be
+    // resolved again at every use, 2^40 times for the last.
     const int levels = 40;
     std::vector<std::filesystem::path> files;
     for (int k = 0; k < levels; ++k) {
@@ -242,13 +248,17 @@ TEST(UseStatement, UsesDoublingAtEveryLevelStopAtTheBudget) {
         files.push_back(writeFile("fan_f" + std::to_string(k) + ".scad",
                                   "use <oscad_use_test_fan_g" + std::to_string(k) + ".scad>\nuse <oscad_use_test_fan_h" +
                                       std::to_string(k) + ".scad>\nfunction f" + std::to_string(k) + "() = 1;\n"));
-        files.push_back(writeFile("fan_g" + std::to_string(k) + ".scad", "use <" + next + ">\n"));
+        files.push_back(writeFile("fan_g" + std::to_string(k) + ".scad", "use <" + next + ">\nfunction g" + std::to_string(k) + "() = f" + std::to_string(k + 1) + "();\n"));
         files.push_back(writeFile("fan_h" + std::to_string(k) + ".scad", "use <" + next + ">\n"));
     }
-    files.push_back(writeFile("fan_f" + std::to_string(levels) + ".scad", "x = 1;\n"));
+    files.push_back(writeFile("fan_f" + std::to_string(levels) + ".scad", "function f" + std::to_string(levels) + "() = 7;\n"));
+    // The main file uses g0, which reaches f1, then g1/h1, f2, ... f40.
+    const auto main = writeFile("fan_main.scad", "use <oscad_use_test_fan_g0.scad>\necho(g0());\n");
     std::vector<std::string> echoed;
-    evalFile(files[0], [&](const std::string& m) { echoed.push_back(m); });
-    ASSERT_EQ(echoed.size(), 1u);
-    EXPECT_NE(echoed[0].find("ERROR: more than 10000 used files to load"), std::string::npos) << echoed[0];
+    UseEvaluated e = evalFile(main, [&](const std::string& m) { echoed.push_back(m); });
+    EXPECT_EQ(echoed, std::vector<std::string>{"ECHO: 1"});  // g0() = f1()
+    // g0, f1..f40, and g1..g39 and h1..h39: each loaded once.
+    EXPECT_EQ(e.used.usedFileAsts.size(), size_t{1 + levels + 2 * (levels - 1)});
+    std::filesystem::remove(main);
     for (const auto& f : files) std::filesystem::remove(f);
 }
