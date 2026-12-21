@@ -136,7 +136,7 @@ Value builtinDxfDim(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     const Placement placement = readPlacement(ev, args, node, "dxf_dim");
     const std::string label = fileLabel(file);
 
-    const auto entities = readDxf(ev, resolveFilePath(file, node), placement);
+    const auto entities = readDxf(ev, resolveFilePath(ev, file, node), placement);
     if (!entities) {
         ev.warn("Can't open DXF file '" + label + "'!", &node.position());
         return Value{};
@@ -173,7 +173,7 @@ Value builtinDxfCross(Evaluator& ev, const CallArgs& args, const oscad::ASTNode&
     const Placement placement = readPlacement(ev, args, node, "dxf_cross");
     const std::string label = fileLabel(file);
 
-    const auto entities = readDxf(ev, resolveFilePath(file, node), placement);
+    const auto entities = readDxf(ev, resolveFilePath(ev, file, node), placement);
     if (!entities) {
         ev.warn("Can't open DXF file '" + label + "'!", &node.position());
         return Value{};

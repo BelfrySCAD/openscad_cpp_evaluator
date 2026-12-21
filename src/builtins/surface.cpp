@@ -28,7 +28,7 @@ CSGParams resolveSurface(Evaluator& ev, const oscad::ModularCall& node, EvalCont
     params["color"] = colorToValue(effCtx.color);
     // No file at all is reported as '', not as the script's directory.
     const bool noFile = std::holds_alternative<SharedString>(fileArg) && std::get<SharedString>(fileArg).empty();
-    const std::string path = noFile ? std::string() : resolveFilePath(fileArg, node);
+    const std::string path = noFile ? std::string() : resolveFilePath(ev, fileArg, node);
 
     SurfaceData data = loadSurface(path, invert);
     // Logged without a location.

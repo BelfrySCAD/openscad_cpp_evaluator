@@ -24,6 +24,7 @@ add_executable(oscad_eval_tests
     test_function_ref.cpp
     test_module_ref.cpp
   test_profile_time.cpp
+  test_read_policy.cpp
   test_booleans.cpp
   test_children_separate.cpp
   test_feature_detection.cpp

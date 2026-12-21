@@ -14,7 +14,7 @@ namespace oscadeval {
 // absolute path, relative to the *source .scad file's own directory* (not
 // the process CWD) when given as a relative path. Shared by every
 // file-reading builtin: import()/surface()/DXF/SVG. Defined in import.cpp.
-std::string resolveFilePath(const Value& fileArg, const oscad::ASTNode& node);
+std::string resolveFilePath(Evaluator& ev, const Value& fileArg, const oscad::ASTNode& node);
 
 CSGParams resolveCube(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx);
 std::vector<ColoredBody> generateCube(Evaluator& ev, const CSGParams& params,
