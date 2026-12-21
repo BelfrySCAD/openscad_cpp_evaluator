@@ -135,6 +135,13 @@ void Evaluator::evalChildren(const std::vector<const oscad::ASTNode*>& childrenI
     // Before mergedStatementList: `children` points into a per-pass cache.
     AdHocPass adHocPass(*this);
     const std::vector<const oscad::ASTNode*>& children = mergedStatementList(childrenIn);
+    // Restored on every exit: `ctx` is often a caller's stack-local block
+    // context, gone once this returns (audit F-7f7130ec58).
+    struct RestoreLastCtx {
+        const EvalContext*& slot;
+        const EvalContext* saved;
+        ~RestoreLastCtx() { slot = saved; }
+    } restore{lastCtx_, lastCtx_};
     lastCtx_ = &ctx;
     if (children.empty()) return;
     runCompiledModuleBody(*this, *lookupOrCompileChildrenListChunk(children), ctx);

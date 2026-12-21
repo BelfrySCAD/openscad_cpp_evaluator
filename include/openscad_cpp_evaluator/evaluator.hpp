@@ -1422,6 +1422,10 @@ public:
     // ONLY on the success path).
     struct UserCallHandle {
         std::optional<ProfileHandle> prof;
+        // lastCtx_ as it was before this call pointed it at the call's own
+        // stack-local context: restored on exit, or a later error() hands
+        // the debugger a destroyed context (audit F-7f7130ec58).
+        const EvalContext* prevCtx = nullptr;
         // Mirrors the pushed CallStackFrame's own kind -- exitUserCall*
         // needs it to decrement moduleCallDepth_ correctly without
         // re-reading callStack_ (already popped by the time exitUserCall*
