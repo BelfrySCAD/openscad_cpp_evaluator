@@ -70,11 +70,33 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies) {
 // #866). OpenSCAD shows neither under these operations, so they are dropped.
 std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBody>& bodies) {
     std::optional<manifold::CrossSection> cs;
+    bool unioned = false;
     for (const ColoredBody& b : bodies) {
         if (!b.section || isModifierGhost(b)) continue;
+        unioned = unioned || cs.has_value();
         cs = cs ? (*cs + *b.section) : *b.section;
     }
+    if (unioned) cs = closeHairlines(*cs);
     return cs;
+}
+
+// A 2D union whose pieces miss each other by rounding error alone, closed
+// into one shape: grown by kHairline and shrunk back, so a gap narrower than
+// twice that disappears and nothing else moves. `offset(r) offset(delta=-r)`
+// of a letter rebuilds its edges to within ~1e-7, so unioning it with the
+// letter left every cut-off corner tip as a separate sliver: invisible on
+// screen, but an export wrote each as its own solid pressed against the
+// letter, and a slicer welding those points broke the mesh (BelfrySCAD#1261).
+// OpenSCAD's offset happens to round those tips into an overlap instead.
+manifold::CrossSection closeHairlines(const manifold::CrossSection& cs) {
+    if (cs.NumContour() < 2) return cs;   // one contour has nothing to close
+    constexpr double kHairline = 1e-6;
+    constexpr double kMiterLimit = 1e6;   // keep sharp corners where they are
+    using JT = manifold::CrossSection::JoinType;
+    // Re-unioned onto the boolean grid, as generateOffset does (#1210).
+    return manifold::CrossSection(
+        cs.Offset(kHairline, JT::Miter, kMiterLimit).Offset(-kHairline, JT::Miter, kMiterLimit).ToPolygons(),
+        manifold::CrossSection::FillRule::Positive);
 }
 
 // union()/difference()/intersection() -- evaluates each top-level geometry
@@ -573,6 +595,7 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
     std::vector<ColoredBody> result;
     if (res3d) result.push_back(std::move(*res3d));
     for (Part2d& p : res2d) {
+        if (op == "union") p.section = closeHairlines(p.section);
         ColoredBody cb;
         cb.color = p.color;
         cb.section = std::move(p.section);

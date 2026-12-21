@@ -2202,3 +2202,19 @@ TEST(MeshRepairModule, IsAdvertisedBySupportedFeature) {
             [&](const std::string& m) { if (said.empty()) said = m; });
     EXPECT_NE(said.find("1"), std::string::npos) << said;
 }
+
+// BelfrySCAD#1261: pieces of a 2D union that miss each other by rounding
+// error alone are one shape, as they are on screen; a real gap stays a gap.
+TEST(Union2d, PiecesMissingByRoundingErrorAreJoined) {
+    const std::string pieces = "square(10); translate([10 + 3e-7, 0]) square([1, 10]);";
+    Evaluated u = evalSrc("union() { " + pieces + " }");
+    ASSERT_EQ(u.bodies.size(), 1u);
+    EXPECT_EQ(u.bodies[0].section->NumContour(), 1u);
+    EXPECT_NEAR(u.bodies[0].section->Area(), 110.0, 1e-4);
+    // linear_extrude's own union of its children, too.
+    Evaluated x = evalSrc("linear_extrude(1) { " + pieces + " }");
+    ASSERT_EQ(x.bodies.size(), 1u);
+    EXPECT_EQ(x.bodies[0].body->Decompose().size(), 1u);
+    Evaluated gap = evalSrc("union() { square(10); translate([10.001, 0]) square([1, 10]); }");
+    EXPECT_EQ(gap.bodies[0].section->NumContour(), 2u);
+}
