@@ -546,9 +546,18 @@ Value driveVm(Evaluator& ev, size_t floor) {
         // proven-safe mechanism for THIS specific native-reentry chain --
         // see its own doc comment for the real Windows bisection history).
         if (ev.driveVmNativeDepth_ > Evaluator::kMaxDriveVmNativeDepth) {
+            // No call and a children-list chunk (nested echo() children at
+            // top level) leave both of these null: fall back on the
+            // instruction's own node, then on a position, as ValueTooDeep
+            // does below.
+            const VmFrame& f = *ev.vmCallStack_.back();
             const oscad::ASTNode* node = ev.currentCallDeclNode();
-            if (!node) node = ev.vmCallStack_.back()->chunk->selfDecl;
-            ev.error("Recursion too deep (native call stack)", *node);
+            if (!node) node = f.chunk->selfDecl;
+            if (!node && f.pc < f.codeSize) node = f.code[f.pc].node;
+            if (node) ev.error("Recursion too deep (native call stack)", *node);
+            const oscad::Position* pos = nullptr;
+            for (size_t i = std::min(f.pc + 1, f.codeSize); !pos && i-- > 0;) pos = f.code[i].pos;
+            throw EvalError(formatError("Recursion too deep (native call stack)", pos, {}));
         }
         while (ev.vmCallStack_.size() > floor) {
             VmFrame& f = *ev.vmCallStack_.back();

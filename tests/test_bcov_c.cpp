@@ -1156,3 +1156,19 @@ TEST(BcovExprEval, ARangeWhoseStepCannotMoveItsStartEndsAtItsCount) {
                   "for (i = [1e17:1:1e17+3]) echo(i);"),
               (std::vector<std::string>{"ECHO: 97, 1e+17", "ECHO: 1e+17"}));
 }
+
+// Nested echo() children at top level re-enter the VM once each with no
+// call running and a children-list chunk (no selfDecl): the native-depth
+// guard then had no node to report at and dereferenced null. Audit
+// F-c0a08b6f5a.
+TEST(BcovExprEval, NativeDepthGuardWithNoCallRunningReportsInsteadOfCrashing) {
+    std::string src;
+    for (int i = 0; i < 60; ++i) src += "echo(1) ";
+    src += "cube(1);";
+    try {
+        evalSrc(src);
+        FAIL() << "expected the native depth guard to stop the script";
+    } catch (const EvalError& e) {
+        EXPECT_NE(std::string(e.what()).find("Recursion too deep (native call stack)"), std::string::npos) << e.what();
+    }
+}
