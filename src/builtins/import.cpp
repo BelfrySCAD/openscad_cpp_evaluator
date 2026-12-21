@@ -25,8 +25,10 @@ namespace oscadeval {
 
 // Mirrors _resolve_import_path: relative to the *source .scad file's*
 // directory, not the process CWD. Shared by every file-reading builtin
-// (import/surface/DXF/SVG), declared in builtins.hpp.
-std::string resolveFilePath(const Value& fileArg, const oscad::ASTNode& node) {
+// (import/surface/DXF/SVG), declared in builtins.hpp. A file the parser's
+// scriptReadRefusal() refuses -- a device, a key, a browser profile,
+// BelfrySCAD's settings -- is an error here, as it is for include/use.
+std::string resolveFilePath(Evaluator& ev, const Value& fileArg, const oscad::ASTNode& node) {
     const std::string path = std::holds_alternative<SharedString>(fileArg) ? std::get<SharedString>(fileArg).str() : fmtValue(fileArg);
     const std::string& origin = node.position().origin;
     std::filesystem::path p = oscad::pathFromUtf8(path);
@@ -34,7 +36,10 @@ std::string resolveFilePath(const Value& fileArg, const oscad::ASTNode& node) {
         const std::filesystem::path base = oscad::pathFromUtf8(origin).parent_path();
         if (!base.empty()) p = base / p;
     }
-    return oscad::utf8FromPath(p);
+    const std::string resolved = oscad::utf8FromPath(p);
+    const std::string refusal = oscad::scriptReadRefusal(resolved);
+    if (!refusal.empty()) ev.error("Refusing to read '" + resolved + "': " + refusal, node);
+    return resolved;
 }
 
 namespace {
@@ -305,7 +310,7 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
                       "\"', import() at line " + std::to_string(node.position().line));
     };
     if (std::holds_alternative<std::monostate>(fileArg)) return unsupported("");
-    const std::string path = resolveFilePath(fileArg, node);
+    const std::string path = resolveFilePath(ev, fileArg, node);
     const std::string ext = lowerExt(path);
     if (ext != ".dxf" && ext != ".svg" && !isMeshExt(ext)) {
         const SharedString* given = std::get_if<SharedString>(&fileArg);
@@ -553,7 +558,7 @@ Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     if (std::holds_alternative<std::monostate>(fileArg)) {
         ev.error("import: 'file' parameter is required", node);
     }
-    const std::string path = resolveFilePath(fileArg, node);
+    const std::string path = resolveFilePath(ev, fileArg, node);
     const std::string ext = lowerExt(path);
     if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         ev.warn("Could not read file '" + path + "'", &node.position());
