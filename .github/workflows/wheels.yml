@@ -168,7 +168,7 @@ jobs:
       # token, but no corresponding publisher" on every attempt). Switch back
       # to trusted publishing once that's resolved on PyPI's end.
       - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3; a commit, not a branch: this step holds the PyPI token
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist
@@ -209,7 +209,7 @@ jobs:
 
       # Token auth -- see the comment on publish-testpypi above.
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3; a commit, not a branch: this step holds the PyPI token
         with:
           packages-dir: dist
           password: ${{ secrets.PYPI_API_TOKEN }}
