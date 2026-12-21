@@ -23,6 +23,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 namespace oscadeval {
@@ -201,7 +202,8 @@ std::vector<CentralDirEntry> parseCentralDirectory(const std::vector<uint8_t>& f
     if ((entryCount == 0xFFFFu || cdOffset == 0xFFFFFFFFu) && eocd >= 20 &&
         readU32(&file[eocd - 20]) == 0x07064b50u) {
         const uint64_t z64 = readU64(&file[eocd - 20 + 8]);
-        if (z64 + 56 > file.size() || readU32(&file[z64]) != 0x06064b50u) {
+        // Subtract on the trusted side: z64 is any 64-bit value, and z64 + 56 wraps.
+        if (z64 > file.size() || file.size() - z64 < 56 || readU32(&file[z64]) != 0x06064b50u) {
             throw std::runtime_error("'" + path + "': corrupt ZIP64 end of central directory");
         }
         entryCount = readU64(&file[z64 + 32]);
@@ -255,13 +257,13 @@ std::vector<uint8_t> extractEntry(const std::vector<uint8_t>& file, const std::s
                                   "; only stored and DEFLATE are supported)");
     }
     const size_t lh = entry.localHeaderOffset;
-    if (lh + 30 > file.size() || readU32(&file[lh]) != 0x04034b50u) {
+    if (lh > file.size() || file.size() - lh < 30 || readU32(&file[lh]) != 0x04034b50u) {
         throw std::runtime_error("'" + path + "': corrupt local file header for '" + entry.name + "'");
     }
     const uint16_t nameLen = readU16(&file[lh + 26]);
     const uint16_t extraLen = readU16(&file[lh + 28]);
     const size_t dataStart = lh + 30 + nameLen + extraLen;
-    if (dataStart + entry.compressedSize > file.size()) {
+    if (dataStart > file.size() || entry.compressedSize > file.size() - dataStart) {
         throw std::runtime_error("'" + path + "': truncated entry '" + entry.name + "'");
     }
     if (entry.method == 0) {
@@ -273,6 +275,14 @@ std::vector<uint8_t> extractEntry(const std::vector<uint8_t>& file, const std::s
     // DEFLATE stream (no zlib/gzip wrapper), so stb_image's
     // "_noheader_" decoder -- built for that same raw form when
     // decompressing PNG IDAT data -- applies directly.
+    // DEFLATE expands at most 1032:1, so a larger declared size is a lie,
+    // and its buffer would be allocated (and zeroed) before inflating.
+    // stb takes int lengths, so nothing past INT_MAX can be read either.
+    constexpr uint64_t kIntMax = static_cast<uint64_t>(std::numeric_limits<int>::max());
+    if (entry.compressedSize > kIntMax || entry.uncompressedSize > kIntMax ||
+        entry.uncompressedSize > entry.compressedSize * 1032 + 1024) {
+        throw std::runtime_error("'" + path + "': entry '" + entry.name + "' declares an impossible size");
+    }
     std::vector<uint8_t> out(entry.uncompressedSize);
     const int decoded = stbi_zlib_decode_noheader_buffer(
         reinterpret_cast<char*>(out.data()), static_cast<int>(out.size()),

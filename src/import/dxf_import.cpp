@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
+#include "import_limits.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -98,20 +99,26 @@ struct Frame {
 
 class Builder {
 public:
-    Builder(const Discretizer& disc, const std::map<std::string, std::vector<Entity>>& blocks)
-        : disc_(disc), blocks_(blocks) {}
+    Builder(const Discretizer& disc, const std::map<std::string, std::vector<Entity>>& blocks, const std::string& path)
+        : disc_(disc), blocks_(blocks), path_(path) {}
 
     void entity(const Entity& e, const Frame& f, Segments& out, int depth = 0) {
         const auto add = [&](Pt a, Pt b) {
             if (!std::isfinite(a[0]) || !std::isfinite(a[1]) || !std::isfinite(b[0]) || !std::isfinite(b[1])) return;
             a = grid_.align(a);
             b = grid_.align(b);
-            if (a != b) out.push_back({a, b});
+            if (a == b) return;
+            // Every segment, nested INSERTs' copies included, counts: each
+            // level of blocks can multiply the drawing again.
+            if (++emitted_ > kMaxImportElements) throwImportTooLarge("DXF file '" + path_ + "'");
+            out.push_back({a, b});
         };
         // c + u*cos(t) + v*sin(t) for t from t0 over `sweep` radians, in as
         // many segments as a circle of radius r gets for that sweep.
         const auto curve = [&](Pt c, Pt u, Pt v, double r, double t0, double sweep) {
+            if (!std::isfinite(t0) || !std::isfinite(sweep)) return;
             const int n = disc_.circular(r, sweep * 180.0 / kPi).value_or(3);
+            if (static_cast<size_t>(n) > kMaxImportElements - emitted_) throwImportTooLarge("DXF file '" + path_ + "'");
             const auto at = [&](int i) {
                 const double t = t0 + sweep * i / n;
                 return Pt{c[0] + u[0] * std::cos(t) + v[0] * std::sin(t), c[1] + u[1] * std::cos(t) + v[1] * std::sin(t)};
@@ -127,8 +134,14 @@ public:
             if (e.type == "ARC") {
                 a0 = e.g50.value_or(0);
                 double a1 = e.g51.value_or(0);
-                while (a1 < a0) a1 += 360;
-                sweep = (a1 - a0) * kPi / 180;
+                // As `while (a1 < a0) a1 += 360`, which never ends for a huge
+                // or infinite gap: the result is within one turn of a0.
+                double d = a1 - a0;
+                if (d < 0) {
+                    d = std::fmod(d, 360.0);
+                    if (d < 0) d += 360;
+                }
+                sweep = d * kPi / 180;
                 a0 *= kPi / 180;
             }
             curve(f.pt(e.xs[0], e.ys[0]), {r, 0}, {0, r}, r, a0, sweep);
@@ -137,9 +150,13 @@ public:
             const double ratio = e.g40.value_or(0);
             const double t0 = e.g41.value_or(0);
             double t1 = e.g42.value_or(0);  // unset 41/42 is an empty arc, as in OpenSCAD
-            while (t1 < t0) t1 += 2 * kPi;
+            double d = t1 - t0;  // as `while (t1 < t0) t1 += 2 * kPi`
+            if (d < 0) {
+                d = std::fmod(d, 2 * kPi);
+                if (d < 0) d += 2 * kPi;
+            }
             curve(f.pt(e.xs[0], e.ys[0]), major, {-major[1] * ratio, major[0] * ratio}, std::hypot(major[0], major[1]),
-                  t0, t1 - t0);
+                  t0, d);
         } else if (e.type == "LWPOLYLINE") {
             const size_t n = e.xs.size();
             for (size_t i = 0; i + 1 < n; ++i) add(f.pt(e.xs[i], e.ys[i]), f.pt(e.xs[i + 1], e.ys[i + 1]));
@@ -149,6 +166,9 @@ public:
             // that inserts itself just stops expanding.
             const auto it = blocks_.find(e.name);
             if (it == blocks_.end() || depth > 32) return;
+            // Each expansion counts too: blocks inserting each other twice
+            // make 2^32 calls within the depth cap even if nothing is drawn.
+            if (++emitted_ > kMaxImportElements) throwImportTooLarge("DXF file '" + path_ + "'");
             Segments inner;
             for (const Entity& be : it->second) entity(be, Frame{}, inner, depth + 1);
             const double sx = e.g41.value_or(1), sy = e.g42.value_or(1);
@@ -164,6 +184,8 @@ public:
 private:
     const Discretizer& disc_;
     const std::map<std::string, std::vector<Entity>>& blocks_;
+    const std::string& path_;
+    size_t emitted_ = 0;
     Grid grid_;
 };
 
@@ -354,7 +376,7 @@ DxfImport loadDxf(const std::string& path, const DxfOptions& opts) {
     }
     finish(cur);
 
-    Builder builder(opts.disc, blocks);
+    Builder builder(opts.disc, blocks, path);
     Segments segs;
     const Frame frame{opts.xorigin, opts.yorigin, opts.scale};
     for (const Entity& e : top)

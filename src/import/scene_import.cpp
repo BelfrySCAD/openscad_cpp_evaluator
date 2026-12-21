@@ -29,6 +29,7 @@
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/zip_stored.hpp"
+#include "import_limits.hpp"
 
 #include <array>
 #include <cctype>
@@ -267,7 +268,7 @@ private:
     // Children of `parent` until the matching close tag (or end of input for
     // the document itself). Text content is ignored: X3D keeps its data in
     // attributes.
-    void parseChildren(XNode& parent, const std::string& closeName) {
+    void parseChildren(XNode& parent, const std::string& closeName, int depth = 0) {
         while (true) {
             const size_t lt = s_.find('<', p_);
             if (lt == std::string::npos) {
@@ -292,6 +293,7 @@ private:
                 return;
             } else {
                 ++p_;
+                if (depth >= kMaxImportDepth) throwImportTooDeep("X3D");
                 auto node = std::make_unique<XNode>();
                 node->name = readName();
                 bool selfClosing = false;
@@ -308,6 +310,9 @@ private:
                         break;
                     }
                     const std::string key = readName();
+                    // readName stops at a '/' without taking it: a stray one
+                    // would otherwise loop here for ever.
+                    if (key.empty()) throw std::runtime_error("X3D: malformed <" + node->name + "> tag");
                     skipSpace();
                     std::string value;
                     if (p_ < s_.size() && s_[p_] == '=') {
@@ -322,7 +327,7 @@ private:
                     }
                     node->attrs[key] = value;
                 }
-                if (!selfClosing) parseChildren(*node, node->name);
+                if (!selfClosing) parseChildren(*node, node->name, depth + 1);
                 parent.children.push_back(std::move(node));
             }
         }
@@ -338,12 +343,16 @@ public:
         for (const auto& c : n.children) collectDefs(*c);
     }
 
-    void walk(const XNode& raw, const Mat& m) {
+    // A USE can name its own ancestor, and DEF/USE can repeat a subtree at
+    // every level: the depth cap ends the first, the visit budget the second.
+    void walk(const XNode& raw, const Mat& m, int depth = 0) {
+        if (depth > kMaxImportDepth) throwImportTooDeep("X3D");
+        if (++visits_ > kMaxImportElements || out.tris.size() > kMaxImportElements) throwImportTooLarge("X3D");
         const XNode& n = resolve(raw);
         if (n.name == "Transform") {
             const Mat t = transformNode(nums(n, "translation"), nums(n, "rotation"), nums(n, "scale"),
                                         nums(n, "center"), nums(n, "scaleOrientation"));
-            for (const auto& c : n.children) walk(*c, mul(m, t));
+            for (const auto& c : n.children) walk(*c, mul(m, t), depth + 1);
         } else if (n.name == "Shape") {
             for (const auto& c : n.children) geometry(resolve(*c), m);
         } else if (n.name == "Inline") {
@@ -352,15 +361,15 @@ public:
             // Only the chosen child; whichChoice defaults to -1, nothing.
             const std::vector<double> w = nums(n, "whichChoice");
             const long k = w.empty() ? -1 : static_cast<long>(w[0]);
-            if (k >= 0 && static_cast<size_t>(k) < n.children.size()) walk(*n.children[static_cast<size_t>(k)], m);
+            if (k >= 0 && static_cast<size_t>(k) < n.children.size()) walk(*n.children[static_cast<size_t>(k)], m, depth + 1);
         } else if (n.name == "LOD") {
-            if (!n.children.empty()) walk(*n.children[0], m);  // the first, most detailed level
+            if (!n.children.empty()) walk(*n.children[0], m, depth + 1);  // the first, most detailed level
         } else if (n.name == "ProtoDeclare" || n.name == "ExternProtoDeclare" || n.name == "ProtoInstance") {
             // Prototypes are not expanded: a declaration's body is a template,
             // not geometry, and an instance has nothing to place without it.
             ++skipped[n.name];
         } else {
-            for (const auto& c : n.children) walk(*c, m);
+            for (const auto& c : n.children) walk(*c, m, depth + 1);
         }
     }
 
@@ -368,6 +377,7 @@ public:
 
 private:
     std::map<std::string, const XNode*> defs_;
+    size_t visits_ = 0;
 
     const XNode& resolve(const XNode& n) const {
         auto use = n.attrs.find("USE");
@@ -454,10 +464,20 @@ public:
         return nodes;
     }
 
+    // USE chains can make the node graph far deeper than the file nests, and
+    // shared_ptr frees it recursively: empty every node while all_ still
+    // holds them all, so each is then freed alone.
+    ~VrmlParser() {
+        for (const VNodePtr& n : all_) n->fields.clear();
+    }
+    VrmlParser(const VrmlParser&) = delete;
+    VrmlParser& operator=(const VrmlParser&) = delete;
+
 private:
     std::vector<std::string> toks_;
     size_t i_ = 0;
     std::map<std::string, VNodePtr> defs_;
+    std::vector<VNodePtr> all_;
 
     void tokenize(const std::string& s) {
         size_t p = 0;
@@ -514,7 +534,8 @@ private:
 
     bool atNode() const { return peek() == "DEF" || peek() == "USE" || peek() == "NULL" || peek(1) == "{"; }
 
-    VNodePtr parseNode() {
+    VNodePtr parseNode(int depth = 0) {
+        if (depth > kMaxImportDepth) throwImportTooDeep("VRML");
         if (peek() == "NULL") {
             ++i_;
             return nullptr;
@@ -529,11 +550,12 @@ private:
         if (peek() == "DEF") {
             const std::string name = peek(1);
             i_ += 2;
-            VNodePtr n = parseNode();
+            VNodePtr n = parseNode(depth + 1);
             defs_[name] = n;
             return n;
         }
         auto node = std::make_shared<VNode>();
+        all_.push_back(node);
         node->type = peek();
         ++i_;
         expect("{");
@@ -545,7 +567,7 @@ private:
                 ++i_;
                 while (i_ < toks_.size() && peek() != "]") {
                     if (atNode()) {
-                        if (VNodePtr c = parseNode()) f.nodes.push_back(c);
+                        if (VNodePtr c = parseNode(depth + 1)) f.nodes.push_back(c);
                     } else {
                         f.scalars.push_back(peek());
                         ++i_;
@@ -553,7 +575,7 @@ private:
                 }
                 expect("]");
             } else if (atNode()) {
-                if (VNodePtr c = parseNode()) f.nodes.push_back(c);
+                if (VNodePtr c = parseNode(depth + 1)) f.nodes.push_back(c);
             } else {
                 while (i_ < toks_.size() && isValueToken(peek())) {
                     f.scalars.push_back(peek());
@@ -572,8 +594,12 @@ public:
     std::map<std::string, int> skipped;
     std::set<std::string> protos;
 
-    void walk(const VNodePtr& n, const Mat& m) {
+    // USE shares a node, so the scene is a DAG that can repeat a subtree at
+    // every level, and run deeper than the file nests.
+    void walk(const VNodePtr& n, const Mat& m, int depth = 0) {
         if (!n) return;
+        if (depth > kMaxImportDepth) throwImportTooDeep("VRML");
+        if (++visits_ > kMaxImportElements || out.tris.size() > kMaxImportElements) throwImportTooLarge("VRML");
         if (protos.count(n->type)) {
             // Prototypes are not expanded, so an instance's geometry is lost.
             ++skipped["PROTO instance"];
@@ -582,14 +608,14 @@ public:
             const std::vector<double> w = nums(*n, "whichChoice");
             const long k = w.empty() ? -1 : static_cast<long>(w[0]);
             const auto& choice = kids(*n, "choice");
-            if (k >= 0 && static_cast<size_t>(k) < choice.size()) walk(choice[static_cast<size_t>(k)], m);
+            if (k >= 0 && static_cast<size_t>(k) < choice.size()) walk(choice[static_cast<size_t>(k)], m, depth + 1);
         } else if (n->type == "LOD") {
             const auto& level = kids(*n, "level");
-            if (!level.empty()) walk(level[0], m);  // the first, most detailed level
+            if (!level.empty()) walk(level[0], m, depth + 1);  // the first, most detailed level
         } else if (n->type == "Transform") {
             const Mat t = transformNode(nums(*n, "translation"), nums(*n, "rotation"), nums(*n, "scale"),
                                         nums(*n, "center"), nums(*n, "scaleOrientation"));
-            for (const auto& c : kids(*n, "children")) walk(c, mul(m, t));
+            for (const auto& c : kids(*n, "children")) walk(c, mul(m, t), depth + 1);
         } else if (n->type == "Shape") {
             for (const auto& g : kids(*n, "geometry")) geometry(*g, m);
         } else if (n->type == "Inline") {
@@ -598,12 +624,13 @@ public:
             // Group, Anchor, Billboard, Collision and anything else holding
             // nodes: walk every node-valued field.
             for (const auto& [name, f] : n->fields) {
-                for (const auto& c : f.nodes) walk(c, m);
+                for (const auto& c : f.nodes) walk(c, m, depth + 1);
             }
         }
     }
 
 private:
+    size_t visits_ = 0;
     static std::vector<double> nums(const VNode& n, const char* field) {
         auto it = n.fields.find(field);
         if (it == n.fields.end()) return {};
