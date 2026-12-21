@@ -680,3 +680,28 @@ TEST(DebugHooksVm, EditingACompiledLocalWhilePausedChangesTheResult) {
     ev.evaluate(ast, ctx);
     EXPECT_EQ(echoes, (std::vector<std::string>{"ECHO: 200"}));
 }
+
+// A call, and a children block, used to leave lastCtx_ pointing at their
+// stack-local context after returning, so a later error handed the
+// debugger a destroyed context (audit F-7f7130ec58). After the calls
+// return, the frame an error reports is the top level's again.
+TEST(DebugHooks, ErrorAfterACallReturnsShowsTheCallersContext) {
+    std::vector<DebugFrame> frames;
+    DebugHooks hooks;
+    hooks.errorBreak = [&](int, const std::string&, const std::string&, const std::vector<CallStackFrame>&,
+                           const DebugFramesFn& getFrames) { frames = getFrames(); };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    auto ast = parseSrc("top = 7;\n"
+                        "g = function(inner) inner * 2;\n"
+                        "module m() { blockvar = 3; children(); }\n"
+                        "y = [for (i = [0:1]) g(i)];\n"
+                        "m() cube(1);\n"
+                        "assert(false, \"boom\");\n");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    EXPECT_THROW(ev.evaluate(ast, ctx), EvalError);
+    ASSERT_FALSE(frames.empty());
+    EXPECT_TRUE(frames.front().locals.count("top"));
+    EXPECT_FALSE(frames.front().locals.count("inner"));
+    EXPECT_FALSE(frames.front().locals.count("blockvar"));
+}

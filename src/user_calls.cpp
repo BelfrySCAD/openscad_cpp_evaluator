@@ -455,6 +455,7 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     callStack_.back().bodyCtx = &childCtx; // per-frame locals for the debugger
     if (isModule) ++moduleCallDepth_;
     noteActiveDeclEnter(&declNode);
+    h.prevCtx = lastCtx_;
     lastCtx_ = &childCtx;
     return h;
 }
@@ -478,6 +479,7 @@ void Evaluator::exitUserCallSuccess(const std::string& name, const UserCallHandl
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
     if (handle.prof) profileExit(*handle.prof);
+    lastCtx_ = handle.prevCtx;
 }
 
 void Evaluator::exitUserCallException(const UserCallHandle& handle) {
@@ -488,6 +490,7 @@ void Evaluator::exitUserCallException(const UserCallHandle& handle) {
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
     if (handle.prof) profileExit(*handle.prof);
+    lastCtx_ = handle.prevCtx;
 }
 
 Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl,

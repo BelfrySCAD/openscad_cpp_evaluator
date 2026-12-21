@@ -1463,3 +1463,17 @@ def test_include_and_use_are_names_unless_a_file_follows(tmp_path):
     )
     _, id_to_node = Evaluator().evaluate(str(script), {})
     assert [n.position.line for n in id_to_node.values()] == [2]
+
+
+def test_mesh_functions_refuse_a_triangle_past_the_vertices():
+    # They index vertices by each triangle's entries with no checks of their
+    # own: an index past the vertices read out of bounds (audit F-bc15446abb).
+    import pytest
+    from openscad_cpp_evaluator import _offset3d, check_mesh, strip_slivers
+    V = [0, 0, 0, 1, 0, 0, 0, 1, 0]
+    for call in (lambda: check_mesh(V, [0, 1, 1_000_000]),
+                 lambda: strip_slivers(V, [0, 1, 3]),
+                 lambda: _offset3d(V, [0, 1, 3], 1.0, "delta"),
+                 lambda: check_mesh(V, [0, 1])):
+        with pytest.raises(ValueError):
+            call()

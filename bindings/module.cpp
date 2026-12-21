@@ -12,6 +12,7 @@
 // so they need no reacquire. numpy/dict building happens after, GIL held.
 
 #include <chrono>
+#include <stdexcept>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -331,7 +332,20 @@ nb::list csgTreeToPy(const std::vector<std::unique_ptr<oscadeval::CSGNode>>& tre
 // second, drifting implementation.
 // Exposed for the export path: strip zero-area faces and repair the
 // T-joints their removal exposes. Returns (verts, tris, report).
+// The mesh functions below index vertices by each triangle's entries with
+// no checks of their own: an index past the vertices read out of bounds
+// (audit F-bc15446abb). A mesh from a script is always whole; one from
+// Python may not be, so it is checked here, once, as a ValueError.
+template <class V, class T>
+void checkMeshArrays(const std::vector<V>& verts, const std::vector<T>& tris) {
+    if (verts.size() % 3 || tris.size() % 3) throw std::invalid_argument("verts and tris must each hold triples");
+    const size_t n = verts.size() / 3;
+    for (const T t : tris)
+        if (t >= n) throw std::invalid_argument("a triangle refers to vertex " + std::to_string(t) + ", but there are only " + std::to_string(n));
+}
+
 nb::tuple stripSliversPy(const std::vector<float>& verts, const std::vector<uint32_t>& tris) {
+    checkMeshArrays(verts, tris);
     manifold::MeshGL m;
     m.numProp = 3;
     m.vertProperties = verts;
@@ -352,6 +366,7 @@ nb::tuple stripSliversPy(const std::vector<float>& verts, const std::vector<uint
 // MeshGL is ~0.008 of resolution at 1e5. mode is "r", "delta" or "chamfer".
 nb::tuple offset3dPy(const std::vector<double>& verts, const std::vector<uint64_t>& tris, double d,
                      const std::string& mode, int segs) {
+    checkMeshArrays(verts, tris);
     manifold::MeshGL64 m;
     m.numProp = 3;
     m.vertProperties = verts;
@@ -372,6 +387,7 @@ nb::tuple offset3dPy(const std::vector<double>& verts, const std::vector<uint64_
 }
 
 nb::dict checkMeshPy(const std::vector<float>& verts, const std::vector<uint32_t>& tris) {
+    checkMeshArrays(verts, tris);
     manifold::MeshGL m;
     m.numProp = 3;
     m.vertProperties = verts;
