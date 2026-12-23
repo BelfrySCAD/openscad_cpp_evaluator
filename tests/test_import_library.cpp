@@ -16,6 +16,12 @@ using oscadeval::test::tempPath;
 
 namespace {
 
+#if defined(_WIN32)
+void setEnv(const char* k, const std::string& v) { _putenv_s(k, v.c_str()); }
+#else
+void setEnv(const char* k, const std::string& v) { setenv(k, v.c_str(), 1); }
+#endif
+
 std::string writeFile(const std::string& name, const std::string& content) {
     const auto p = tempPath(name);
     std::ofstream(p) << content;
@@ -333,9 +339,9 @@ TEST(ImportLibrary, FoundInTheLibrariesFolder) {
     const auto dir = tempPath("libs");
     std::filesystem::create_directories(dir / "mylib");
     std::ofstream(dir / "mylib" / "lib.scad") << kLib;
-    setenv("OPENSCADPATH", dir.string().c_str(), 1);
+    setEnv("OPENSCADPATH", dir.string());
     auto r = run("lib = import(\"mylib/lib.scad\"); echo(lib.fn.box(1));");
-    unsetenv("OPENSCADPATH");
+    setEnv("OPENSCADPATH", "");
     EXPECT_NE(lines(*r->log).find("ECHO: 2"), std::string::npos) << lines(*r->log);
 }
 
