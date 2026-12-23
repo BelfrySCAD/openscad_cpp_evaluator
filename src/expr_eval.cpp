@@ -246,16 +246,13 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
 }
 
 const Value* Evaluator::libraryDollarDefault(const std::string& name, const EvalContext& ctx) {
-    if (libraryGlobals_.empty()) return nullptr;
+    if (libraryRoots_.empty()) return nullptr;
     const oscad::Scope* root = ctx.scope;
     while (root && root->parent()) root = root->parent();
-    for (const UsedFileGlobals& g : libraryGlobals_) {
-        if (g.root != root) continue;
-        fileGlobal(*root, name);  // evaluates the file's globals, once
-        const auto it = usedFileCtx_.find(root);
-        return it == usedFileCtx_.end() ? nullptr : it->second.dyn->find(name);
-    }
-    return nullptr;
+    if (!root || !libraryRoots_.count(root)) return nullptr;
+    fileGlobal(*root, name);  // evaluates the file's globals, once
+    const auto it = usedFileCtx_.find(root);
+    return it == usedFileCtx_.end() ? nullptr : it->second.dyn->find(name);
 }
 
 Value Evaluator::importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node) {
@@ -271,13 +268,28 @@ Value Evaluator::importLibrary(const std::string& path, bool privates, const osc
         // run, or its bodies would run in the caller's scope.
         auto* table = const_cast<oscad::ScopeTable*>(scopeTable_);
         if (!table || !rootCtx_) error("import: a library can only be imported while a script runs", node);
-        ImportedLibrary loaded{oscad::getProgramFromFile(path), {}};
-        loaded.scopes = resolveLibraryScopes(loaded.program.nodes, path, *table,
+        ImportedLibrary loaded{oscad::getProgramFromFile(path), {}, {}};
+        std::vector<const oscad::ASTNode*> nodes = loaded.program.nodes;
+        // The shared parse hands back the very nodes the main program holds
+        // when it includes the same file (or is this file): scoping them
+        // again would move main's own code into the library. Such a library
+        // gets a parse of its own instead.
+        if (std::any_of(nodes.begin(), nodes.end(), [&](const oscad::ASTNode* n) { return table->get(*n); })) {
+            loaded.program = {};
+            loaded.owned = oscad::getASTFromFile(path, /*includeComments=*/false, /*processIncludes=*/true);
+            nodes.clear();
+            for (const auto& n : loaded.owned) nodes.push_back(n.get());
+        }
+        std::vector<const UsedFileGlobals*> preloaded;
+        for (const UsedFileGlobals& g : usedFileGlobals_) preloaded.push_back(&g);
+        for (const UsedFileGlobals& g : libraryGlobals_) preloaded.push_back(&g);
+        loaded.scopes = resolveLibraryScopes(nodes, path, *table, preloaded,
                                              [this](const std::string& line) { if (echoFn_) echoFn_(line); });
         ImportedLibrary& kept = importedLibraries_.emplace_back(std::move(loaded));
         for (const UsedFileGlobals& g : kept.scopes.usedFileGlobals) libraryGlobals_.push_back(g);
         lib = &libraryGlobals_.back();
     }
+    libraryRoots_.insert(lib->root);
 
     // Source order; a name defined twice keeps its first place and its last
     // definition, as top-level assignments do.
@@ -616,7 +628,7 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
     return Value{};
 }
 
-Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, MemberUse use) {
+Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, MemberUse use, bool* libraryMiss) {
     if (const ListPtr* l = std::get_if<ListPtr>(&obj); l && *l) {
         std::optional<int> idx = swizzleIndex(member);
         if (idx && static_cast<size_t>(*idx) < (*l)->items.size()) return (*l)->items[static_cast<size_t>(*idx)];
@@ -641,6 +653,12 @@ Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, 
     if (use == MemberUse::Value) {
         if (own) return bindSelf(*own, *o);
         if (const Value* v = inSection("val")) return bindSelf(*v, *o);
+        if (libraryMiss) {
+            for (const char* section : {"val", "fn", "mod"}) {
+                const Value* s = (*o)->find(section);
+                if (s && std::holds_alternative<ObjectPtr>(*s)) *libraryMiss = true;
+            }
+        }
         return Value{};
     }
     if (isKind(own)) return bindSelf(*own, *o);
@@ -658,19 +676,18 @@ Value Evaluator::bindSelf(const Value& v, const ObjectPtr& receiver) {
     const oscad::ASTNode* literal = c.node ? static_cast<const oscad::ASTNode*>(c.node)
                                            : static_cast<const oscad::ASTNode*>(c.moduleLiteral);
     if (!literal) return v;  // a named declaration never binds self
-    // Made inside a method, it already has that method's self, lexically.
-    // ponytail: a global or let() named self, captured, counts too -- such a
-    // literal never binds; tell the two apart if anyone needs both.
-    if (c.capturedLet && capturedLetTrail(c)->find("self")) return v;
     auto [it, fresh] = usesSelf_.emplace(literal, false);
     if (fresh) it->second = mentionsName(*literal, "self");
     if (!it->second) return v;
+    // Made inside a method, it already has that method's self, lexically.
+    if (c.capturedLet && capturedLetTrail(c)->insideBoundMethod()) return v;
     // Bound as one more captured variable, a level above the literal's own
     // captures: the body reads a free `self` from there, a parameter or
     // local named self shadows it, and a literal nested in the body
     // captures it lexically, as it captures anything else.
     Closure bound = c;
     auto trail = c.capturedLet ? capturedLetTrail(c)->openChild(/*isolate=*/false) : TrailView<Value>::makeRoot();
+    trail->bindsSelf = true;
     trail->set("self", Value{receiver});
     bound.capturedLet = trail;
     bound.self = receiver;

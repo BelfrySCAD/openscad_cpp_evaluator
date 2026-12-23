@@ -662,7 +662,16 @@ public:
             case NodeKind::PrimaryMember: {
                 auto& n = static_cast<const oscad::PrimaryMember&>(node);
                 compileExpr(*n.left, out, scope);
-                out.push_back({Op::Member, internName(n.member->name), 0, &n.position()});
+                // b=2 for a read out of a library section (`L.val.X`), which
+                // warns on a miss; c names the whole member for the warning.
+                const auto* inner = n.left->kind() == NodeKind::PrimaryMember
+                                        ? static_cast<const oscad::PrimaryMember*>(n.left.get())
+                                        : nullptr;
+                const bool inSection = inner && (inner->member->name == "val" || inner->member->name == "fn" ||
+                                                 inner->member->name == "mod");
+                Instruction ins{Op::Member, internName(n.member->name), inSection ? 2 : 0, &n.position()};
+                ins.c = internName(n.toString());
+                out.push_back(ins);
                 return;
             }
             case NodeKind::TernaryOp: {

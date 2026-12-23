@@ -756,9 +756,18 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::Member: {
                     Value obj = std::move(f.stack.back());
                     f.stack.pop_back();
+                    // b: 0 a read, 1 a function callee, 2 a read from a
+                    // library's val/fn/mod section, which warns on any miss.
+                    bool libraryMiss = false;
+                    const bool isObject = std::holds_alternative<ObjectPtr>(obj);
                     f.stack.push_back(ev.applyMemberAccess(obj, f.chunk->names[static_cast<size_t>(ins.a)],
-                                                           ins.b ? Evaluator::MemberUse::Function
-                                                                 : Evaluator::MemberUse::Value));
+                                                           ins.b == 1 ? Evaluator::MemberUse::Function
+                                                                      : Evaluator::MemberUse::Value,
+                                                           &libraryMiss));
+                    if (ins.b != 1 && std::holds_alternative<std::monostate>(f.stack.back()) &&
+                        (libraryMiss || (ins.b == 2 && isObject &&
+                                         !std::get<ObjectPtr>(obj)->find(f.chunk->names[static_cast<size_t>(ins.a)]))))
+                        ev.warn("Ignoring unknown variable \"" + f.chunk->names[static_cast<size_t>(ins.c)] + "\"", ins.pos);
                     ++f.pc;
                     break;
                 }

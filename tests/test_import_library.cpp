@@ -43,6 +43,23 @@ std::unique_ptr<Run> run(const std::string& main) {
     return r;
 }
 
+// The bindings' path (BelfrySCAD's every render): includes come from the
+// shared parse cache, so the main program and a library can hold the very
+// same included nodes.
+std::unique_ptr<Run> runShared(const std::string& main, int runs = 1) {
+    auto r = std::make_unique<Run>();
+    const std::string path = writeFile("main.scad", main);
+    oscad::ParsedProgram program = oscad::getProgramFromFile(path);
+    auto log = r->log;
+    r->used = resolveUseScopes(program.nodes, path, [log](const std::string& m) { log->push_back(m); });
+    r->ev.setUsedFileGlobals(r->used.usedFileGlobals);
+    for (int i = 0; i < runs; ++i) {
+        EvalContext ctx = EvalContext::makeRoot(r->used.rootScope.get());
+        r->bodies = r->ev.evaluate(r->used.processedNodes, ctx);
+    }
+    return r;
+}
+
 std::string lines(const std::vector<std::string>& log) {
     std::string s;
     for (const auto& l : log) s += l + "\n";
@@ -335,4 +352,47 @@ module show() echo($mode);
     EXPECT_NE(out.find("ECHO: \"lib default\", \"caller\""), std::string::npos) << out;
     EXPECT_NE(out.find("ECHO: \"lib default\"\n"), std::string::npos) << out;
     EXPECT_NE(out.find("ECHO: true"), std::string::npos) << out;
+}
+
+// -- Review fixes -----------------------------------------------------------
+
+TEST(ImportLibrary, SharedIncludesKeepTheMainFilesScope) {
+    // The library includes what main includes: importing it must not move
+    // main's own copy of those nodes into the library's scope.
+    const std::string common = writeFile("common.scad", "size = 1; function sz() = size; module part() cube(sz());");
+    const std::string lib = writeFile("mylib.scad", "include <" + common + ">\nmodule widget() part();");
+    auto r = runShared("include <" + common + ">\nsize = 2;\ns = sz();\nw = import(\"" + lib + "\");\npart();\necho(s);", 2);
+    ASSERT_EQ(r->bodies.size(), 1u) << lines(*r->log);
+    EXPECT_NEAR(r->bodies[0].body->Volume(), 8.0, 1e-9) << lines(*r->log);
+    EXPECT_FALSE(oscadeval::test::anyContains(*r->log, "unknown variable")) << lines(*r->log);
+}
+
+TEST(ImportLibrary, ImportingTheMainFileLeavesItsGlobalsAlone) {
+    const std::string path = tempPath("main.scad").string();
+    auto r = runShared("r = rands(0, 1, 1)[0]; function g() = r;\nme = import(\"" + path + "\");\necho(r == g());");
+    EXPECT_NE(lines(*r->log).find("ECHO: true"), std::string::npos) << lines(*r->log);
+}
+
+TEST(ImportLibrary, AFileUsedByMainAndByTheLibraryIsOneFile) {
+    const std::string x = writeFile("X.scad", "r = rands(0, 1, 1)[0]; function getr() = r;");
+    const std::string lib = writeFile("lib.scad", "use <" + x + ">\nfunction lr() = getr();");
+    auto r = run("use <" + x + ">\nL = import(\"" + lib + "\");\nX = import(\"" + x + "\");\n"
+                 "echo(getr() == L.fn.lr(), getr() == X.fn.getr());");
+    EXPECT_NE(lines(*r->log).find("ECHO: true, true"), std::string::npos) << lines(*r->log);
+}
+
+TEST(ImportLibrary, AValueMissWarns) {
+    const std::string lib = writeFile("lib.scad", kLib);
+    auto r = run("L = import(\"" + lib + "\");\nx = L.NOPE;\ny = L.val.NOPE2;\no = object(a = 1);\nz = o.nope;");
+    const std::string out = lines(*r->log);
+    EXPECT_NE(out.find("Ignoring unknown variable \"L.NOPE\""), std::string::npos) << out;
+    EXPECT_NE(out.find("Ignoring unknown variable \"L.val.NOPE2\""), std::string::npos) << out;
+    EXPECT_EQ(out.find("o.nope"), std::string::npos) << out;  // a plain object stays silent
+}
+
+TEST(ImportLibrary, DollarDefaultsDoNotDependOnAUseLine) {
+    const std::string lib = writeFile("lib.scad", "$mode = \"lib default\"; function mode() = $mode;");
+    const std::string used = writeFile("used.scad", "$umode = \"used\"; function umode() = $umode;");
+    auto r = run("use <" + lib + ">\nuse <" + used + ">\nL = import(\"" + lib + "\");\necho(L.mode(), is_undef(umode()));");
+    EXPECT_NE(lines(*r->log).find("ECHO: \"lib default\", true"), std::string::npos) << lines(*r->log);
 }

@@ -171,6 +171,7 @@ std::vector<std::unique_ptr<CSGNode>> Evaluator::resolveTreeImpl(const NodeList&
     libraryGlobals_.clear();
     importedLibraries_.clear();
     usesSelf_.clear();
+    libraryRoots_.clear();
     generatedNodeCount = 0;
     // Cleared here, not just guarded by inResolvePass_ below, so a host
     // that reuses one Evaluator across separate top-level resolveTree()/

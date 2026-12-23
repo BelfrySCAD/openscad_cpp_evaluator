@@ -677,7 +677,10 @@ public:
     // falls back into the object's fn/mod sub-object, then val; a plain read
     // falls back into val alone. The object's own key always comes first.
     enum class MemberUse { Value, Function, Module };
-    Value applyMemberAccess(const Value& obj, const std::string& member, MemberUse use = MemberUse::Value);
+    // `libraryMiss`, if given, is set when the key is found nowhere on an
+    // object that has val/fn/mod sections -- a library, or shaped like one.
+    Value applyMemberAccess(const Value& obj, const std::string& member, MemberUse use = MemberUse::Value,
+                            bool* libraryMiss = nullptr);
     // `self` (#1190): `v` bound to `receiver` if it is an unbound function or
     // module literal whose body uses `self`; anything else unchanged.
     Value bindSelf(const Value& v, const ObjectPtr& receiver);
@@ -1897,6 +1900,7 @@ private:
     std::optional<const Value*> fileGlobal(const oscad::Scope& fileRoot, const std::string& name);
     struct ImportedLibrary {
         oscad::ParsedProgram program;
+        std::vector<std::unique_ptr<oscad::ASTNode>> owned;  // when the shared parse could not be used
         ResolvedUseScopes scopes;
     };
     // Loaded during the run and dropped at the next one's start, with
@@ -1904,6 +1908,9 @@ private:
     // library while fileGlobal still holds a reference into libraryGlobals_.
     std::deque<ImportedLibrary> importedLibraries_;
     std::deque<UsedFileGlobals> libraryGlobals_;
+    // The roots of the files import() was called on, whichever way they
+    // were loaded: the files whose top-level $-values are defaults.
+    std::unordered_set<const oscad::Scope*> libraryRoots_;
     std::vector<UsedFileGlobals> usedFileGlobals_;
     std::unordered_map<const oscad::Scope*, EvalContext> usedFileCtx_;
     // The most recent statement-list ctx (evalChildren, enterUserCall,

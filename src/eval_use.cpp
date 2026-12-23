@@ -367,6 +367,7 @@ struct UseFile {
     std::vector<const oscad::ASTNode*> processed;      // what it is evaluated as: injected, then own
     std::unique_ptr<oscad::Scope> root;
     bool used = false;                                 // whether another file injects its declarations
+    oscad::Scope* preloadedRoot = nullptr;             // scoped already this run: shared, never rebuilt
 };
 
 bool isDeclaration(const oscad::ASTNode* n) {
@@ -383,13 +384,15 @@ bool isDeclaration(const oscad::ASTNode* n) {
 // every file's scopes back.
 ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& mainNodes, const std::string& mainFile,
                                   const std::function<void(const std::string&)>& logFn, oscad::ScopeTable& table,
-                                  ParseWarnings& parseWarnings) {
+                                  ParseWarnings& parseWarnings,
+                                  const std::vector<const UsedFileGlobals*>& preloaded = {}) {
     std::vector<UseFile> files;
     std::unordered_map<std::string, size_t> byPath;
     files.push_back(UseFile{mainFile, {}, {}, {}, {}, nullptr, false});
     byPath.emplace(normalPath(mainFile), 0);
 
     for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].preloadedRoot) continue;  // its own uses were resolved when it was loaded
         std::vector<const oscad::ASTNode*> nodesIn;
         if (i == 0) {
             nodesIn = mainNodes;
@@ -414,8 +417,15 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
                 const auto found = oscad::findLibraryFile(origin.empty() ? files[i].path : origin, useNode.filepath->val);
                 if (!found) continue;  // a missing file is silent, as in OpenSCAD
                 const std::string key = normalPath(*found);
+                const auto pre = std::find_if(preloaded.begin(), preloaded.end(),
+                                              [&](const UsedFileGlobals* g) { return g->path == key; });
                 if (const auto it = byPath.find(key); it != byPath.end()) {
                     j = it->second;
+                } else if (pre != preloaded.end()) {
+                    j = files.size();
+                    files.push_back(UseFile{*found, {}, (*pre)->own, {}, {}, nullptr, false,
+                                            const_cast<oscad::Scope*>((*pre)->root)});
+                    byPath.emplace(key, j);
                 } else {
                     auto ast = oscad::getASTFromFile(*found, /*includeComments=*/false, /*processIncludes=*/true);
                     j = files.size();
@@ -433,7 +443,7 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
             const std::string usedKey = normalPath(files[j].path);
             std::erase(warnings.uses, usedKey);
             warnings.uses.insert(warnings.uses.begin(), usedKey);
-            if (j == i || (j != 0 && files[j].ast.empty())) continue;  // itself, or an empty file: nothing to add
+            if (j == i || (j != 0 && files[j].ast.empty() && !files[j].preloadedRoot)) continue;  // itself, or an empty file: nothing to add
             // Each file once, at its last use: the order in which a name
             // defined by two used files is last defined stays the same.
             std::erase(files[i].uses, j);
@@ -447,6 +457,7 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
                 if (isDeclaration(n)) f.processed.push_back(n);
             files[j].used = true;
         }
+        if (f.preloadedRoot) continue;
         f.processed.insert(f.processed.end(), f.own.begin(), f.own.end());
         // buildScopesInto takes mutable nodes (scope-building writes each
         // node's scope); everything else here reads them as const.
@@ -461,14 +472,16 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
         oscad::ScopeTableScope recording(table);
         for (UseFile& f : files) {
             if (!f.used) continue;
+            oscad::Scope& root = f.preloadedRoot ? *f.preloadedRoot : *f.root;
             for (const oscad::ASTNode* n : f.own)
-                if (isDeclaration(n)) const_cast<oscad::ASTNode*>(n)->buildScope(*f.root);
+                if (isDeclaration(n)) const_cast<oscad::ASTNode*>(n)->buildScope(root);
         }
     }
 
     ResolvedUseScopes result;
     for (size_t i = 1; i < files.size(); ++i) {
         UseFile& f = files[i];
+        if (f.preloadedRoot) continue;  // listed already, by whoever loaded it
         UsedFileGlobals globals{f.root.get(), {}, {}, f.own, normalPath(f.path)};
         for (const oscad::ASTNode* n : f.own)
             if (n->kind() == oscad::NodeKind::Assignment) globals.assignments.push_back(n);
@@ -496,9 +509,10 @@ bool mentionsName(const oscad::ASTNode& node, const std::string& name) {
 }
 
 ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>& nodes, const std::string& path,
-                                       oscad::ScopeTable& table, const std::function<void(const std::string&)>& logFn) {
+                                       oscad::ScopeTable& table, const std::vector<const UsedFileGlobals*>& preloaded,
+                                       const std::function<void(const std::string&)>& logFn) {
     ParseWarnings parseWarnings;
-    ResolvedUseScopes result = resolveUseGraph(nodes, path, logFn, table, parseWarnings);
+    ResolvedUseScopes result = resolveUseGraph(nodes, path, logFn, table, parseWarnings, preloaded);
     if (logFn) {
         std::unordered_set<std::string> done;
         emitParseWarnings(normalPath(path), parseWarnings, done, logFn);

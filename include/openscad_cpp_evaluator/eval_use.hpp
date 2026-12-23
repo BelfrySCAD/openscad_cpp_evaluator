@@ -89,8 +89,12 @@ ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& own
 // evaluation, as resolveUseScopes does for the main file before it. The
 // library itself is the last entry of usedFileGlobals, its root `rootScope`.
 // The caller keeps the result and the nodes alive for the rest of the run.
+// `preloaded`: files this run has already scoped (used, or imported). One
+// the library uses is shared, never parsed and scoped again, so its globals
+// are the same values.
 ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>& nodes, const std::string& path,
-                                       oscad::ScopeTable& table, const std::function<void(const std::string&)>& logFn);
+                                       oscad::ScopeTable& table, const std::vector<const UsedFileGlobals*>& preloaded,
+                                       const std::function<void(const std::string&)>& logFn);
 
 // The key a file is known by: one file reached two ways is one file.
 std::string normalUsePath(const std::string& path);

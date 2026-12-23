@@ -2192,6 +2192,14 @@ BelfrySCAD #1190. `supported_feature("import-library")` and
   `importedLibraries_` owns the parses and scopes, `libraryGlobals_` lists
   them (a deque: an initializer can import while `fileGlobal` holds a
   reference), both cleared with `usedFileCtx_` at the next run's start.
+  **The shared parse is used only when none of its nodes is scoped yet** in
+  this run's table: when the main program includes the same file, or is this
+  file, those are the very same nodes, and scoping them again moved main's
+  own code into the library (and left table slots pointing at scopes freed
+  with the next run). Such a library is parsed again, owned
+  (`ImportedLibrary::owned`), so importing the main file gives a copy of it.
+  Files the library `use`s that this run has already loaded are shared, not
+  re-parsed (`resolveUseGraph`'s `preloaded`), so their globals are one value.
   A path already loaded this run by `use` or an import
   (`UsedFileGlobals::path`) is not loaded again, so globals are evaluated once
   by `fileGlobal` and two imports are equal.
@@ -2201,8 +2209,10 @@ BelfrySCAD #1190. `supported_feature("import-library")` and
 - **`$`-variables:** a `$`-name the caller never set, read by an imported
   library's own code, falls back to the library's top-level value
   (`libraryDollarDefault`, from `Op::LoadDyn` and `evalIdentifier`): BOSL2
-  asserts on `$tags_shown` otherwise. The library is the root of `ctx.scope`.
-  Libraries only, not `use`d files. The caller's value always wins.
+  asserts on `$tags_shown` otherwise. The library is the root of `ctx.scope`,
+  checked against `libraryRoots_` (the files import() was called on, however
+  they were loaded): not files a library merely `use`s. The caller's value
+  always wins.
 - **Shortcuts:** `applyMemberAccess(obj, key, MemberUse)`. `Value` (a plain
   read, `Op::Member` b=0): own key, then `val`. `Function` (`Op::Member` b=1,
   emitted for the callee of `obj.f(...)`): a function at the own key, then
@@ -2210,8 +2220,11 @@ BelfrySCAD #1190. `supported_feature("import-library")` and
   function still says so. `Module` (`Op::CallModuleValue` b=1, the receiver
   compiled into the module chunk and left on the stack, so a parameter or loop
   variable works): the same through `mod`. Structural, not keyed on `_type`.
-  `obj["k"]` is `Op::Index`, untouched. A miss names the dotted member
-  (`site.calleeName` is the member's source text).
+  `obj["k"]` is `Op::Index`, untouched. A call that misses names the dotted
+  member (`site.calleeName` is the member's source text). A plain read warns
+  `Ignoring unknown variable "L.NOPE"` only on an object with sections, or
+  from a section (`L.val.NOPE`, `Op::Member` b=2); `c` names the member.
+  Plain objects stay silent, as before.
 - **`self`:** `bindSelf`, applied to whatever `applyMemberAccess` returns. An
   unbound function or module **literal** whose body mentions `self`
   (`mentionsName`, the parse-warning walker, cached per node in `usesSelf_`)
@@ -2219,12 +2232,16 @@ BelfrySCAD #1190. `supported_feature("import-library")` and
   `capturedLet` binding `self` to the object read from. The body reads it as
   any free name; a parameter or local named `self` shadows it; a literal made
   inside the method captures it lexically, and is **not** rebound when read
-  off another object (its trail already has `self`). `object()` copies the
+  off another object: the level `bindSelf` opens is flagged
+  (`TrailView::bindsSelf`), and a closure is "made inside a method" when a
+  parent view of its captured trail carries the flag -- a walk of its lexical
+  nesting. A name lookup for `self` there was quadratic: it steps past every
+  other live binding. `object()` copies the
   raw stored literal, so a copy rebinds; a bound method is never rebound.
   `Closure::operator==` compares `self` by pointer. Named declarations and
   references are never bound. An unbound read warns with the standard
-  unknown-variable text plus a reason. ponytail: a global or `let()` named
-  `self` captured by a literal also stops it binding.
+  unknown-variable text plus a reason. A global named `self` is hidden inside
+  a literal read off an object, as any outer name is by a parameter.
 
 ## `profile_time()`
 
