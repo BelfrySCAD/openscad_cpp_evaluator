@@ -804,6 +804,14 @@ public:
                     // THAT naturally produces.
                     if (leftId) {
                         compileIdentifierLoad(leftId->name, leftId->position(), out, scope, /*warnIfUndef=*/false);
+                    } else if (n.left->kind() == NodeKind::PrimaryMember) {
+                        // `obj.f(x)`: the member read as a function callee
+                        // (b=1), so `lib.foo()` reaches lib.fn.foo (#1190).
+                        // Named in the warning when nothing is found.
+                        auto& m = static_cast<const oscad::PrimaryMember&>(*n.left);
+                        compileExpr(*m.left, out, scope);
+                        out.push_back({Op::Member, internName(m.member->name), 1, &m.position()});
+                        site.calleeName = m.toString();
                     } else {
                         compileExpr(*n.left, out, scope);
                     }
@@ -1795,6 +1803,15 @@ public:
             }
             case NodeKind::ModularCall: {
                 auto& call = static_cast<const oscad::ModularCall&>(stmt);
+                if (call.receiver) {
+                    // `lib.mod.shape(10);` (#1190): the object, then the
+                    // member read as a module callee by Op::CallModuleValue
+                    // (b=1, the object on the stack).
+                    CompileScope exprScope;
+                    compileIsolatedExpr(*call.receiver, out, exprScope);
+                    out.push_back({Op::CallModuleValue, internNativeStatement(&stmt), 1, &stmt.position()});
+                    return;
+                }
                 const oscad::Scope* lookupScope = scopeOf(stmt) ? scopeOf(stmt) : scope_;
                 const oscad::ASTNode* resolved = lookupScope ? lookupScope->lookupModule(call.name->name) : nullptr;
                 if (resolved && resolved->kind() == NodeKind::ModuleDeclaration) {

@@ -598,17 +598,37 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
     return Value{};
 }
 
-Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member) {
+Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, MemberUse use) {
     if (const ListPtr* l = std::get_if<ListPtr>(&obj); l && *l) {
         std::optional<int> idx = swizzleIndex(member);
         if (idx && static_cast<size_t>(*idx) < (*l)->items.size()) return (*l)->items[static_cast<size_t>(*idx)];
         return Value{};
     }
-    if (const ObjectPtr* o = std::get_if<ObjectPtr>(&obj); o && *o) {
-        if (const Value* v = (*o)->find(member)) return *v;
+    const ObjectPtr* o = std::get_if<ObjectPtr>(&obj);
+    if (!o || !*o) return Value{};
+    // Structural, not keyed on _type: any object with a val/fn/mod object
+    // gets the fallbacks, so a hand-built one with methods does too.
+    const auto inSection = [&](const char* section) -> const Value* {
+        const Value* s = (*o)->find(section);
+        const ObjectPtr* so = s ? std::get_if<ObjectPtr>(s) : nullptr;
+        return so && *so ? (*so)->find(member) : nullptr;
+    };
+    const auto isKind = [&](const Value* v) {
+        const ClosurePtr* c = v ? std::get_if<ClosurePtr>(v) : nullptr;
+        return c && *c && (*c)->isModule() == (use == MemberUse::Module);
+    };
+    const Value* own = (*o)->find(member);
+    if (use == MemberUse::Value) {
+        if (own) return *own;
+        if (const Value* v = inSection("val")) return *v;
         return Value{};
     }
-    return Value{};
+    if (isKind(own)) return *own;
+    if (const Value* v = inSection(use == MemberUse::Module ? "mod" : "fn")) return *v;
+    if (const Value* v = inSection("val"); isKind(v)) return *v;
+    // Nothing of the right kind: the own value, if any, so calling a module
+    // as a function still says so.
+    return own ? *own : Value{};
 }
 
 } // namespace oscadeval

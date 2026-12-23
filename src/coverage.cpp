@@ -54,6 +54,7 @@ public:
             case NodeKind::ModularCall: {
                 auto& c = static_cast<const oscad::ModularCall&>(n);
                 if (emitSelf) emit(&n, CoverageKind::Statement, arm);
+                if (c.receiver) expr(*c.receiver);
                 args(c.arguments);
                 statements(c.children);
                 break;

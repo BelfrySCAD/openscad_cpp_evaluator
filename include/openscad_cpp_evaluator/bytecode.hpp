@@ -57,7 +57,7 @@ enum class Op {
     LoadFreeNoWarn, // a = name pool index
     Range,          // pops step, pops end, pops start (pushed in that order); pushes applyRange(start, end, step)
     Index,          // pops idx, pops obj, pushes applyIndexAccess(obj, idx)
-    Member,         // a = name pool index (member name); pops obj, pushes applyMemberAccess(obj, name)
+    Member,         // a = name pool index (member name); pops obj, pushes applyMemberAccess(obj, name); b=1 reads it as a function callee
     UnaryOp,        // a = (int)oscad::NodeKind; pops 1, pushes applyUnaryOp
     BinaryOp,       // a = (int)oscad::NodeKind; pops 2, pushes applyBinaryOp
     Jump,           // a = target pc
@@ -240,7 +240,9 @@ enum class Op {
     // and no module of that name turned up at run time -- the call runs as
     // Op::CallModule's does, so recursion through a module value is as deep
     // as through a named one. Anything else (a builtin module value, an
-    // unknown name) is Op::NativeStatement exactly.
+    // unknown name) is Op::NativeStatement exactly. b=1: a member call
+    // `obj.m();` (#1190) -- the object is popped from the stack and m read
+    // from it as a module callee (Evaluator::MemberUse::Module).
     CallModuleValue,
 
     // -- Builtin-wrap compilation (closes the "NativeStatement gap" for ----

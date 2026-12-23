@@ -754,7 +754,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::Member: {
                     Value obj = std::move(f.stack.back());
                     f.stack.pop_back();
-                    f.stack.push_back(ev.applyMemberAccess(obj, f.chunk->names[static_cast<size_t>(ins.a)]));
+                    f.stack.push_back(ev.applyMemberAccess(obj, f.chunk->names[static_cast<size_t>(ins.a)],
+                                                           ins.b ? Evaluator::MemberUse::Function
+                                                                 : Evaluator::MemberUse::Value));
                     ++f.pc;
                     break;
                 }
@@ -1185,15 +1187,23 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*call) ? ctx.scopeOf(*call) : ctx.scope);
                     ev.checkDebug(*call, scopedCtx);
                     const std::string& name = call->name->name;
-                    // The compiler found neither a user module nor a
-                    // builtin by this name, so it is a variable holding a
-                    // module, or nothing.
-                    const Value v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                    Value v;
+                    if (ins.b) {
+                        // A member call: the object is on the stack.
+                        Value obj = std::move(f.stack.back());
+                        f.stack.pop_back();
+                        v = ev.applyMemberAccess(obj, name, Evaluator::MemberUse::Module);
+                    } else {
+                        // The compiler found neither a user module nor a
+                        // builtin by this name, so it is a variable holding a
+                        // module, or nothing.
+                        v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                    }
                     const ClosurePtr* mp = std::get_if<ClosurePtr>(&v);
                     const ClosurePtr m = mp && *mp && (*mp)->isModule() ? *mp : nullptr;
                     if (!m || !m->moduleDecl) {
                         if (m) ev.callBuiltinModuleValue(m->builtinModule, *call, scopedCtx);
-                        else ev.warnUnknownModule(name, *call);
+                        else ev.warnUnknownModule(call->receiver ? call->receiver->toString() + "." + name : name, *call);
                         ++f.pc;
                         break;
                     }

@@ -130,3 +130,66 @@ TEST(ImportLibrary, ASyntaxErrorIsAnImportError) {
         EXPECT_NE(std::string(e.what()).find("import: Syntax error in "), std::string::npos) << e.what();
     }
 }
+
+// -- Shortcuts --------------------------------------------------------------
+
+TEST(LibraryShortcuts, PositionPicksTheNamespace) {
+    const std::string lib = writeFile("lib.scad", kLib);
+    auto r = run("lib = import(\"" + lib + "\");\n"
+                 "echo(lib.box(3), lib.UP, lib[\"UP\"]);\n"
+                 "lib.box(2);\n"
+                 "lib.mod.box(1);\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: 6, [0, 0, 1], undef"), std::string::npos) << lines(*r->log);
+    ASSERT_EQ(r->bodies.size(), 2u);
+}
+
+TEST(LibraryShortcuts, OwnKeysComeFirst) {
+    const std::string lib = writeFile("lib.scad", kLib);
+    auto r = run("lib0 = import(\"" + lib + "\");\n"
+                 "lib = object(lib0, box=function(x) -x, UP=\"own\", shape=module() { sphere(1); });\n"
+                 "echo(lib.box(3), lib.UP, lib.fn.box(3));\n"
+                 "lib.box(2);\n"
+                 "lib.shape();\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: -3, \"own\", 6"), std::string::npos) << lines(*r->log);
+    // The own `box` is a function, so the statement call still finds lib.mod.box.
+    ASSERT_EQ(r->bodies.size(), 2u);
+}
+
+TEST(LibraryShortcuts, ValHoldsCallables) {
+    auto r = run("o = object(val=object(f=function(x) x+1, m=module() { cube(1); }));\n"
+                 "echo(o.f(1));\n"
+                 "o.m();\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: 2"), std::string::npos) << lines(*r->log);
+    ASSERT_EQ(r->bodies.size(), 1u);
+}
+
+TEST(LibraryShortcuts, AnObjectWithoutSectionsBehavesAsBefore) {
+    auto r = run("o = object(f=function(x) x*10, m=module(s) { cube(s); });\n"
+                 "echo(o.f(2), is_undef(o.nope));\n"
+                 "o.m(2);\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: 20, true"), std::string::npos) << lines(*r->log);
+    ASSERT_EQ(r->bodies.size(), 1u);
+    EXPECT_NEAR(r->bodies[0].body->Volume(), 8.0, 1e-9);
+}
+
+TEST(LibraryShortcuts, AMissNamesTheMember) {
+    const std::string lib = writeFile("lib.scad", kLib);
+    auto r = run("lib = import(\"" + lib + "\");\n"
+                 "x = lib.nope(1);\n"
+                 "lib.mod.nope();\n"
+                 "y = lib.mod.box(1);\n");
+    const std::string out = lines(*r->log);
+    EXPECT_NE(out.find("Ignoring unknown function 'lib.nope'"), std::string::npos) << out;
+    EXPECT_NE(out.find("Ignoring unknown module 'lib.mod.nope'"), std::string::npos) << out;
+    EXPECT_NE(out.find("A module cannot be called as a function"), std::string::npos) << out;
+}
+
+TEST(LibraryShortcuts, ReceiverFromAParameterAndALoop) {
+    auto r = run("module drawAll(objs) for (o = objs) o.m();\n"
+                 "function callIt(o) = o.f(1);\n"
+                 "a = object(m=module() { cube(1); }, f=function(x) x+1);\n"
+                 "drawAll([a, a]);\n"
+                 "echo(callIt(a), let(b = a) b.f(5));\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: 2, 6"), std::string::npos) << lines(*r->log);
+    ASSERT_EQ(r->bodies.size(), 2u);
+}

@@ -775,7 +775,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
 bool Evaluator::isSeparatingChildrenCall(const oscad::ASTNode& stmt) {
     if (stmt.kind() != oscad::NodeKind::ModularCall) return false;
     const auto& call = static_cast<const oscad::ModularCall&>(stmt);
-    if (!call.name || call.name->name != "children") return false;
+    if (!call.name || call.receiver || call.name->name != "children") return false;
     size_t positional = 0;
     for (const auto& arg : call.arguments) {
         if (arg->kind() == oscad::NodeKind::NamedArgument) {

@@ -672,7 +672,12 @@ public:
     Value applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value& b, const oscad::Position& pos);
     Value applyUnaryOp(oscad::NodeKind kind, const Value& v, const oscad::Position& pos);
     Value applyIndexAccess(const Value& obj, const Value& idx);
-    Value applyMemberAccess(const Value& obj, const std::string& member);
+    // What a member is read for (#1190): a plain read, or the callee of a
+    // function or module call. A call prefers a value of its own kind and
+    // falls back into the object's fn/mod sub-object, then val; a plain read
+    // falls back into val alone. The object's own key always comes first.
+    enum class MemberUse { Value, Function, Module };
+    Value applyMemberAccess(const Value& obj, const std::string& member, MemberUse use = MemberUse::Value);
     // `implicitStep` is the RangeLiteral's own flag: true when the source
     // wrote `[a:b]` and the parser supplied the 1.0. It only affects whether
     // the backwards-range warning fires; the resulting value is the same

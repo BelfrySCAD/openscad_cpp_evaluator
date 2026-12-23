@@ -201,7 +201,10 @@ struct ParseScan {
                 return;
             }
             case NodeKind::ListComprehension: all(static_cast<const oscad::ListComprehension&>(*n).elements); return;
-            case NodeKind::ModularCall: argsChildren<oscad::ModularCall>(*n); return;
+            case NodeKind::ModularCall:
+                node(static_cast<const oscad::ModularCall&>(*n).receiver.get());
+                argsChildren<oscad::ModularCall>(*n);
+                return;
             case NodeKind::ModularFor: {
                 const auto& f = static_cast<const oscad::ModularFor&>(*n);
                 assignments(f.assignments);
