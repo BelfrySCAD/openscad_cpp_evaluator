@@ -2165,6 +2165,67 @@ children(); };` is a module literal. BelfrySCAD #1190.
   so ManifoldCache keys the builtin nodes it builds, never the module value.
   `EachLiteralDrawsItsOwnBody` guards it.
 
+## Libraries as objects: `lib = import("lib.scad")`, and `self`
+
+`b = import("BOSL2/std.scad");` is `object(_type="lib", val=..., fn=..., mod=...)`:
+the library's variables, function references and module references, so
+BOSL2's 226 names that are both a function and a module never collide.
+`b.cuboid(10);` and `b.cyl(h=1, r=1)` pick the namespace by position.
+BelfrySCAD #1190. `supported_feature("import-library")` and
+`supported_feature("self")` are 1. Tests: `tests/test_import_library.cpp`
+(`ImportLibrary`, `LibraryShortcuts`, `Self`); the parser's
+`MemberModularCall` tests cover the syntax.
+
+- **Parser:** a statement `NAME ("." NAME)+ "(" args ")" child_statement` is a
+  `ModularCall` whose `receiver` is the dotted chain as Identifier/PrimaryMember
+  nodes and whose `name` is the member key. Names only (`f().g();` does not
+  parse). **Anything that reads `ModularCall::name` as a module name must
+  check `receiver` first**: `isSeparatingChildrenCall`,
+  `childStatementPositions`, coverage and the parse-warning walker do.
+- **Loading:** `import()` of a `.scad` (`Evaluator::importLibrary`) loads the
+  file **during the run** with `getProgramFromFile` (the shared parse cache)
+  and `resolveLibraryScopes`, which runs `resolveUseGraph` for it into the
+  **run's own ScopeTable** (`scopeTable_`), so the library's bodies resolve
+  names in their own file. No pre-pass: the table is writable and nothing
+  looks a library node's scope up before the import runs. A path not found
+  beside the script is looked up as `use` finds one (`findLibraryFile`).
+  `importedLibraries_` owns the parses and scopes, `libraryGlobals_` lists
+  them (a deque: an initializer can import while `fileGlobal` holds a
+  reference), both cleared with `usedFileCtx_` at the next run's start.
+  A path already loaded this run by `use` or an import
+  (`UsedFileGlobals::path`) is not loaded again, so globals are evaluated once
+  by `fileGlobal` and two imports are equal.
+- **Exports:** `UsedFileGlobals::own`, the file's top level after includes,
+  never what it `use`s; `$`-names never, `_`-names only with `privates=true`.
+  Duplicates keep their first place and last definition.
+- **`$`-variables:** a `$`-name the caller never set, read by an imported
+  library's own code, falls back to the library's top-level value
+  (`libraryDollarDefault`, from `Op::LoadDyn` and `evalIdentifier`): BOSL2
+  asserts on `$tags_shown` otherwise. The library is the root of `ctx.scope`.
+  Libraries only, not `use`d files. The caller's value always wins.
+- **Shortcuts:** `applyMemberAccess(obj, key, MemberUse)`. `Value` (a plain
+  read, `Op::Member` b=0): own key, then `val`. `Function` (`Op::Member` b=1,
+  emitted for the callee of `obj.f(...)`): a function at the own key, then
+  `fn`, then a function in `val`, else the own value so calling a module as a
+  function still says so. `Module` (`Op::CallModuleValue` b=1, the receiver
+  compiled into the module chunk and left on the stack, so a parameter or loop
+  variable works): the same through `mod`. Structural, not keyed on `_type`.
+  `obj["k"]` is `Op::Index`, untouched. A miss names the dotted member
+  (`site.calleeName` is the member's source text).
+- **`self`:** `bindSelf`, applied to whatever `applyMemberAccess` returns. An
+  unbound function or module **literal** whose body mentions `self`
+  (`mentionsName`, the parse-warning walker, cached per node in `usesSelf_`)
+  comes back as a copy with `Closure::self` set and a child level of its
+  `capturedLet` binding `self` to the object read from. The body reads it as
+  any free name; a parameter or local named `self` shadows it; a literal made
+  inside the method captures it lexically, and is **not** rebound when read
+  off another object (its trail already has `self`). `object()` copies the
+  raw stored literal, so a copy rebinds; a bound method is never rebound.
+  `Closure::operator==` compares `self` by pointer. Named declarations and
+  references are never bound. An unbound read warns with the standard
+  unknown-variable text plus a reason. ponytail: a global or `let()` named
+  `self` captured by a literal also stops it binding.
+
 ## `profile_time()`
 
 `profile_time([label]) { ... }` prints `PROFILE: label: T ms (script S ms, geometry G ms)`;
