@@ -34,10 +34,17 @@ jobs:
             name: manylinux-x86_64
           - runner: ubuntu-24.04-arm
             name: manylinux-aarch64
-          # Pinned: on 2026-12-23 macos-latest got no runner three times in a
-          # row for v1.73.0 (cancelled after 15 min, no step run).
-          - runner: macos-15
+          # Cross-compiled on the Intel runner, like Windows ARM64 below: on
+          # 2026-12-23 GitHub had no macOS arm64 runners to give ("Due to
+          # capacity constraints..."), and v1.73.0's job was cancelled
+          # unstarted four times, on macos-latest and macos-15. bison and
+          # flex are host tools, so nothing else changes. cibuildwheel skips
+          # CIBW_TEST_COMMAND for it (an x86_64 host cannot run an arm64
+          # wheel): run tests/test_python_bindings.py against the artifact
+          # on an Apple Silicon Mac before a release publishes it.
+          - runner: macos-15-intel
             name: macos-arm64
+            macos_archs: arm64
           - runner: macos-15-intel
             name: macos-x86_64
           # Two Windows jobs, one per architecture, both on the x86_64 runner
@@ -76,6 +83,7 @@ jobs:
           # emulate it. cibuildwheel skips CIBW_TEST_COMMAND for the
           # cross-compiled wheel, since an x86_64 host cannot run it.
           CIBW_ARCHS_WINDOWS: ${{ matrix.archs }}
+          CIBW_ARCHS_MACOS: ${{ matrix.macos_archs || 'auto' }}
           # delvewheel vendors the MSVC runtime into the wheel, but on an
           # x86_64 host it can only find the x86_64 copy -- repairing the
           # cross-built ARM64 wheel died with "Unable to find library:
