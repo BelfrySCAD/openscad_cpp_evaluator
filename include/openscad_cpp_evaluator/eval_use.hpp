@@ -95,6 +95,10 @@ ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>&
 // The key a file is known by: one file reached two ways is one file.
 std::string normalUsePath(const std::string& path);
 
+// Whether an identifier spelled `name` appears anywhere under `node`,
+// nested literals included -- what decides that a literal uses `self`.
+bool mentionsName(const oscad::ASTNode& node, const std::string& name);
+
 // The warnings OpenSCAD gives while parsing the statement list `nodes` --
 // undefined string escapes and reassignments, at the top level and in every
 // nested body, whether or not that code ever runs -- in its order, appended

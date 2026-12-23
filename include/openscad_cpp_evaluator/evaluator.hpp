@@ -678,6 +678,12 @@ public:
     // falls back into val alone. The object's own key always comes first.
     enum class MemberUse { Value, Function, Module };
     Value applyMemberAccess(const Value& obj, const std::string& member, MemberUse use = MemberUse::Value);
+    // `self` (#1190): `v` bound to `receiver` if it is an unbound function or
+    // module literal whose body uses `self`; anything else unchanged.
+    Value bindSelf(const Value& v, const ObjectPtr& receiver);
+    // Whether each literal read off an object uses `self`, so the AST is
+    // walked once per literal per run. Cleared with the run.
+    std::unordered_map<const oscad::ASTNode*, bool> usesSelf_;
     // `implicitStep` is the RangeLiteral's own flag: true when the source
     // wrote `[a:b]` and the parser supplied the 1.0. It only affects whether
     // the backwards-range warning fires; the resulting value is the same

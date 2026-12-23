@@ -44,6 +44,10 @@ using oscad::NodeKind;
 struct ParseScan {
     std::vector<std::pair<const oscad::StringLiteral*, int>> found;
     std::vector<Reassignment> reassigned;
+    // mentionsName's question instead of the warnings: whether an
+    // identifier spelled `name` appears anywhere under the node.
+    const std::string* name = nullptr;
+    bool mentioned = false;
 
     template <typename List>
     void all(const List& list) {
@@ -51,7 +55,7 @@ struct ParseScan {
     }
     template <typename List>
     void stmts(const List& list) {
-        if (list.size() >= 2) {
+        if (!name && list.size() >= 2) {
             std::vector<const ASTNode*> raw;
             raw.reserve(list.size());
             for (const auto& c : list) raw.push_back(c.get());
@@ -84,9 +88,13 @@ struct ParseScan {
     }
 
     void node(const ASTNode* n) {
-        if (!n) return;
+        if (!n || mentioned) return;
         switch (n->kind()) {
+            case NodeKind::Identifier:
+                if (name && static_cast<const oscad::Identifier&>(*n).name == *name) mentioned = true;
+                return;
             case NodeKind::StringLiteral: {
+                if (name) return;
                 const auto& lit = static_cast<const oscad::StringLiteral&>(*n);
                 if (lit.val.find('\\') == std::string::npos) return;
                 int count = 0;
@@ -479,6 +487,13 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
 } // namespace
 
 std::string normalUsePath(const std::string& path) { return normalPath(path); }
+
+bool mentionsName(const oscad::ASTNode& node, const std::string& name) {
+    ParseScan scan;
+    scan.name = &name;
+    scan.node(&node);
+    return scan.mentioned;
+}
 
 ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>& nodes, const std::string& path,
                                        oscad::ScopeTable& table, const std::function<void(const std::string&)>& logFn) {

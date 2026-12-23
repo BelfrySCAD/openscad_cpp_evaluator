@@ -193,3 +193,114 @@ TEST(LibraryShortcuts, ReceiverFromAParameterAndALoop) {
     EXPECT_NE(lines(*r->log).find("ECHO: 2, 6"), std::string::npos) << lines(*r->log);
     ASSERT_EQ(r->bodies.size(), 2u);
 }
+
+// -- self -------------------------------------------------------------------
+
+namespace {
+std::string echoes(const std::string& src) {
+    auto r = run(src);
+    return lines(*r->log);
+}
+} // namespace
+
+TEST(Self, FunctionalUpdateChains) {
+    const std::string out = echoes(
+        "o = object(_type=\"incr\", x=0, incr=function(y=1) object(self, x=self.x+y));\n"
+        "o2 = o.incr(); o3 = o.incr().incr(); o4 = o3.incr(10);\n"
+        "echo(o2.x, o3.x, o4.x, o4._type);\n");
+    EXPECT_NE(out.find("ECHO: 1, 2, 12, \"incr\""), std::string::npos) << out;
+}
+
+TEST(Self, ADetachedMethodKeepsItsObject) {
+    auto r = run("c = object(r=2, area=function() self.r*self.r, draw=module(h) { cylinder(r=self.r, h=h); });\n"
+                 "a = c.area; d = c.draw;\n"
+                 "echo(a());\n"
+                 "d(1);\n");
+    EXPECT_NE(lines(*r->log).find("ECHO: 4"), std::string::npos) << lines(*r->log);
+    ASSERT_EQ(r->bodies.size(), 1u);
+}
+
+TEST(Self, ACopyRebinds) {
+    const std::string out = echoes(
+        "c = object(r=2, area=function() self.r*self.r);\n"
+        "echo(object(c, r=3).area(), c.area());\n");
+    EXPECT_NE(out.find("ECHO: 9, 4"), std::string::npos) << out;
+}
+
+TEST(Self, ABoundMethodStaysBound) {
+    const std::string out = echoes(
+        "c = object(r=2, area=function() self.r*self.r);\n"
+        "k = object(r=5, m=c.area);\n"
+        "echo(k.m());\n");
+    EXPECT_NE(out.find("ECHO: 4"), std::string::npos) << out;
+}
+
+TEST(Self, BracketsAreRaw) {
+    const std::string out = echoes(
+        "c = object(r=2, area=function() self.r*self.r);\n"
+        "f = c[\"area\"];\n"
+        "echo(is_undef(f()));\n");
+    EXPECT_NE(out.find("Ignoring unknown variable \"self\": a function or module literal has self only when read from an object"),
+              std::string::npos) << out;
+    EXPECT_NE(out.find("ECHO: true"), std::string::npos) << out;
+}
+
+TEST(Self, Equality) {
+    const std::string out = echoes(
+        "c = object(r=2, area=function() self.r, plain=function() 1);\n"
+        "d = object(c);\n"
+        "echo(c.area == c.area, c.area == d.area, c.plain == d.plain, c.plain == c[\"plain\"], c.area == c[\"area\"]);\n");
+    EXPECT_NE(out.find("ECHO: true, false, true, true, false"), std::string::npos) << out;
+}
+
+TEST(Self, TheReceiverIsTheObjectReadFrom) {
+    const std::string out = echoes(
+        "lib = object(tag=\"outer\", val=object(tag=\"inner\", who=function() self.tag));\n"
+        "echo(lib.who(), lib.val.who());\n");
+    EXPECT_NE(out.find("ECHO: \"outer\", \"inner\""), std::string::npos) << out;
+}
+
+TEST(Self, NestedLiteralsCaptureLexically) {
+    const std::string out = echoes(
+        "c = object(r=2, adder=function() function(y) self.r + y);\n"
+        "other = object(r=100, f=c.adder());\n"
+        "echo(c.adder()(1), other.f(1));\n");
+    EXPECT_NE(out.find("ECHO: 3, 3"), std::string::npos) << out;
+}
+
+TEST(Self, ChildrenSeeTheCallersSelf) {
+    auto r = run("inner = object(s=1, wrap=module() { echo(\"in\", self.s); children(); });\n"
+                 "outer = object(s=2, go=module() { inner.wrap() echo(\"child\", self.s); });\n"
+                 "outer.go();\n");
+    const std::string out = lines(*r->log);
+    EXPECT_NE(out.find("ECHO: \"in\", 1"), std::string::npos) << out;
+    EXPECT_NE(out.find("ECHO: \"child\", 2"), std::string::npos) << out;
+}
+
+TEST(Self, ALocalNamedSelfShadowsIt) {
+    const std::string out = echoes(
+        "c = object(r=2, f=function(self) self, g=function() let(self = 7) self);\n"
+        "echo(c.f(5), c.g());\n");
+    EXPECT_NE(out.find("ECHO: 5, 7"), std::string::npos) << out;
+}
+
+TEST(Self, RecursionThroughSelf) {
+    const std::string out = echoes(
+        "m = object(fact=function(n) n <= 1 ? 1 : n * self.fact(n - 1));\n"
+        "echo(m.fact(5));\n");
+    EXPECT_NE(out.find("ECHO: 120"), std::string::npos) << out;
+}
+
+TEST(Self, NamedDeclarationsAndPlainLiteralsAreUnchanged) {
+    const std::string out = echoes(
+        "function f() = 1;\n"
+        "g = function(x) x;\n"
+        "o = object(f=function_ref(\"f\"), g=g);\n"
+        "echo(o.f == function_ref(\"f\"), o.g == g, is_function(o.g));\n");
+    EXPECT_NE(out.find("ECHO: true, true, true"), std::string::npos) << out;
+}
+
+TEST(Self, IsAnOrdinaryNameOutsideALiteral) {
+    const std::string out = echoes("self = 3; echo(self);\n");
+    EXPECT_NE(out.find("ECHO: 3"), std::string::npos) << out;
+}

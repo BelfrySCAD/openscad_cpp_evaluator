@@ -194,7 +194,11 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
 
     const oscad::ASTNode* decl = ctx.scope->lookupVariable(name);
     if (decl == nullptr) {
-        if (warnIfUndef) warn("Ignoring unknown variable \"" + name + "\"", position);
+        if (warnIfUndef && name == "self")
+            warn("Ignoring unknown variable \"self\": a function or module literal has self only when read from an object",
+                 position);
+        else if (warnIfUndef)
+            warn("Ignoring unknown variable \"" + name + "\"", position);
         return Value{};
     }
     if (decl->kind() == oscad::NodeKind::ParameterDeclaration) return Value{};
@@ -618,17 +622,45 @@ Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, 
         return c && *c && (*c)->isModule() == (use == MemberUse::Module);
     };
     const Value* own = (*o)->find(member);
+    // The receiver is the object read from, as written, even when the value
+    // came out of one of its sections.
     if (use == MemberUse::Value) {
-        if (own) return *own;
-        if (const Value* v = inSection("val")) return *v;
+        if (own) return bindSelf(*own, *o);
+        if (const Value* v = inSection("val")) return bindSelf(*v, *o);
         return Value{};
     }
-    if (isKind(own)) return *own;
-    if (const Value* v = inSection(use == MemberUse::Module ? "mod" : "fn")) return *v;
-    if (const Value* v = inSection("val"); isKind(v)) return *v;
+    if (isKind(own)) return bindSelf(*own, *o);
+    if (const Value* v = inSection(use == MemberUse::Module ? "mod" : "fn")) return bindSelf(*v, *o);
+    if (const Value* v = inSection("val"); isKind(v)) return bindSelf(*v, *o);
     // Nothing of the right kind: the own value, if any, so calling a module
     // as a function still says so.
-    return own ? *own : Value{};
+    return own ? bindSelf(*own, *o) : Value{};
+}
+
+Value Evaluator::bindSelf(const Value& v, const ObjectPtr& receiver) {
+    const ClosurePtr* cp = std::get_if<ClosurePtr>(&v);
+    if (!cp || !*cp || (*cp)->self) return v;  // a bound method stays bound
+    const Closure& c = **cp;
+    const oscad::ASTNode* literal = c.node ? static_cast<const oscad::ASTNode*>(c.node)
+                                           : static_cast<const oscad::ASTNode*>(c.moduleLiteral);
+    if (!literal) return v;  // a named declaration never binds self
+    // Made inside a method, it already has that method's self, lexically.
+    // ponytail: a global or let() named self, captured, counts too -- such a
+    // literal never binds; tell the two apart if anyone needs both.
+    if (c.capturedLet && capturedLetTrail(c)->find("self")) return v;
+    auto [it, fresh] = usesSelf_.emplace(literal, false);
+    if (fresh) it->second = mentionsName(*literal, "self");
+    if (!it->second) return v;
+    // Bound as one more captured variable, a level above the literal's own
+    // captures: the body reads a free `self` from there, a parameter or
+    // local named self shadows it, and a literal nested in the body
+    // captures it lexically, as it captures anything else.
+    Closure bound = c;
+    auto trail = c.capturedLet ? capturedLetTrail(c)->openChild(/*isolate=*/false) : TrailView<Value>::makeRoot();
+    trail->set("self", Value{receiver});
+    bound.capturedLet = trail;
+    bound.self = receiver;
+    return Value{std::make_shared<const Closure>(std::move(bound))};
 }
 
 } // namespace oscadeval
