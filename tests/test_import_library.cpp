@@ -25,7 +25,7 @@ void setEnv(const char* k, const std::string& v) { setenv(k, v.c_str(), 1); }
 std::string writeFile(const std::string& name, const std::string& content) {
     const auto p = tempPath(name);
     std::ofstream(p) << content;
-    return p.string();
+    return p.generic_string();  // forward slashes: it goes inside .scad string literals
 }
 
 struct Run {
@@ -339,7 +339,7 @@ TEST(ImportLibrary, FoundInTheLibrariesFolder) {
     const auto dir = tempPath("libs");
     std::filesystem::create_directories(dir / "mylib");
     std::ofstream(dir / "mylib" / "lib.scad") << kLib;
-    setEnv("OPENSCADPATH", dir.string());
+    setEnv("OPENSCADPATH", dir.generic_string());
     auto r = run("lib = import(\"mylib/lib.scad\"); echo(lib.fn.box(1));");
     setEnv("OPENSCADPATH", "");
     EXPECT_NE(lines(*r->log).find("ECHO: 2"), std::string::npos) << lines(*r->log);
@@ -374,7 +374,7 @@ TEST(ImportLibrary, SharedIncludesKeepTheMainFilesScope) {
 }
 
 TEST(ImportLibrary, ImportingTheMainFileLeavesItsGlobalsAlone) {
-    const std::string path = tempPath("main.scad").string();
+    const std::string path = tempPath("main.scad").generic_string();
     auto r = runShared("r = rands(0, 1, 1)[0]; function g() = r;\nme = import(\"" + path + "\");\necho(r == g());");
     EXPECT_NE(lines(*r->log).find("ECHO: true"), std::string::npos) << lines(*r->log);
 }
