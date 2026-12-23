@@ -38,6 +38,7 @@ add_executable(oscad_eval_tests
   test_zip_stored.cpp
   test_include_cache.cpp
   test_use.cpp
+  test_import_library.cpp
   test_coverage.cpp
   test_extrude_roof.cpp
   test_undef_args.cpp

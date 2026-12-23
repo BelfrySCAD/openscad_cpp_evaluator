@@ -168,6 +168,10 @@ std::vector<std::unique_ptr<CSGNode>> Evaluator::resolveTreeImpl(const NodeList&
     rootCtx_ = &ctx;
     lastCtx_ = &ctx;
     usedFileCtx_.clear();
+    libraryGlobals_.clear();
+    importedLibraries_.clear();
+    usesSelf_.clear();
+    libraryRoots_.clear();
     generatedNodeCount = 0;
     // Cleared here, not just guarded by inResolvePass_ below, so a host
     // that reuses one Evaluator across separate top-level resolveTree()/
@@ -256,10 +260,12 @@ std::vector<ColoredBody> Evaluator::evaluateImpl(const NodeList& nodes, EvalCont
         roots.reserve(nodes.size());
         for (const auto& n : nodes) roots.push_back(&*n);
         std::vector<const oscad::ASTNode*> extra;
-        for (const UsedFileGlobals& g : usedFileGlobals_) {
+        auto addFile = [&](const UsedFileGlobals& g) {
             extra.insert(extra.end(), g.assignments.begin(), g.assignments.end());
             roots.insert(roots.end(), g.declarations.begin(), g.declarations.end());  // merged by position
-        }
+        };
+        for (const UsedFileGlobals& g : usedFileGlobals_) addFile(g);
+        for (const UsedFileGlobals& g : libraryGlobals_) addFile(g);
         coverageResult = buildCoverageResult(roots, extra, coverageRecorder_);
     }
 

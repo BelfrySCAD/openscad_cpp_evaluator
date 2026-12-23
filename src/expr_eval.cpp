@@ -176,6 +176,7 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
         // exists only for plain identifiers.
         const Value* v = ctx.dyn->find(name);
         if (v) return *v;
+        if (const Value* d = libraryDollarDefault(name, ctx)) return *d;
         // Warns like any other unknown name. This used to return silently
         // for EVERY $-read, on the strength of BOSL2's get_slop() --
         // `is_undef($slop) ? 0 : $slop` with $slop never assigned -- being
@@ -194,7 +195,11 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
 
     const oscad::ASTNode* decl = ctx.scope->lookupVariable(name);
     if (decl == nullptr) {
-        if (warnIfUndef) warn("Ignoring unknown variable \"" + name + "\"", position);
+        if (warnIfUndef && name == "self")
+            warn("Ignoring unknown variable \"self\": a function or module literal has self only when read from an object",
+                 position);
+        else if (warnIfUndef)
+            warn("Ignoring unknown variable \"" + name + "\"", position);
         return Value{};
     }
     if (decl->kind() == oscad::NodeKind::ParameterDeclaration) return Value{};
@@ -221,6 +226,9 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
         for (const UsedFileGlobals& g : usedFileGlobals_) {
             if (g.root == &fileRoot) { globals = &g; break; }
         }
+        for (const UsedFileGlobals& g : libraryGlobals_) {
+            if (!globals && g.root == &fileRoot) globals = &g;
+        }
         if (!globals) return std::nullopt;
         // Reference, not iterator: a global's initializer can call a function
         // from ANOTHER used file, whose first read inserts here too, and a
@@ -235,6 +243,99 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
         return fctx.let_->find(name);
     }
     return it->second.let_->find(name);
+}
+
+const Value* Evaluator::libraryDollarDefault(const std::string& name, const EvalContext& ctx) {
+    if (libraryRoots_.empty()) return nullptr;
+    const oscad::Scope* root = ctx.scope;
+    while (root && root->parent()) root = root->parent();
+    if (!root || !libraryRoots_.count(root)) return nullptr;
+    fileGlobal(*root, name);  // evaluates the file's globals, once
+    const auto it = usedFileCtx_.find(root);
+    return it == usedFileCtx_.end() ? nullptr : it->second.dyn->find(name);
+}
+
+Value Evaluator::importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node) {
+    const std::string key = normalUsePath(path);
+    const UsedFileGlobals* lib = nullptr;
+    for (const UsedFileGlobals& g : usedFileGlobals_)
+        if (g.path == key) { lib = &g; break; }
+    for (const UsedFileGlobals& g : libraryGlobals_)
+        if (!lib && g.path == key) lib = &g;
+    if (!lib) {
+        // The run's own table, which this run alone writes: the library's
+        // nodes get their scopes the way `use`d files got theirs before the
+        // run, or its bodies would run in the caller's scope.
+        auto* table = const_cast<oscad::ScopeTable*>(scopeTable_);
+        if (!table || !rootCtx_) error("import: a library can only be imported while a script runs", node);
+        ImportedLibrary loaded{oscad::getProgramFromFile(path), {}, {}};
+        std::vector<const oscad::ASTNode*> nodes = loaded.program.nodes;
+        // The shared parse hands back the very nodes the main program holds
+        // when it includes the same file (or is this file): scoping them
+        // again would move main's own code into the library. Such a library
+        // gets a parse of its own instead.
+        if (std::any_of(nodes.begin(), nodes.end(), [&](const oscad::ASTNode* n) { return table->get(*n); })) {
+            loaded.program = {};
+            loaded.owned = oscad::getASTFromFile(path, /*includeComments=*/false, /*processIncludes=*/true);
+            nodes.clear();
+            for (const auto& n : loaded.owned) nodes.push_back(n.get());
+        }
+        std::vector<const UsedFileGlobals*> preloaded;
+        for (const UsedFileGlobals& g : usedFileGlobals_) preloaded.push_back(&g);
+        for (const UsedFileGlobals& g : libraryGlobals_) preloaded.push_back(&g);
+        loaded.scopes = resolveLibraryScopes(nodes, path, *table, preloaded,
+                                             [this](const std::string& line) { if (echoFn_) echoFn_(line); });
+        ImportedLibrary& kept = importedLibraries_.emplace_back(std::move(loaded));
+        for (const UsedFileGlobals& g : kept.scopes.usedFileGlobals) libraryGlobals_.push_back(g);
+        lib = &libraryGlobals_.back();
+    }
+    libraryRoots_.insert(lib->root);
+
+    // Source order; a name defined twice keeps its first place and its last
+    // definition, as top-level assignments do.
+    struct Section {
+        std::vector<std::pair<std::string, Value>> items;
+        std::unordered_map<std::string, size_t> at;
+        void put(const std::string& k, Value v) {
+            if (auto [it, fresh] = at.emplace(k, items.size()); !fresh) items[it->second].second = std::move(v);
+            else items.emplace_back(k, std::move(v));
+        }
+        Value done() { return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})}; }
+    } val, fn, mod;
+    const auto exported = [&](const std::string& n) {
+        return !n.empty() && n[0] != '$' && (privates || n[0] != '_');
+    };
+    for (const oscad::ASTNode* n : lib->own) {
+        switch (n->kind()) {
+            case oscad::NodeKind::Assignment: {
+                const std::string& name = static_cast<const oscad::Assignment&>(*n).name->name;
+                if (!exported(name)) break;
+                const std::optional<const Value*> v = fileGlobal(*lib->root, name);
+                val.put(name, v && *v ? **v : Value{});
+                break;
+            }
+            case oscad::NodeKind::FunctionDeclaration: {
+                const std::string& name = static_cast<const oscad::FunctionDeclaration&>(*n).name->name;
+                if (!exported(name)) break;
+                if (ClosurePtr ref = functionReference(name, lib->root)) fn.put(name, Value{std::move(ref)});
+                break;
+            }
+            case oscad::NodeKind::ModuleDeclaration: {
+                const std::string& name = static_cast<const oscad::ModuleDeclaration&>(*n).name->name;
+                if (!exported(name)) break;
+                if (ClosurePtr ref = moduleReference(name, lib->root)) mod.put(name, Value{std::move(ref)});
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    std::vector<std::pair<std::string, Value>> items;
+    items.emplace_back("_type", Value{SharedString("lib")});
+    items.emplace_back("val", val.done());
+    items.emplace_back("fn", fn.done());
+    items.emplace_back("mod", mod.done());
+    return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})};
 }
 
 // -- List comprehensions ----------------------------------------------
@@ -527,17 +628,70 @@ Value Evaluator::applyIndexAccess(const Value& obj, const Value& idx) {
     return Value{};
 }
 
-Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member) {
+Value Evaluator::applyMemberAccess(const Value& obj, const std::string& member, MemberUse use, bool* libraryMiss) {
     if (const ListPtr* l = std::get_if<ListPtr>(&obj); l && *l) {
         std::optional<int> idx = swizzleIndex(member);
         if (idx && static_cast<size_t>(*idx) < (*l)->items.size()) return (*l)->items[static_cast<size_t>(*idx)];
         return Value{};
     }
-    if (const ObjectPtr* o = std::get_if<ObjectPtr>(&obj); o && *o) {
-        if (const Value* v = (*o)->find(member)) return *v;
+    const ObjectPtr* o = std::get_if<ObjectPtr>(&obj);
+    if (!o || !*o) return Value{};
+    // Structural, not keyed on _type: any object with a val/fn/mod object
+    // gets the fallbacks, so a hand-built one with methods does too.
+    const auto inSection = [&](const char* section) -> const Value* {
+        const Value* s = (*o)->find(section);
+        const ObjectPtr* so = s ? std::get_if<ObjectPtr>(s) : nullptr;
+        return so && *so ? (*so)->find(member) : nullptr;
+    };
+    const auto isKind = [&](const Value* v) {
+        const ClosurePtr* c = v ? std::get_if<ClosurePtr>(v) : nullptr;
+        return c && *c && (*c)->isModule() == (use == MemberUse::Module);
+    };
+    const Value* own = (*o)->find(member);
+    // The receiver is the object read from, as written, even when the value
+    // came out of one of its sections.
+    if (use == MemberUse::Value) {
+        if (own) return bindSelf(*own, *o);
+        if (const Value* v = inSection("val")) return bindSelf(*v, *o);
+        if (libraryMiss) {
+            for (const char* section : {"val", "fn", "mod"}) {
+                const Value* s = (*o)->find(section);
+                if (s && std::holds_alternative<ObjectPtr>(*s)) *libraryMiss = true;
+            }
+        }
         return Value{};
     }
-    return Value{};
+    if (isKind(own)) return bindSelf(*own, *o);
+    if (const Value* v = inSection(use == MemberUse::Module ? "mod" : "fn")) return bindSelf(*v, *o);
+    if (const Value* v = inSection("val"); isKind(v)) return bindSelf(*v, *o);
+    // Nothing of the right kind: the own value, if any, so calling a module
+    // as a function still says so.
+    return own ? bindSelf(*own, *o) : Value{};
+}
+
+Value Evaluator::bindSelf(const Value& v, const ObjectPtr& receiver) {
+    const ClosurePtr* cp = std::get_if<ClosurePtr>(&v);
+    if (!cp || !*cp || (*cp)->self) return v;  // a bound method stays bound
+    const Closure& c = **cp;
+    const oscad::ASTNode* literal = c.node ? static_cast<const oscad::ASTNode*>(c.node)
+                                           : static_cast<const oscad::ASTNode*>(c.moduleLiteral);
+    if (!literal) return v;  // a named declaration never binds self
+    auto [it, fresh] = usesSelf_.emplace(literal, false);
+    if (fresh) it->second = mentionsName(*literal, "self");
+    if (!it->second) return v;
+    // Made inside a method, it already has that method's self, lexically.
+    if (c.capturedLet && capturedLetTrail(c)->insideBoundMethod()) return v;
+    // Bound as one more captured variable, a level above the literal's own
+    // captures: the body reads a free `self` from there, a parameter or
+    // local named self shadows it, and a literal nested in the body
+    // captures it lexically, as it captures anything else.
+    Closure bound = c;
+    auto trail = c.capturedLet ? capturedLetTrail(c)->openChild(/*isolate=*/false) : TrailView<Value>::makeRoot();
+    trail->bindsSelf = true;
+    trail->set("self", Value{receiver});
+    bound.capturedLet = trail;
+    bound.self = receiver;
+    return Value{std::make_shared<const Closure>(std::move(bound))};
 }
 
 } // namespace oscadeval

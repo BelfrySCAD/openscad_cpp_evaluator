@@ -23,7 +23,7 @@ std::optional<std::vector<std::pair<std::string, int>>> childStatementPositions(
                                                                                  const EvalContext& ctx) {
     if (node.kind() != oscad::NodeKind::ModularCall) return std::nullopt;
     const auto& call = static_cast<const oscad::ModularCall&>(node);
-    if (call.name && call.name->name == "children") {
+    if (call.name && !call.receiver && call.name->name == "children") {
         if (!ctx.childrenNodes || ctx.childrenNodes->empty()) return std::nullopt;
         std::vector<std::pair<std::string, int>> forwarded;
         for (const oscad::ASTNode* c : *ctx.childrenNodes) {

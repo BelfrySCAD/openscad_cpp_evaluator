@@ -408,6 +408,17 @@ public:
     std::vector<std::pair<std::string, T>> items() const { return storage_->items(level_); }
     std::vector<std::pair<std::string, T>> dollarItems() const { return storage_->dollarItems(level_); }
 
+    // Set on the level Evaluator::bindSelf opens to hold `self` (#1190), so
+    // whether a closure was made inside a method is a walk up its own
+    // parent views -- its lexical nesting -- and never a name lookup, which
+    // steps past every other live `self` and made binding quadratic.
+    bool bindsSelf = false;
+    bool insideBoundMethod() const {
+        for (const TrailView* v = this; v; v = v->parentView_.get())
+            if (v->bindsSelf) return true;
+        return false;
+    }
+
 private:
     std::shared_ptr<ScopeTrailStorage<T>> storage_;
     int level_;

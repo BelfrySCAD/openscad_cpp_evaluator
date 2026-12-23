@@ -131,7 +131,7 @@ const std::vector<std::string>* builtinParamNames(const std::string& name) {
         // full and quietly given the whole drawing.)
         {"import",
           {"file", "layer", "convexity", "origin", "scale", "width", "height", "filename", "layername", "center", "dpi",
-           "id", "class", "repair", "tolerance"}},
+           "id", "class", "repair", "tolerance", "privates"}},
         {"linear_extrude", {"height", "h", "v", "scale", "center", "twist", "slices", "segments", "convexity"}},
         {"rotate_extrude", {"angle", "a", "start", "convexity"}},
         {"projection", {"cut", "convexity"}},

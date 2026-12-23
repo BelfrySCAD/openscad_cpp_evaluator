@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -671,7 +672,21 @@ public:
     Value applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value& b, const oscad::Position& pos);
     Value applyUnaryOp(oscad::NodeKind kind, const Value& v, const oscad::Position& pos);
     Value applyIndexAccess(const Value& obj, const Value& idx);
-    Value applyMemberAccess(const Value& obj, const std::string& member);
+    // What a member is read for (#1190): a plain read, or the callee of a
+    // function or module call. A call prefers a value of its own kind and
+    // falls back into the object's fn/mod sub-object, then val; a plain read
+    // falls back into val alone. The object's own key always comes first.
+    enum class MemberUse { Value, Function, Module };
+    // `libraryMiss`, if given, is set when the key is found nowhere on an
+    // object that has val/fn/mod sections -- a library, or shaped like one.
+    Value applyMemberAccess(const Value& obj, const std::string& member, MemberUse use = MemberUse::Value,
+                            bool* libraryMiss = nullptr);
+    // `self` (#1190): `v` bound to `receiver` if it is an unbound function or
+    // module literal whose body uses `self`; anything else unchanged.
+    Value bindSelf(const Value& v, const ObjectPtr& receiver);
+    // Whether each literal read off an object uses `self`, so the AST is
+    // walked once per literal per run. Cleared with the run.
+    std::unordered_map<const oscad::ASTNode*, bool> usesSelf_;
     // `implicitStep` is the RangeLiteral's own flag: true when the source
     // wrote `[a:b]` and the parser supplied the 1.0. It only affects whether
     // the backwards-range warning fires; the resulting value is the same
@@ -1345,6 +1360,16 @@ public:
     // usedFileGlobals), so fileGlobal() can evaluate a file's globals once.
     // A caller that skips this keeps the old per-read fallback for used files.
     void setUsedFileGlobals(std::vector<UsedFileGlobals> globals) { usedFileGlobals_ = std::move(globals); }
+    // `lib = import("lib.scad")` (#1190): the library as
+    // object(_type="lib", val=..., fn=..., mod=...). A file already loaded
+    // this run, by `use` or an earlier import, is not loaded again, so its
+    // globals are the same values and two imports are equal.
+    Value importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node);
+    // A $-variable the caller never set, read by code of an imported
+    // library: the library's own top-level value, if it assigns one. What
+    // `$tags_shown = "ALL";` at BOSL2's top level needs, which `include`
+    // gets from sharing the main file's scope. Null when there is none.
+    const Value* libraryDollarDefault(const std::string& name, const EvalContext& ctx);
 
     bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 
@@ -1873,6 +1898,19 @@ private:
     // old fallback; nullptr for a known file whose global is not (yet)
     // assigned -- a forward read, undef in OpenSCAD too.
     std::optional<const Value*> fileGlobal(const oscad::Scope& fileRoot, const std::string& name);
+    struct ImportedLibrary {
+        oscad::ParsedProgram program;
+        std::vector<std::unique_ptr<oscad::ASTNode>> owned;  // when the shared parse could not be used
+        ResolvedUseScopes scopes;
+    };
+    // Loaded during the run and dropped at the next one's start, with
+    // usedFileCtx_. Deques: a global's initializer can import another
+    // library while fileGlobal still holds a reference into libraryGlobals_.
+    std::deque<ImportedLibrary> importedLibraries_;
+    std::deque<UsedFileGlobals> libraryGlobals_;
+    // The roots of the files import() was called on, whichever way they
+    // were loaded: the files whose top-level $-values are defaults.
+    std::unordered_set<const oscad::Scope*> libraryRoots_;
     std::vector<UsedFileGlobals> usedFileGlobals_;
     std::unordered_map<const oscad::Scope*, EvalContext> usedFileCtx_;
     // The most recent statement-list ctx (evalChildren, enterUserCall,

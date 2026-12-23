@@ -560,13 +560,33 @@ Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     if (std::holds_alternative<std::monostate>(fileArg)) {
         ev.error("import: 'file' parameter is required", node);
     }
-    const std::string path = resolveFilePath(ev, fileArg, node);
+    std::string path = resolveFilePath(ev, fileArg, node);
     const std::string ext = lowerExt(path);
+    if (ext == ".scad" && !std::filesystem::exists(oscad::pathFromUtf8(path))) {
+        // A library is found as `use` and `include` find one, so
+        // import("BOSL2/std.scad") reaches the libraries folder too.
+        try {
+            if (const auto found = oscad::findLibraryFile(node.position().origin, std::get<SharedString>(fileArg).str()))
+                path = *found;
+        } catch (const std::exception& e) {
+            ev.error(std::string("import: ") + e.what(), node);
+        }
+    }
     if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         ev.warn("Could not read file '" + path + "'", &node.position());
         return Value{};
     }
 
+    if (ext == ".scad") {
+        // Outside the try below: a library's own errors, and a cancel, must
+        // not come back reworded as an import failure. A parse error does.
+        const Value privates = getArg(args, std::nullopt, "privates", Value{false});
+        try {
+            return ev.importLibrary(path, std::holds_alternative<bool>(privates) && std::get<bool>(privates), node);
+        } catch (const oscad::ParseError& e) {
+            ev.error(std::string("import: ") + e.what(), node);
+        }
+    }
     try {
         if (ext == ".json") return loadJsonAsValue(path);
         if (isMeshExt(ext)) {

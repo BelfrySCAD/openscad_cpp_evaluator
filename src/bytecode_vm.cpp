@@ -634,6 +634,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.stack.push_back(*v);
                     } else if (const Value* v = ctx.dyn->find(name)) {
                         f.stack.push_back(*v);
+                    } else if (const Value* d = ev.libraryDollarDefault(name, ctx)) {
+                        f.stack.push_back(*d);
                     } else {
                         // ins.b = warn flag; see compileIdentifierLoad.
                         if (ins.b) ev.warn("Ignoring unknown variable \"" + name + "\"", ins.pos);
@@ -754,7 +756,18 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::Member: {
                     Value obj = std::move(f.stack.back());
                     f.stack.pop_back();
-                    f.stack.push_back(ev.applyMemberAccess(obj, f.chunk->names[static_cast<size_t>(ins.a)]));
+                    // b: 0 a read, 1 a function callee, 2 a read from a
+                    // library's val/fn/mod section, which warns on any miss.
+                    bool libraryMiss = false;
+                    const bool isObject = std::holds_alternative<ObjectPtr>(obj);
+                    f.stack.push_back(ev.applyMemberAccess(obj, f.chunk->names[static_cast<size_t>(ins.a)],
+                                                           ins.b == 1 ? Evaluator::MemberUse::Function
+                                                                      : Evaluator::MemberUse::Value,
+                                                           &libraryMiss));
+                    if (ins.b != 1 && std::holds_alternative<std::monostate>(f.stack.back()) &&
+                        (libraryMiss || (ins.b == 2 && isObject &&
+                                         !std::get<ObjectPtr>(obj)->find(f.chunk->names[static_cast<size_t>(ins.a)]))))
+                        ev.warn("Ignoring unknown variable \"" + f.chunk->names[static_cast<size_t>(ins.c)] + "\"", ins.pos);
                     ++f.pc;
                     break;
                 }
@@ -1185,15 +1198,23 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*call) ? ctx.scopeOf(*call) : ctx.scope);
                     ev.checkDebug(*call, scopedCtx);
                     const std::string& name = call->name->name;
-                    // The compiler found neither a user module nor a
-                    // builtin by this name, so it is a variable holding a
-                    // module, or nothing.
-                    const Value v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                    Value v;
+                    if (ins.b) {
+                        // A member call: the object is on the stack.
+                        Value obj = std::move(f.stack.back());
+                        f.stack.pop_back();
+                        v = ev.applyMemberAccess(obj, name, Evaluator::MemberUse::Module);
+                    } else {
+                        // The compiler found neither a user module nor a
+                        // builtin by this name, so it is a variable holding a
+                        // module, or nothing.
+                        v = ev.evalIdentifier(name, &call->position(), scopedCtx, /*warnIfUndef=*/false);
+                    }
                     const ClosurePtr* mp = std::get_if<ClosurePtr>(&v);
                     const ClosurePtr m = mp && *mp && (*mp)->isModule() ? *mp : nullptr;
                     if (!m || !m->moduleDecl) {
                         if (m) ev.callBuiltinModuleValue(m->builtinModule, *call, scopedCtx);
-                        else ev.warnUnknownModule(name, *call);
+                        else ev.warnUnknownModule(call->receiver ? call->receiver->toString() + "." + name : name, *call);
                         ++f.pc;
                         break;
                     }

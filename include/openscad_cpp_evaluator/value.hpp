@@ -112,11 +112,17 @@ struct Closure {
     const oscad::ModuleLiteral* moduleLiteral = nullptr;
     std::string builtinModule{};
 
+    // A method (#1190): a literal whose body uses `self`, read off this
+    // object, which its capturedLet now binds as `self`. Null for anything
+    // unbound. Part of identity: two bound methods are equal when they share
+    // the literal and the object they were read from.
+    std::shared_ptr<const ValueObject> self;
+
     bool isModule() const { return moduleDecl || !builtinModule.empty(); }
 
     friend bool operator==(const Closure& a, const Closure& b) {
         return a.node == b.node && a.decl == b.decl && a.builtin == b.builtin && a.moduleDecl == b.moduleDecl &&
-               a.builtinModule == b.builtinModule;
+               a.builtinModule == b.builtinModule && a.self == b.self;
     }
 };
 
