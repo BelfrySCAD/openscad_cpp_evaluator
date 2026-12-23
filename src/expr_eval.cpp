@@ -221,6 +221,9 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
         for (const UsedFileGlobals& g : usedFileGlobals_) {
             if (g.root == &fileRoot) { globals = &g; break; }
         }
+        for (const UsedFileGlobals& g : libraryGlobals_) {
+            if (!globals && g.root == &fileRoot) globals = &g;
+        }
         if (!globals) return std::nullopt;
         // Reference, not iterator: a global's initializer can call a function
         // from ANOTHER used file, whose first read inserts here too, and a
@@ -235,6 +238,74 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
         return fctx.let_->find(name);
     }
     return it->second.let_->find(name);
+}
+
+Value Evaluator::importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node) {
+    const std::string key = normalUsePath(path);
+    const UsedFileGlobals* lib = nullptr;
+    for (const UsedFileGlobals& g : usedFileGlobals_)
+        if (g.path == key) { lib = &g; break; }
+    for (const UsedFileGlobals& g : libraryGlobals_)
+        if (!lib && g.path == key) lib = &g;
+    if (!lib) {
+        // The run's own table, which this run alone writes: the library's
+        // nodes get their scopes the way `use`d files got theirs before the
+        // run, or its bodies would run in the caller's scope.
+        auto* table = const_cast<oscad::ScopeTable*>(scopeTable_);
+        if (!table || !rootCtx_) error("import: a library can only be imported while a script runs", node);
+        ImportedLibrary loaded{oscad::getProgramFromFile(path), {}};
+        loaded.scopes = resolveLibraryScopes(loaded.program.nodes, path, *table,
+                                             [this](const std::string& line) { if (echoFn_) echoFn_(line); });
+        ImportedLibrary& kept = importedLibraries_.emplace_back(std::move(loaded));
+        for (const UsedFileGlobals& g : kept.scopes.usedFileGlobals) libraryGlobals_.push_back(g);
+        lib = &libraryGlobals_.back();
+    }
+
+    // Source order; a name defined twice keeps its first place and its last
+    // definition, as top-level assignments do.
+    struct Section {
+        std::vector<std::pair<std::string, Value>> items;
+        std::unordered_map<std::string, size_t> at;
+        void put(const std::string& k, Value v) {
+            if (auto [it, fresh] = at.emplace(k, items.size()); !fresh) items[it->second].second = std::move(v);
+            else items.emplace_back(k, std::move(v));
+        }
+        Value done() { return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})}; }
+    } val, fn, mod;
+    const auto exported = [&](const std::string& n) {
+        return !n.empty() && n[0] != '$' && (privates || n[0] != '_');
+    };
+    for (const oscad::ASTNode* n : lib->own) {
+        switch (n->kind()) {
+            case oscad::NodeKind::Assignment: {
+                const std::string& name = static_cast<const oscad::Assignment&>(*n).name->name;
+                if (!exported(name)) break;
+                const std::optional<const Value*> v = fileGlobal(*lib->root, name);
+                val.put(name, v && *v ? **v : Value{});
+                break;
+            }
+            case oscad::NodeKind::FunctionDeclaration: {
+                const std::string& name = static_cast<const oscad::FunctionDeclaration&>(*n).name->name;
+                if (!exported(name)) break;
+                if (ClosurePtr ref = functionReference(name, lib->root)) fn.put(name, Value{std::move(ref)});
+                break;
+            }
+            case oscad::NodeKind::ModuleDeclaration: {
+                const std::string& name = static_cast<const oscad::ModuleDeclaration&>(*n).name->name;
+                if (!exported(name)) break;
+                if (ClosurePtr ref = moduleReference(name, lib->root)) mod.put(name, Value{std::move(ref)});
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    std::vector<std::pair<std::string, Value>> items;
+    items.emplace_back("_type", Value{SharedString("lib")});
+    items.emplace_back("val", val.done());
+    items.emplace_back("fn", fn.done());
+    items.emplace_back("mod", mod.done());
+    return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})};
 }
 
 // -- List comprehensions ----------------------------------------------

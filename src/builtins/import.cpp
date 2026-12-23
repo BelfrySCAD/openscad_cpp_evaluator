@@ -567,6 +567,16 @@ Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
         return Value{};
     }
 
+    if (ext == ".scad") {
+        // Outside the try below: a library's own errors, and a cancel, must
+        // not come back reworded as an import failure. A parse error does.
+        const Value privates = getArg(args, std::nullopt, "privates", Value{false});
+        try {
+            return ev.importLibrary(path, std::holds_alternative<bool>(privates) && std::get<bool>(privates), node);
+        } catch (const oscad::ParseError& e) {
+            ev.error(std::string("import: ") + e.what(), node);
+        }
+    }
     try {
         if (ext == ".json") return loadJsonAsValue(path);
         if (isMeshExt(ext)) {

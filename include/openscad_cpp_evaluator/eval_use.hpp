@@ -28,6 +28,11 @@ struct UsedFileGlobals {
     // for coverage, which is otherwise handed only the top file's nodes, so
     // a file reached only by a nested use<> went unreported.
     std::vector<const oscad::ASTNode*> declarations;
+    // What `lib = import("file.scad")` exports (#1190): the file's own top
+    // level after includes -- never what it use<>s -- and its normalized
+    // path, so an import finds a file already loaded by `use`.
+    std::vector<const oscad::ASTNode*> own;
+    std::string path;
 };
 
 struct ResolvedUseScopes {
@@ -78,6 +83,17 @@ ResolvedUseScopes resolveUseScopes(const std::vector<std::unique_ptr<oscad::ASTN
 // result, exactly as it must keep an owned AST alive.
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
                                     const std::function<void(const std::string&)>& logFn);
+
+// `import("lib.scad")` (#1190): scopes the library `nodes` (parsed from
+// `path`, borrowed) and every file it uses into the RUN's ScopeTable, during
+// evaluation, as resolveUseScopes does for the main file before it. The
+// library itself is the last entry of usedFileGlobals, its root `rootScope`.
+// The caller keeps the result and the nodes alive for the rest of the run.
+ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>& nodes, const std::string& path,
+                                       oscad::ScopeTable& table, const std::function<void(const std::string&)>& logFn);
+
+// The key a file is known by: one file reached two ways is one file.
+std::string normalUsePath(const std::string& path);
 
 // The warnings OpenSCAD gives while parsing the statement list `nodes` --
 // undefined string escapes and reassignments, at the top level and in every

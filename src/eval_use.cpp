@@ -458,7 +458,7 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
     ResolvedUseScopes result;
     for (size_t i = 1; i < files.size(); ++i) {
         UseFile& f = files[i];
-        UsedFileGlobals globals{f.root.get(), {}, {}};
+        UsedFileGlobals globals{f.root.get(), {}, {}, f.own, normalPath(f.path)};
         for (const oscad::ASTNode* n : f.own)
             if (n->kind() == oscad::NodeKind::Assignment) globals.assignments.push_back(n);
         for (const oscad::ASTNode* n : f.processed)
@@ -474,6 +474,27 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
 }
 
 } // namespace
+
+std::string normalUsePath(const std::string& path) { return normalPath(path); }
+
+ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>& nodes, const std::string& path,
+                                       oscad::ScopeTable& table, const std::function<void(const std::string&)>& logFn) {
+    ParseWarnings parseWarnings;
+    ResolvedUseScopes result = resolveUseGraph(nodes, path, logFn, table, parseWarnings);
+    if (logFn) {
+        std::unordered_set<std::string> done;
+        emitParseWarnings(normalPath(path), parseWarnings, done, logFn);
+    }
+    // The library is resolveUseGraph's "main file": list it beside the files
+    // it uses, so its globals are evaluated once by Evaluator::fileGlobal.
+    UsedFileGlobals globals{result.rootScope.get(), {}, {}, result.ownNodesFiltered, normalPath(path)};
+    for (const oscad::ASTNode* n : result.ownNodesFiltered)
+        if (n->kind() == oscad::NodeKind::Assignment) globals.assignments.push_back(n);
+    for (const oscad::ASTNode* n : result.processedNodes)
+        if (isDeclaration(n)) globals.declarations.push_back(n);
+    result.usedFileGlobals.push_back(std::move(globals));
+    return result;
+}
 
 void parseTimeWarnings(const std::vector<const oscad::ASTNode*>& nodes, const std::string& mainFile,
                        std::vector<std::string>& out) {

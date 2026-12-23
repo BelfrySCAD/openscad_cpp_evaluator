@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1345,6 +1346,11 @@ public:
     // usedFileGlobals), so fileGlobal() can evaluate a file's globals once.
     // A caller that skips this keeps the old per-read fallback for used files.
     void setUsedFileGlobals(std::vector<UsedFileGlobals> globals) { usedFileGlobals_ = std::move(globals); }
+    // `lib = import("lib.scad")` (#1190): the library as
+    // object(_type="lib", val=..., fn=..., mod=...). A file already loaded
+    // this run, by `use` or an earlier import, is not loaded again, so its
+    // globals are the same values and two imports are equal.
+    Value importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node);
 
     bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 
@@ -1873,6 +1879,15 @@ private:
     // old fallback; nullptr for a known file whose global is not (yet)
     // assigned -- a forward read, undef in OpenSCAD too.
     std::optional<const Value*> fileGlobal(const oscad::Scope& fileRoot, const std::string& name);
+    struct ImportedLibrary {
+        oscad::ParsedProgram program;
+        ResolvedUseScopes scopes;
+    };
+    // Loaded during the run and dropped at the next one's start, with
+    // usedFileCtx_. Deques: a global's initializer can import another
+    // library while fileGlobal still holds a reference into libraryGlobals_.
+    std::deque<ImportedLibrary> importedLibraries_;
+    std::deque<UsedFileGlobals> libraryGlobals_;
     std::vector<UsedFileGlobals> usedFileGlobals_;
     std::unordered_map<const oscad::Scope*, EvalContext> usedFileCtx_;
     // The most recent statement-list ctx (evalChildren, enterUserCall,
