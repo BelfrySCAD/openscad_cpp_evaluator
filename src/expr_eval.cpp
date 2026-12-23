@@ -176,6 +176,7 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
         // exists only for plain identifiers.
         const Value* v = ctx.dyn->find(name);
         if (v) return *v;
+        if (const Value* d = libraryDollarDefault(name, ctx)) return *d;
         // Warns like any other unknown name. This used to return silently
         // for EVERY $-read, on the strength of BOSL2's get_slop() --
         // `is_undef($slop) ? 0 : $slop` with $slop never assigned -- being
@@ -242,6 +243,19 @@ std::optional<const Value*> Evaluator::fileGlobal(const oscad::Scope& fileRoot, 
         return fctx.let_->find(name);
     }
     return it->second.let_->find(name);
+}
+
+const Value* Evaluator::libraryDollarDefault(const std::string& name, const EvalContext& ctx) {
+    if (libraryGlobals_.empty()) return nullptr;
+    const oscad::Scope* root = ctx.scope;
+    while (root && root->parent()) root = root->parent();
+    for (const UsedFileGlobals& g : libraryGlobals_) {
+        if (g.root != root) continue;
+        fileGlobal(*root, name);  // evaluates the file's globals, once
+        const auto it = usedFileCtx_.find(root);
+        return it == usedFileCtx_.end() ? nullptr : it->second.dyn->find(name);
+    }
+    return nullptr;
 }
 
 Value Evaluator::importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node) {

@@ -304,3 +304,35 @@ TEST(Self, IsAnOrdinaryNameOutsideALiteral) {
     const std::string out = echoes("self = 3; echo(self);\n");
     EXPECT_NE(out.find("ECHO: 3"), std::string::npos) << out;
 }
+
+TEST(ImportLibrary, FeaturesAreAdvertised) {
+    const std::string out = echoes("echo(supported_feature(\"import-library\"), supported_feature(\"self\"));");
+    EXPECT_NE(out.find("ECHO: 1, 1"), std::string::npos) << out;
+}
+
+TEST(ImportLibrary, FoundInTheLibrariesFolder) {
+    // As `use <mylib/lib.scad>` would find it: through OPENSCADPATH. ctest
+    // runs each test in its own process, so setting it here is contained.
+    const auto dir = tempPath("libs");
+    std::filesystem::create_directories(dir / "mylib");
+    std::ofstream(dir / "mylib" / "lib.scad") << kLib;
+    setenv("OPENSCADPATH", dir.string().c_str(), 1);
+    auto r = run("lib = import(\"mylib/lib.scad\"); echo(lib.fn.box(1));");
+    unsetenv("OPENSCADPATH");
+    EXPECT_NE(lines(*r->log).find("ECHO: 2"), std::string::npos) << lines(*r->log);
+}
+
+TEST(ImportLibrary, DollarDefaultsFromTheLibrarysTopLevel) {
+    const std::string lib = writeFile("lib.scad", R"(
+$mode = "lib default";
+function mode() = $mode;
+module show() echo($mode);
+)");
+    const std::string out = echoes("lib = import(\"" + lib + "\");\n"
+                                   "echo(lib.mode(), let($mode = \"caller\") lib.mode());\n"
+                                   "lib.show();\n"
+                                   "echo(is_undef($mode));\n");
+    EXPECT_NE(out.find("ECHO: \"lib default\", \"caller\""), std::string::npos) << out;
+    EXPECT_NE(out.find("ECHO: \"lib default\"\n"), std::string::npos) << out;
+    EXPECT_NE(out.find("ECHO: true"), std::string::npos) << out;
+}

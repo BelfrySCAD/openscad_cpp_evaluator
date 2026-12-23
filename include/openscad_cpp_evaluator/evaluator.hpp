@@ -1362,6 +1362,11 @@ public:
     // this run, by `use` or an earlier import, is not loaded again, so its
     // globals are the same values and two imports are equal.
     Value importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node);
+    // A $-variable the caller never set, read by code of an imported
+    // library: the library's own top-level value, if it assigns one. What
+    // `$tags_shown = "ALL";` at BOSL2's top level needs, which `include`
+    // gets from sharing the main file's scope. Null when there is none.
+    const Value* libraryDollarDefault(const std::string& name, const EvalContext& ctx);
 
     bool debugging() const { return static_cast<bool>(debugHooks_.debugHook); }
 

@@ -560,8 +560,18 @@ Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& n
     if (std::holds_alternative<std::monostate>(fileArg)) {
         ev.error("import: 'file' parameter is required", node);
     }
-    const std::string path = resolveFilePath(ev, fileArg, node);
+    std::string path = resolveFilePath(ev, fileArg, node);
     const std::string ext = lowerExt(path);
+    if (ext == ".scad" && !std::filesystem::exists(oscad::pathFromUtf8(path))) {
+        // A library is found as `use` and `include` find one, so
+        // import("BOSL2/std.scad") reaches the libraries folder too.
+        try {
+            if (const auto found = oscad::findLibraryFile(node.position().origin, std::get<SharedString>(fileArg).str()))
+                path = *found;
+        } catch (const std::exception& e) {
+            ev.error(std::string("import: ") + e.what(), node);
+        }
+    }
     if (!std::filesystem::exists(oscad::pathFromUtf8(path))) {
         ev.warn("Could not read file '" + path + "'", &node.position());
         return Value{};

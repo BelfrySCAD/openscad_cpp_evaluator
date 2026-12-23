@@ -634,6 +634,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.stack.push_back(*v);
                     } else if (const Value* v = ctx.dyn->find(name)) {
                         f.stack.push_back(*v);
+                    } else if (const Value* d = ev.libraryDollarDefault(name, ctx)) {
+                        f.stack.push_back(*d);
                     } else {
                         // ins.b = warn flag; see compileIdentifierLoad.
                         if (ins.b) ev.warn("Ignoring unknown variable \"" + name + "\"", ins.pos);

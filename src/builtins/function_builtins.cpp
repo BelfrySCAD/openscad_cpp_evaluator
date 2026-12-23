@@ -1019,6 +1019,8 @@ const std::unordered_map<std::string, double>& featureLevels() {
         {"render-module", 1.0},      // render_module("name", args...) -> render()'s object
         {"function-ref", 1.0},       // function_ref("name") -> the function as a value
         {"module-ref", 1.0},         // module NAME, module_ref("name"), module(...) { ... }
+        {"import-library", 1.0},     // lib = import("lib.scad"), lib.shape(); and lib.foo() (#1190)
+        {"self", 1.0},               // self in a function or module literal read off an object
     };
     return levels;
 }
