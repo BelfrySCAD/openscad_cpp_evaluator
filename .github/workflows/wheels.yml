@@ -34,7 +34,9 @@ jobs:
             name: manylinux-x86_64
           - runner: ubuntu-24.04-arm
             name: manylinux-aarch64
-          - runner: macos-latest
+          # Pinned: on 2026-12-23 macos-latest got no runner three times in a
+          # row for v1.73.0 (cancelled after 15 min, no step run).
+          - runner: macos-15
             name: macos-arm64
           - runner: macos-15-intel
             name: macos-x86_64
