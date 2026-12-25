@@ -47,6 +47,12 @@ struct Discretizer {
 
 // Full-circle segment count from ctx's $fn/$fe/$fa/$fs at radius r, or 3
 // when there is none.
+// The settings a primitive's `segs` came from, for the .csg writer: a list
+// [$fn, $fa, $fs], with $fn the side count itself where $fe set it. Stored as
+// param "$disc"; a "$" param stays out of the cache key (manifold_cache.cpp),
+// since `segs` already says all the geometry depends on.
+Value writtenSettings(const EvalContext& ctx, int segs);
+
 int fnSegmentsFromCtx(const EvalContext& ctx, double r = 0.0,
                       const std::function<void(const std::string&)>& warn = {});
 

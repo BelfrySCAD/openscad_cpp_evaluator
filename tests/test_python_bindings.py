@@ -861,6 +861,35 @@ def test_export_model_pov_camera_needs_eight_numbers(tmp_path):
         export_model(str(tmp_path / "c.pov"), ev.geometry, pov_camera=[0, 0, 0])
 
 
+def test_export_model_writes_csg_from_the_tree(tmp_path):
+    """.csg is written from the CSG tree, which the geometry handle carries
+    past the run -- and past the AST its nodes point into. A second run off
+    the cache skips every subtree, and must write the same file."""
+    import gc
+    from openscad_cpp_evaluator import Evaluator, ManifoldCache, export_extensions, export_model
+
+    assert ".csg" in export_extensions()
+    src = tmp_path / "post.scad"
+    src.write_text("cylinder(h=5, r=3); union() { alpha_wrap(2, 0.2) cube(5); "
+                   "levelset(function(x,y,z) 3 - norm([x,y,z]), [[-4,-4,-4],[4,4,4]], edge=1); }")
+    cache = ManifoldCache()
+    texts = []
+    for _ in range(2):
+        ev = Evaluator(manifold_cache=cache)
+        ev.evaluate(str(src), {})
+        geometry = ev.geometry
+        del ev
+        gc.collect()
+        out = tmp_path / "post.csg"
+        warnings = export_model(str(out), geometry)
+        assert warnings == ["written as finished shapes, not editable steps: alpha_wrap(), levelset()."]
+        texts.append(out.read_text())
+    assert texts[0].startswith(
+        "cylinder($fn = 0, $fa = 12, $fs = 2, h = 5, r1 = 3, r2 = 3, center = false);\n")
+    assert texts[0].count("polyhedron(points = ") == 2
+    assert texts[0] == texts[1]
+
+
 def test_export_model_writes_pdf_and_takes_its_options(tmp_path):
     """.pdf through the facade, plus the option dict. Same
     two-parameter-list trap as split_components and the svg_* set."""

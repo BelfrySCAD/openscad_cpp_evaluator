@@ -246,6 +246,12 @@ manifold::SimplePolygon Discretizer::splitOutline(const manifold::SimplePolygon&
     return result;
 }
 
+Value writtenSettings(const EvalContext& ctx, int segs) {
+    const Discretizer d = Discretizer::fromCtx(ctx);
+    const double fn = d.fn == 0.0 && d.fe > 0.0 ? segs : d.fn;
+    return Value{makeList({Value{fn}, Value{d.fa}, Value{d.fs}})};
+}
+
 int fnSegmentsFromCtx(const EvalContext& ctx, double r, const std::function<void(const std::string&)>& warn) {
     return Discretizer::fromCtx(ctx, warn).circular(r).value_or(3);
 }

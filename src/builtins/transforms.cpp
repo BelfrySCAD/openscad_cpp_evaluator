@@ -267,6 +267,8 @@ void transformMeshInPlace(manifold::MeshGL& mesh, const manifold::mat3x4& m) {
 }
 
 
+} // namespace
+
 // resize(newsize, auto): the requested size per axis (0 where none is
 // requested) and which axes are auto-scaled.
 void resizeArgs(const CallArgs& args, double ns[3], bool autoAxes[3]) {
@@ -288,6 +290,8 @@ void resizeArgs(const CallArgs& args, double ns[3], bool autoAxes[3]) {
         for (size_t i = 0; i < std::min<size_t>(items.size(), 3); ++i) autoAxes[i] = truthy(items[i]);
     }
 }
+
+namespace {
 
 // Per-axis scale over the first `n` axes: each requested axis is scaled to
 // its size; an unrequested auto axis follows axis `lead`'s scale.

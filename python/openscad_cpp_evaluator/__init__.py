@@ -265,7 +265,7 @@ def _summarize_param(value, max_items: int = 6, max_len: int = 40) -> str:
 # elsewhere in the tree. Mirrors the reference's _DUMP_HIDDEN_PARAM_KEYS.
 _DUMP_HIDDEN_PARAM_KEYS = frozenset(
     {"color", "op", "name", "group_sizes", "empty_is_a_group", "background_stmt",
-     "m", "remove"})
+     "m", "remove", "$disc"})
 
 # Auto-generated tessellation data (not user-authored) for every kind except
 # polyhedron, where the equivalent data *is* the user's own points/faces.
@@ -374,6 +374,9 @@ def export_model(path: str, geometry, format: str = "", ascii_stl: bool = False,
     assigns to a filament. Turn it off for a single-material print:
     everything welds into one solid, with no seams between colour regions
     and no per-triangle colour it has no use for.
+
+    `.csg` writes the calls rather than the mesh, as OpenSCAD's own .csg
+    does: OpenSCAD and FreeCAD both open it, and shapes stay exact.
 
     The `svg_*` arguments are OpenSCAD's `-O export-svg/...` set and apply
     to `.svg` only, which writes a 2D model at 1:1 in millimetres.

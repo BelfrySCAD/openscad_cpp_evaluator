@@ -385,6 +385,7 @@ public:
 // The evaluated bodies, kept on the C++ side for export (see module.cpp).
 struct Geometry {
     std::vector<oe::ColoredBody> bodies;
+    std::vector<std::unique_ptr<oe::CSGNode>> csgTree;   // what .csg is written from
     size_t size() const { return bodies.size(); }
     bool isEmpty() const { return bodies.empty(); }
 };
@@ -443,6 +444,8 @@ val evaluate(const std::string& path, val opts) {
         val tree = val::array();
         if (generate)
             for (const auto& n : ev.csgTree) tree.call<void>("push", csgNodeToJs(*n));
+        oe::trimCsgTree(ev.csgTree);
+        geom->csgTree = std::move(ev.csgTree);
         out.set("csg_tree", tree);
         out.set("profile_result", profileToJs(ev.profileResult));
         setDynState(out, ctx);
@@ -700,6 +703,7 @@ val exportModel(const std::string& path, const Geometry& geom, val opts) {
             cam.fov = c[7];
             o.pov.camera = cam;
         }
+        o.csgTree = &geom.csgTree;
         val out = val::array();
         for (const std::string& w : oe::exportModel(path, geom.bodies, o)) out.call<void>("push", w);
         return out;

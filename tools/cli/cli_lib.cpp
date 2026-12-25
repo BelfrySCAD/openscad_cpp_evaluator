@@ -403,6 +403,7 @@ int runCli(const std::vector<std::string>& args, std::istream& in, std::ostream&
             ExportOptions opts;
             opts.format = fmt;
             opts.asciiStl = asciiStl;
+            opts.csgTree = &evaluator.csgTree;
             for (const std::string& problem : exportModel(outputPath, bodies, opts)) {
                 err << "WARNING: export: " << problem << "\n";
             }

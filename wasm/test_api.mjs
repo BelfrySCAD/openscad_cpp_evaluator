@@ -592,6 +592,18 @@ test('export_model_writes_pov_mesh2_with_the_viewport_camera', () => {
   assert.ok(text.includes('look_at BB_CENTER') && text.includes('sky <0, 0, 1>'));
 });
 
+test('export_model_writes_csg_from_the_tree', () => {
+  assert.ok(M.exportExtensions().includes('.csg'));
+  const d = tmpDir();
+  const ev = new M.Evaluator();
+  ev.evaluate(writeText(`${d}/post.scad`, 'cylinder(h=5, r=3); translate([9,0,0]) alpha_wrap(2, 0.2) cube(5);'), {});
+  const warnings = M.exportModel(`${d}/post.csg`, ev.geometry);
+  assert.deepEqual(warnings, ['written as finished shapes, not editable steps: alpha_wrap().']);
+  const text = readText(`${d}/post.csg`);
+  assert.ok(text.startsWith('cylinder($fn = 0, $fa = 12, $fs = 2, h = 5, r1 = 3, r2 = 3, center = false);\n'), text);
+  assert.ok(text.includes('polyhedron(points = '));
+});
+
 test('export_model_pov_camera_needs_eight_numbers', () => {
   const d = tmpDir();
   const ev = new M.Evaluator();

@@ -526,7 +526,9 @@ BuiltinWrapParams computeOffsetParams(Evaluator& ev, const oscad::ModularCall& n
     params["delta"] = Value{delta};
     params["join"] = Value{join};
     // Segments for |delta|; $fa/$fs/$fn clamping is silent here.
-    params["segs"] = Value{static_cast<double>(fnSegmentsFromCtx(effCtx, std::fabs(delta)))};
+    const int segs = fnSegmentsFromCtx(effCtx, std::fabs(delta));
+    params["segs"] = Value{static_cast<double>(segs)};
+    params["$disc"] = writtenSettings(effCtx, segs);
     params["color"] = colorToValue(effCtx.color);
     return BuiltinWrapParams{std::move(params), std::move(effCtx)};
 }
