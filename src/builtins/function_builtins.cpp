@@ -1016,7 +1016,7 @@ const std::unordered_map<std::string, double>& featureLevels() {
         {"alpha-wrap", 2.0},         // alpha_wrap(alpha, offset); 2: points= (#1037)
         {"export-as", 1.0},          // export_as(name) { ... }
         {"offset-3d", 1.0},          // offset(r=|delta=, chamfer=) on a solid, in and out
-        {"render-module", 1.0},      // render_module("name", args...) -> render()'s object
+        {"render-module", 2.0},      // render_module("name", args...) -> render()'s object; 2: a module value too
         {"function-ref", 1.0},       // function_ref("name") -> the function as a value
         {"module-ref", 1.0},         // module NAME, module_ref("name"), module(...) { ... }
         {"import-library", 1.0},     // lib = import("lib.scad"), lib.shape(); and lib.foo() (#1190)

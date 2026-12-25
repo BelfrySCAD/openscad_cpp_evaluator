@@ -511,6 +511,13 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    per call); and a global read from a function BEFORE its assignment has run is `undef` with an
    "Ignoring unknown variable" warning, exactly as upstream, where the old fallback had quietly
    computed the not-yet-assigned value.
+**Each name's stack stays ascending by level.** `lookup()` is a merge walk that depends on it, so
+every write goes through `bindAtLevel` (`scope_trail.hpp`), which inserts in order rather than
+pushing. They differ when an older level sets a name after a newer one that is still alive: an
+imported library's globals, a used file's, or a module literal's captures, against the main
+script's own later `wall = 9;`. Pushing hid the newer entry, so the library read its own `wall` as
+undef (1.73.0 and 1.74.0, `ImportLibrary.TheCallersVariablesNeverHideTheLibrarys`).
+
 **Scope-trail level table shrinks (v1.18.0).** `ScopeTrailStorage::parent_` and its indexed twin
 map level -> parent level in a vector indexed by level. Levels came from `++nextLevel_` and were
 never reused, so the vector grew 4 bytes per level for the whole run -- 3 x 64MB on a 13M-call
@@ -2081,6 +2088,11 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
 `supported_feature("render-module")` guard keeps OpenSCAD from ever running it
 (BelfrySCAD #1188; checked on 2026.11-RC1, silent).
 
+- **A module value** works in place of the name (BelfrySCAD #1190, feature level 2):
+  `render_module(lib.mod.plate, 5)`, a `module_ref()` or a module literal, which
+  runs with the variables it captured and is `<module literal>` in a trace. This is
+  how an imported library's module is measured; a dotted string, `"lib.plate"`,
+  is not a name and is refused.
 - **Same measurement:** `evalRenderModule` (`measure_geometry.cpp`) builds the
   subtree with a module call where the literal child block would be, and ends in
   the same `measureCsgSubtree`.
@@ -2097,7 +2109,7 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
   binding. The module gets no children (`$children` is 0); a wrapper module covers that.
 - **Dispatch:** `CallSite::isRenderModuleBuiltin` in `Op::CallFn`.
 - **Refused, with a warning, returning `undef`:** a first argument that is not a
-  string (or is named), no user module of that name (built-in modules are not
+  string or module value (or is named), no user module of that name (built-in modules are not
   supported yet), or a call outside a resolve pass.
 - Tests in `tests/test_render_module.cpp`.
 

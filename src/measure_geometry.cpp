@@ -206,9 +206,9 @@ Value emptyMeasurement() {
 } // namespace
 
 
-// render_module("name", args...). A render() expression's three steps --
+// render_module("name" or module value, args...). A render() expression's three steps --
 // own frame, resolve into it, measure and discard -- with a user module call in
-// place of a literal child block. The module is looked up from the CALLER's
+// place of a literal child block. A name is looked up from the CALLER's
 // scope, as `name(args...);` written there would be.
 Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::string>, Value>> args, EvalContext& ctx,
                                   const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
@@ -217,15 +217,18 @@ Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::strin
         warn("render_module(): geometry is only available during evaluation", where);
         return Value{};
     }
-    const SharedString* name =
-        (args.empty() || args.front().first) ? nullptr : std::get_if<SharedString>(&args.front().second);
-    if (!name) {
-        warn("render_module(): the first argument must be a module name string", where);
+    const Value first = args.empty() || args.front().first ? Value{} : args.front().second;
+    const SharedString* name = std::get_if<SharedString>(&first);
+    const ClosurePtr* closure = std::get_if<ClosurePtr>(&first);
+    const Closure* module = closure && *closure && (*closure)->isModule() ? closure->get() : nullptr;
+    if (!name && !module) {
+        warn("render_module(): the first argument must be a module or a module's name", where);
         return Value{};
     }
-    const std::string moduleName = name->str();
+    const std::string moduleName = name ? name->str() : module->builtinModule;
     if (!lookupScope) lookupScope = ctx.scope;
-    const oscad::ASTNode* declNode = lookupScope ? lookupScope->lookupModule(moduleName) : nullptr;
+    const oscad::ASTNode* declNode = module ? module->moduleDecl
+                                   : lookupScope ? lookupScope->lookupModule(moduleName) : nullptr;
     if (!declNode || declNode->kind() != oscad::NodeKind::ModuleDeclaration) {
         // Built-in modules are not supported yet: a wrapper module covers them.
         warn("render_module(): no user-defined module named '" + moduleName + "'", where);
@@ -242,8 +245,10 @@ Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::strin
     treeStack_.emplace_back();
     std::vector<std::unique_ptr<CSGNode>> sub;
     try {
-        EvalContext childCtx = buildModuleChildCtx(decl, kNoChildren, ctx, std::move(bound));
-        runUserModuleBody(decl, childCtx, where);
+        EvalContext childCtx = buildModuleChildCtx(decl, kNoChildren, ctx, std::move(bound),
+                                                   module ? capturedLetTrail(*module) : nullptr);
+        static const std::string kLiteralName = "<module literal>";
+        runUserModuleBody(decl, childCtx, where, decl.name->name.empty() ? &kLiteralName : nullptr);
         sub = std::move(treeStack_.back());
         treeStack_.pop_back();
     } catch (...) {

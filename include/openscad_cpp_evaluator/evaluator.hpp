@@ -264,7 +264,9 @@ public:
     // from the call site's scope, with the remaining arguments, and returns
     // what `render() { name(args...); }` would -- but as a plain function
     // call, so a library that must also load in OpenSCAD can contain it
-    // (BelfrySCAD #1188). `args` keeps call order, name first, so binding
+    // (BelfrySCAD #1188). The first argument may also be a module value, such
+    // as an imported library's `lib.mod.name` (#1190).
+    // `args` keeps call order, name first, so binding
     // follows the same positional-after-named rule as a real module call.
     // Called from Op::CallFn (isRenderModuleBuiltin) and callFunctionRef.
     // `lookupScope` overrides ctx.scope for finding the module (the VM's).

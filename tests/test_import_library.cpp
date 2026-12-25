@@ -115,6 +115,28 @@ TEST(ImportLibrary, GlobalsOnceAndSharedScope) {
     EXPECT_NE(lines(*r->log).find("ECHO: true, true, true, true"), std::string::npos) << lines(*r->log);
 }
 
+// The caller's own `wall`, set after the library was loaded, used to hide the
+// library's from the library's own code.
+TEST(ImportLibrary, TheCallersVariablesNeverHideTheLibrarys) {
+    const std::string lib = writeFile("lib.scad", "wall = 2; function w() = wall; module m() cube(wall); module e() echo(wall);");
+    auto r = run("b = import(\"" + lib + "\"); wall = 9;\necho(b.w(), wall); b.e(); b.m();");
+    EXPECT_EQ(lines(*r->log), "ECHO: 2, 9\nECHO: 2\n");
+    ASSERT_EQ(r->bodies.size(), 1u);
+    EXPECT_NEAR(r->bodies[0].body->Volume(), 8.0, 1e-9);
+    // A used file's globals are read once too, here by x.
+    auto u = run("use <" + lib + ">\nx = w(); wall = 9;\necho(x, w(), wall);");
+    EXPECT_EQ(lines(*u->log), "ECHO: 2, 2, 9\n");
+}
+
+// The library's own names, its globals and helper modules, still resolve there.
+TEST(ImportLibrary, RenderModuleMeasuresALibraryModule) {
+    const std::string lib = writeFile("measured.scad", "wall = 2;\nmodule _slab(s) cube([s, s, wall]);\nmodule plate(s) _slab(s);\n");
+    auto r = run("b = import(\"" + lib + "\"); wall = 9;\n"
+                 "echo(render_module(b.mod.plate, 5).volume, render_module(b.mod.plate, s=1).volume);");
+    EXPECT_EQ(lines(*r->log), "ECHO: 50, 2\n");
+    EXPECT_TRUE(r->bodies.empty());
+}
+
 TEST(ImportLibrary, NoLeakageEitherWay) {
     const std::string lib = writeFile("lib.scad", R"(
 k = 1;
