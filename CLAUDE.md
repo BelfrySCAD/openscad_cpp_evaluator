@@ -511,6 +511,13 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    per call); and a global read from a function BEFORE its assignment has run is `undef` with an
    "Ignoring unknown variable" warning, exactly as upstream, where the old fallback had quietly
    computed the not-yet-assigned value.
+**Each name's stack stays ascending by level.** `lookup()` is a merge walk that depends on it, so
+every write goes through `bindAtLevel` (`scope_trail.hpp`), which inserts in order rather than
+pushing. They differ when an older level sets a name after a newer one that is still alive: an
+imported library's globals, a used file's, or a module literal's captures, against the main
+script's own later `wall = 9;`. Pushing hid the newer entry, so the library read its own `wall` as
+undef (1.73.0 and 1.74.0, `ImportLibrary.TheCallersVariablesNeverHideTheLibrarys`).
+
 **Scope-trail level table shrinks (v1.18.0).** `ScopeTrailStorage::parent_` and its indexed twin
 map level -> parent level in a vector indexed by level. Levels came from `++nextLevel_` and were
 never reused, so the vector grew 4 bytes per level for the whole run -- 3 x 64MB on a 13M-call

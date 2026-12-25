@@ -159,6 +159,35 @@ TEST(IndexedScopeTrailStorage, PopLevelRemovesItsOwnEntryNotThePhysicallyLastOne
 // way back at M3_LET itself, so this specific case doesn't even need to
 // walk past one level, but the SURROUNDING chain (steps 1-7) must not have
 // corrupted or blocked that walk on its own way out.
+// An older level that sets a name after a newer, still-live one did (the main
+// script's `wall`, set after an imported library's) must not hide the newer's.
+TEST(ScopeTrailStorage, AnOlderLevelSettingLaterHidesNothing) {
+    ScopeTrailStorage<int> s;
+    const int root = s.openLevel(0), lib = s.openLevel(0);
+    s.set("wall", 2, lib);
+    s.set("wall", 9, root);
+    s.set("wall", 10, root);  // and overwrites its own, wherever it sits
+    ASSERT_NE(s.lookup("wall", lib), nullptr);
+    EXPECT_EQ(*s.lookup("wall", lib), 2);
+    EXPECT_EQ(*s.lookup("wall", root), 10);
+    EXPECT_EQ(s.debugEntryCountForTesting("wall"), 2u);
+    s.popLevel(lib);
+    EXPECT_EQ(*s.lookup("wall", root), 10);
+}
+
+TEST(IndexedScopeTrailStorage, AnOlderLevelSettingLaterHidesNothing) {
+    IndexedScopeTrailStorage<int> s(std::make_shared<DynNameIntern>());
+    const int root = s.openLevel(0), lib = s.openLevel(0);
+    s.set("$fn", 2, lib);
+    s.set("$fn", 9, root);
+    s.set("$fn", 10, root);
+    ASSERT_NE(s.lookup("$fn", lib), nullptr);
+    EXPECT_EQ(*s.lookup("$fn", lib), 2);
+    EXPECT_EQ(*s.lookup("$fn", root), 10);
+    s.popLevel(lib);
+    EXPECT_EQ(*s.lookup("$fn", root), 10);
+}
+
 TEST(TrailView, EscapingClosureThroughDoubleTailHopStillSeesAncestorAfterChainUnwinds) {
     std::shared_ptr<TrailView<int>> capturedLet;
     {

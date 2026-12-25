@@ -115,6 +115,19 @@ TEST(ImportLibrary, GlobalsOnceAndSharedScope) {
     EXPECT_NE(lines(*r->log).find("ECHO: true, true, true, true"), std::string::npos) << lines(*r->log);
 }
 
+// The caller's own `wall`, set after the library was loaded, used to hide the
+// library's from the library's own code.
+TEST(ImportLibrary, TheCallersVariablesNeverHideTheLibrarys) {
+    const std::string lib = writeFile("lib.scad", "wall = 2; function w() = wall; module m() cube(wall); module e() echo(wall);");
+    auto r = run("b = import(\"" + lib + "\"); wall = 9;\necho(b.w(), wall); b.e(); b.m();");
+    EXPECT_EQ(lines(*r->log), "ECHO: 2, 9\nECHO: 2\n");
+    ASSERT_EQ(r->bodies.size(), 1u);
+    EXPECT_NEAR(r->bodies[0].body->Volume(), 8.0, 1e-9);
+    // A used file's globals are read once too, here by x.
+    auto u = run("use <" + lib + ">\nx = w(); wall = 9;\necho(x, w(), wall);");
+    EXPECT_EQ(lines(*u->log), "ECHO: 2, 2, 9\n");
+}
+
 TEST(ImportLibrary, NoLeakageEitherWay) {
     const std::string lib = writeFile("lib.scad", R"(
 k = 1;

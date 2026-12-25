@@ -108,6 +108,27 @@ private:
     }
 };
 
+// Binds one name at `level`, in that name's own stack of entries: replaces
+// the level's entry if it has one, else adds it and returns true. The stack
+// stays ascending by level, which lookup() depends on. Nearly always `level`
+// is the newest, and this is a push; but a level that outlives the statement
+// that opened it (an imported or used library's globals, a module literal's
+// captured variables) is newer than the main program's, which can still set
+// the same name afterwards. Pushed on top, that entry hid the newer one.
+template <typename Entry, typename T>
+bool bindAtLevel(std::vector<Entry>& vec, T value, int level) {
+    auto at = vec.end();
+    if (!vec.empty() && vec.back().level >= level) {
+        at = std::lower_bound(vec.begin(), vec.end(), level, [](const Entry& e, int l) { return e.level < l; });
+        if (at->level == level) {
+            at->value = std::move(value);
+            return false;
+        }
+    }
+    vec.insert(at, Entry{std::move(value), level});
+    return true;
+}
+
 template <typename T>
 class ScopeTrailStorage {
 public:
@@ -136,12 +157,7 @@ public:
         // that same level exists (a level is one scope instantiation,
         // never reopened), so this is a pure win, not just a memory
         // optimization: it also collapses that O(N) unwind to O(1).
-        if (!vec.empty() && vec.back().level == level) {
-            vec.back().value = std::move(value);
-            return;
-        }
-        vec.push_back(Entry{std::move(value), level});
-        dirtyAt(level).push_back(&vec);
+        if (bindAtLevel(vec, std::move(value), level)) dirtyAt(level).push_back(&vec);
     }
 
     // Pops every entry pushed at `level`, across every name that was
@@ -189,9 +205,8 @@ public:
     }
 
     // nullptr if `name` has no binding on `myLevel`'s own ancestry chain.
-    // Both `it->second` (a name's own pushes, chronological -- and since
-    // level numbers are assigned in one global monotonically increasing
-    // sequence, chronological order IS ascending-by-level order) and
+    // Both `it->second` (a name's own entries, kept ascending by level --
+    // see bindAtLevel) and
     // myLevel's own ancestry chain (myLevel, parent(myLevel), ...,
     // descending) are sorted -- so this is a standard sorted-merge search
     // for the largest value common to both: whichever side currently
@@ -494,12 +509,7 @@ public:
         // see EvalContext::withScope's own doc comment), so repeated
         // same-block reassignment of a $-variable used to accumulate
         // entries here exactly like a for-loop's plain variable did.
-        if (!vec.empty() && vec.back().level == level) {
-            vec.back().value = std::move(value);
-            return;
-        }
-        vec.push_back(Entry{std::move(value), level});
-        dirtyAt(level).push_back(id);
+        if (bindAtLevel(vec, std::move(value), level)) dirtyAt(level).push_back(id);
     }
 
     // Level-aware, NOT a blind pop_back() -- the exact fix
@@ -549,12 +559,7 @@ public:
             if (dst == src || !keep(intern_->nameFor(id))) return;
             T value = merge(*src, dst);
             std::vector<Entry>& vec = stacks_[static_cast<size_t>(id)];
-            if (!vec.empty() && vec.back().level == dstLevel) {
-                vec.back().value = std::move(value);
-                return;
-            }
-            vec.push_back(Entry{std::move(value), dstLevel});
-            dirtyAt(dstLevel).push_back(id);
+            if (bindAtLevel(vec, std::move(value), dstLevel)) dirtyAt(dstLevel).push_back(id);
         };
         // Below the nearest level both chains share, dstLevel normally has
         // only itself: it was opened straight off that level. Then an entry
