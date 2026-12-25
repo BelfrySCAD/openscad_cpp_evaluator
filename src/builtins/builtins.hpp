@@ -56,6 +56,8 @@ struct BuiltinWrapParams {
 // translate/rotate/scale/mirror/multmatrix/resize share one resolve/
 // generate pair (2D/3D dispatch happens per-body at generate time).
 BuiltinWrapParams computeTransformParams(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx);
+// resize()'s requested size and auto-scaled axes, from its stored "args".
+void resizeArgs(const CallArgs& args, double ns[3], bool autoAxes[3]);
 CSGParams resolveTransform(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx);
 std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& params,
                                             const std::vector<std::unique_ptr<CSGNode>>& children,

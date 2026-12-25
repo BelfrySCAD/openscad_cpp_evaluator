@@ -177,7 +177,9 @@ void appendParams(std::string& out, const CSGParams& params) {
     // hash-bucket layout).
     std::vector<const CSGParams::value_type*> entries;
     entries.reserve(params.size());
-    for (const auto& e : params) entries.push_back(&e);
+    // Not a "$" param: it is for the .csg writer, and changes no geometry.
+    for (const auto& e : params)
+        if (e.first[0] != '$') entries.push_back(&e);
     std::sort(entries.begin(), entries.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
     out += 'P';
     out += std::to_string(entries.size());

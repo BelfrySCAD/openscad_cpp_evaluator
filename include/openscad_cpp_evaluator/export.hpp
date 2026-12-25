@@ -1,9 +1,11 @@
 #pragma once
 
 #include "openscad_cpp_evaluator/colored_body.hpp"
+#include "openscad_cpp_evaluator/csg_node.hpp"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -293,6 +295,9 @@ struct ExportOptions {
     ExportPdfOptions pdf;
     // .pov only.
     ExportPovOptions pov;
+    // .csg only, and required there: the generated tree the bodies came from
+    // (Evaluator::csgTree). Borrowed for the call.
+    const std::vector<std::unique_ptr<CSGNode>>* csgTree = nullptr;
 };
 
 // Writes `bodies` to `path`, choosing the writer from the extension (or
@@ -307,6 +312,23 @@ struct ExportOptions {
 // at all, the format is unknown, or the file cannot be opened.
 std::vector<std::string> exportModel(const std::string& path, const std::vector<ColoredBody>& bodies,
                                       const ExportOptions& opts = {});
+
+// Writes the tree back out as OpenSCAD source, in the layout of OpenSCAD's own
+// .csg export: every call resolved to plain numbers, transforms as
+// multmatrix(). Unlike every other format it keeps the shapes exact, so
+// FreeCAD, which reads .csg, can build true cylinders and save STEP. A node
+// keepsBodiesForCsg() names is written as its finished mesh or outline
+// instead. Returns the warnings to surface.
+std::vector<std::string> writeCsg(const std::string& path, const std::vector<std::unique_ptr<CSGNode>>& tree);
+
+// True for a generated node OpenSCAD or FreeCAD could not rebuild from its
+// arguments -- our own extensions, and anything that reads a font or a file.
+// generateTree() leaves these nodes their bodies, for writeCsg().
+bool keepsBodiesForCsg(const CSGNode& node);
+
+// Drops everything writeCsg() does not read, for a host that keeps the tree
+// from render to export.
+void trimCsgTree(std::vector<std::unique_ptr<CSGNode>>& tree);
 
 // The extensions exportModel understands, lower-case and dot-prefixed.
 const std::vector<std::string>& exportExtensions();

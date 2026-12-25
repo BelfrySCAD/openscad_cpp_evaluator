@@ -516,6 +516,7 @@ CSGParams resolveSphere(Evaluator& ev, const oscad::ModularCall& node, EvalConte
     params["style"] = Value{style};
     params["r"] = Value{r};
     params["segs"] = Value{static_cast<double>(hsides)};
+    params["$disc"] = writtenSettings(effCtx, hsides);
     params["color"] = colorToValue(effCtx.color);
     return params;
 }
@@ -573,6 +574,7 @@ CSGParams resolveCylinder(Evaluator& ev, const oscad::ModularCall& node, EvalCon
     params["r2"] = Value{r2};
     params["center"] = Value{center};
     params["segs"] = Value{static_cast<double>(segs)};
+    params["$disc"] = writtenSettings(effCtx, segs);
     params["color"] = colorToValue(effCtx.color);
     return params;
 }

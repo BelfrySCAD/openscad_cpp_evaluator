@@ -65,7 +65,7 @@ build/tests/oscad_eval_tests --gtest_filter='FormatNumber.*'
 ## CLI
 
 ```
-build/tools/cli/openscad-cpp-evaluator <input.scad> -o <output.{stl,obj,off,3mf}> [--format stl|obj|off|3mf] [--debug]
+build/tools/cli/openscad-cpp-evaluator <input.scad> -o <output.{stl,obj,off,3mf,csg,...}> [--format stl|obj|off|3mf|csg|...] [--debug]
 ```
 
 The output format is inferred from `-o`'s extension, or set explicitly with `--format`.

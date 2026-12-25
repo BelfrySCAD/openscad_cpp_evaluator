@@ -18,6 +18,7 @@ add_executable(oscad_eval_tests
   test_deep_values.cpp
   test_hostile_imports.cpp
   test_export.cpp
+  test_export_csg.cpp
   test_primitives.cpp
   test_openscad_parity.cpp
   test_transforms.cpp

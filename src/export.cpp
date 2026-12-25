@@ -2069,7 +2069,7 @@ std::vector<std::string> writePdf(const std::string& path, const std::vector<Col
 }
 
 const std::vector<std::string>& exportExtensions() {
-    static const std::vector<std::string> exts = {".3mf", ".amf", ".dxf", ".pdf", ".stl", ".obj",
+    static const std::vector<std::string> exts = {".3mf", ".amf", ".csg", ".dxf", ".pdf", ".stl", ".obj",
                                                   ".off", ".ply", ".pov", ".svg", ".wrl", ".x3d"};
     return exts;
 }
@@ -2089,6 +2089,12 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
         const bool twoD = ext == ".svg" || ext == ".pdf" || ext == ".dxf";
         throw std::runtime_error(twoD ? "Current top level object is not a 2D object."
                                       : "Current top level object is empty.");
+    }
+
+    if (ext == ".csg") {
+        // The calls, not the bodies: 2D, 3D or both, and no mesh to check.
+        if (!opts.csgTree) throw std::runtime_error("A .csg export needs the CSG tree the model was built from");
+        return writeCsg(path, *opts.csgTree);
     }
 
     std::vector<std::string> warnings = mixedDimensionWarnings(bodies);

@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
+#include "openscad_cpp_evaluator/export.hpp"
 
 #include <algorithm>
 #include <deque>
@@ -56,7 +57,15 @@ void Evaluator::touchCachedDescendants(CSGNode& node) {
         CSGNode& n = *stack.back();
         stack.pop_back();
         for (const std::unique_ptr<CSGNode>& c : n.children) {
-            if (auto key = manifoldCacheKey(*c)) manifoldCache_->touch(*key);
+            if (auto key = manifoldCacheKey(*c)) {
+                manifoldCache_->touch(*key);
+                // The bodies a .csg export writes, which a miss leaves on
+                // the node (finishMiss).
+                if (c->kind == "offset" || keepsBodiesForCsg(*c)) {
+                    if (auto cached = manifoldCache_->get(*key)) c->bodies = std::move(cached->bodies);
+                    if (!keepsBodiesForCsg(*c)) c->bodies = std::vector<ColoredBody>();
+                }
+            }
             stack.push_back(c.get());
         }
     }
@@ -263,7 +272,9 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
         // already holds its own reference to whatever it wants to keep.
         // Move-assign a fresh vector, not clear() or `= {}`: both keep the
         // capacity, and 35K nodes' worth of 592-byte slots was 230MB.
-        for (const std::unique_ptr<CSGNode>& c : node.children) c->bodies = std::vector<ColoredBody>();
+        // Except where a .csg export has nothing else to write.
+        for (const std::unique_ptr<CSGNode>& c : node.children)
+            if (!keepsBodiesForCsg(*c)) c->bodies = std::vector<ColoredBody>();
         if (f.profiled) {
             reportProfile(node,
                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f.profileStart).count(),

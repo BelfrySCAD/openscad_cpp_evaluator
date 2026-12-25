@@ -472,6 +472,11 @@ std::pair<nb::dict, nb::object> dynStateToPy(const oscadeval::EvalContext& ctx) 
 // means geometry never round-trips through Python at all.
 struct Geometry {
     std::vector<oscadeval::ColoredBody> bodies;
+    // What .csg is written from, trimmed to that. Its nodes' AST pointers
+    // dangle by now; the writer never follows them.
+    std::vector<std::unique_ptr<oscadeval::CSGNode>> csgTree;
+    Geometry() = default;
+    Geometry(Geometry&&) = default;   // move-only, said aloud: nanobind asks the type
 };
 
 // exportModel, with the path/format/warnings marshalling. Releases the GIL:
@@ -553,6 +558,7 @@ nb::list exportModelPy(const std::string& path, const Geometry& geom, const std:
         opts.svg.stroke = svgStroke;
         opts.svg.strokeColor = svgStrokeColor;
         opts.svg.strokeWidth = svgStrokeWidth;
+        opts.csgTree = &geom.csgTree;
         warnings = oscadeval::exportModel(path, geom.bodies, opts);
     }
     nb::list out;
@@ -724,7 +730,10 @@ nb::object evaluate(const std::string& path, nb::dict viewportParams,
     for (const std::string& s : echoes) echoList.append(s);
     auto geom = std::make_shared<Geometry>();
     geom->bodies = std::move(exportBodies);
-    return nb::make_tuple(bodiesToList(bodies), echoList, idSpansToDict(idSpans), csgTreeToPy(csgTree),
+    nb::list pyTree = csgTreeToPy(csgTree);
+    oscadeval::trimCsgTree(csgTree);
+    geom->csgTree = std::move(csgTree);
+    return nb::make_tuple(bodiesToList(bodies), echoList, idSpansToDict(idSpans), pyTree,
                            profileResultToPy(profileResult), dyn, dynExplicit, geom, coverageResultToPy(coverageResult));
 }
 

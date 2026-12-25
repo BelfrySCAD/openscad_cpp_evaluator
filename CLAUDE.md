@@ -1222,8 +1222,8 @@ grep for `ponytail:`.
   — skip it and the mesh comes out non-manifold at the seam). Self-contained 2D geometry math here
   (`dot2`/`len2`/`norm2`, the parabola-canonical-frame rotation in `discretizeArc`) exists nowhere
   else in this codebase.
-- `include/openscad_cpp_evaluator/export.hpp`, `src/export.cpp` — the writers for all twelve
-  formats `exportExtensions()` lists: 3MF, AMF, DXF, PDF, STL, OBJ, OFF, PLY, POV, SVG, VRML, X3D (3MF via
+- `include/openscad_cpp_evaluator/export.hpp`, `src/export.cpp` — the writers for all thirteen
+  formats `exportExtensions()` lists: 3MF, AMF, CSG (`src/export_csg.cpp`), DXF, PDF, STL, OBJ, OFF, PLY, POV, SVG, VRML, X3D (3MF via
   `zip_stored.hpp`'s `writeDeflateZip`). **`exportExtensions()` is the one source of truth for
   which formats exist** — the Python facade and BelfrySCAD's dialog/CLI all ask it rather than
   restating the list, because three hand-written copies had already drifted far enough that `.off`
@@ -1307,6 +1307,24 @@ grep for `ponytail:`.
   maxima with `numeric_limits<double>::min()`, the smallest POSITIVE double). Every number goes
   through the classic locale, the file stream included: Qt sets the process locale, and a grouping
   locale writes a 1500-vertex count as `1.500`.
+  **`writeCsg` is the odd one out: it writes the CSG tree, not the bodies**, as OpenSCAD source in
+  the layout of OpenSCAD's own `.csg`, so shapes stay exact and FreeCAD, which reads `.csg`, builds
+  true cylinders and can save STEP. It needs `ExportOptions::csgTree` and refuses without it; the
+  Python and wasm `Geometry` handles carry the tree past the run, cut down by `trimCsgTree` (the
+  nodes' AST pointers dangle by then, and the writer never follows them). What neither program could
+  rebuild from arguments -- our extensions, `text()`, `import()`, `surface()`, `roof()`, a solid's
+  `offset()`, `$fe` on a curved extrude -- is written as its finished mesh or outline with one
+  warning naming the kinds: `keepsBodiesForCsg` is the list, and the generate pass leaves those
+  nodes their bodies, refilling them from the cache when a hit skips the subtree. A new builtin that
+  OpenSCAD lacks belongs in that list. `$fn`/`$fa`/`$fs` as written ride on primitives as param
+  `"$disc"`; **a `$` param is kept out of the cache key**, since `segs` already decides the geometry.
+  Departures from OpenSCAD's layout are for FreeCAD 26.3's importer, which stops at an empty group,
+  at an `intersection()` of any number but two, and reads one path per `polygon()`: so parts that
+  draw nothing are left out, do-nothing wrappers and identity matrices collapse, intersections nest
+  in pairs, and holes are cut with `difference()`. Groups are `union()`, since `group()` is not a
+  module here. It still fails, on OpenSCAD's files too, for an extrusion or nested boolean inside a
+  two-part `union()`/`intersection()`: `checkObjShape` there recomputes the object and not what it
+  depends on. Polyhedron faces come out as triangles.
   **`writePdf` is the other 2D writer**, and shares `collect2d()` with `writeSvg` so the all-2D
   rule and its refusal have one implementation. Everything else differs from SVG: the drawing is
   **centred on a fixed paper size** rather than the page being cut to fit, and **PDF user space is
