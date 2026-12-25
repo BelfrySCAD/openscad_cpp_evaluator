@@ -96,8 +96,41 @@ TEST(RenderModule, RejectsWhatItCannotRun) {
     const auto lines = echoesOf("module c() cube(1);\n"
                                 "echo(render_module(), render_module(5), render_module(name=\"c\"), render_module(\"cube\"));");
     EXPECT_EQ(only(lines, "ECHO"), std::vector<std::string>{"ECHO: undef, undef, undef, undef"});
-    EXPECT_TRUE(anyContains(lines, "render_module(): the first argument must be a module name string"));
+    EXPECT_TRUE(anyContains(lines, "render_module(): the first argument must be a module or a module's name"));
     EXPECT_TRUE(anyContains(lines, "render_module(): no user-defined module named 'cube'"));
+}
+
+// A module value where the name goes (BelfrySCAD #1190).
+TEST(RenderModule, TakesAModuleValue) {
+    EXPECT_EQ(only(echoesOf("module c(s, h=1) cube([s, s, h]);\n"
+                            "m = module_ref(\"c\");\n"
+                            "echo(render_module(m, 2).volume, render_module(module_ref(\"c\"), h=3, 2).volume);\n"
+                            "o = object(draw=m); echo(render_module(o.draw, 5).volume);"), "ECHO"),
+              (std::vector<std::string>{"ECHO: 4, 12", "ECHO: 25"}));
+}
+
+TEST(RenderModule, AModuleLiteralKeepsTheVariablesItWasWrittenWith) {
+    const auto lines = echoesOf("function make(w) = module(h) { cube([w, w, h]); };\n"
+                                "m = make(3);\n"
+                                "echo(render_module(m, 2).volume);\n"
+                                "function size(w) = render_module(module(h) { cube([w, w, h]); }, 1).volume;\n"
+                                "echo(size(4));\n"
+                                "o = object(w=5, draw=module(h) { cube([self.w, self.w, h]); });\n"
+                                "echo(render_module(o.draw, 1).volume);"
+                                "w = 9; echo(render_module(m, 2).volume);");
+    EXPECT_EQ(lines, (std::vector<std::string>{"ECHO: 18", "ECHO: 16", "ECHO: 25", "ECHO: 18"}));
+}
+
+TEST(RenderModule, NamesALiteralInATrace) {
+    const auto lines = echoesOf("x = render_module(module() { sphere(\"a\" + 1); echo(parent_module(0)); });");
+    EXPECT_TRUE(anyContains(lines, "ECHO: \"<module literal>\"")) << ::testing::PrintToString(lines);
+}
+
+TEST(RenderModule, RefusesABuiltinModuleValueByName) {
+    const auto lines = echoesOf("echo(render_module(module_ref(\"cube\"), 2), render_module(function(x) x));");
+    EXPECT_EQ(only(lines, "ECHO"), std::vector<std::string>{"ECHO: undef, undef"});
+    EXPECT_TRUE(anyContains(lines, "render_module(): no user-defined module named 'cube'"));
+    EXPECT_TRUE(anyContains(lines, "render_module(): the first argument must be a module or a module's name"));
 }
 
 TEST(RenderModule, WarnsAboutAnUndeclaredArgumentAsAModuleCallDoes) {
@@ -107,7 +140,7 @@ TEST(RenderModule, WarnsAboutAnUndeclaredArgumentAsAModuleCallDoes) {
 
 TEST(RenderModule, IsAnnouncedAsAFeature) {
     EXPECT_EQ(only(echoesOf("echo(supported_feature(\"render-module\"));"), "ECHO"),
-              std::vector<std::string>{"ECHO: 1"});
+              std::vector<std::string>{"ECHO: 2"});
 }
 
 TEST(RenderModule, OutsideAnEvaluationWarnsAndIsUndef) {

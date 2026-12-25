@@ -128,6 +128,15 @@ TEST(ImportLibrary, TheCallersVariablesNeverHideTheLibrarys) {
     EXPECT_EQ(lines(*u->log), "ECHO: 2, 2, 9\n");
 }
 
+// The library's own names, its globals and helper modules, still resolve there.
+TEST(ImportLibrary, RenderModuleMeasuresALibraryModule) {
+    const std::string lib = writeFile("measured.scad", "wall = 2;\nmodule _slab(s) cube([s, s, wall]);\nmodule plate(s) _slab(s);\n");
+    auto r = run("b = import(\"" + lib + "\"); wall = 9;\n"
+                 "echo(render_module(b.mod.plate, 5).volume, render_module(b.mod.plate, s=1).volume);");
+    EXPECT_EQ(lines(*r->log), "ECHO: 50, 2\n");
+    EXPECT_TRUE(r->bodies.empty());
+}
+
 TEST(ImportLibrary, NoLeakageEitherWay) {
     const std::string lib = writeFile("lib.scad", R"(
 k = 1;

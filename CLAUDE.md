@@ -2088,6 +2088,11 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
 `supported_feature("render-module")` guard keeps OpenSCAD from ever running it
 (BelfrySCAD #1188; checked on 2026.11-RC1, silent).
 
+- **A module value** works in place of the name (BelfrySCAD #1190, feature level 2):
+  `render_module(lib.mod.plate, 5)`, a `module_ref()` or a module literal, which
+  runs with the variables it captured and is `<module literal>` in a trace. This is
+  how an imported library's module is measured; a dotted string, `"lib.plate"`,
+  is not a name and is refused.
 - **Same measurement:** `evalRenderModule` (`measure_geometry.cpp`) builds the
   subtree with a module call where the literal child block would be, and ends in
   the same `measureCsgSubtree`.
@@ -2104,7 +2109,7 @@ it. This is an ordinary function call, which OpenSCAD parses, and a
   binding. The module gets no children (`$children` is 0); a wrapper module covers that.
 - **Dispatch:** `CallSite::isRenderModuleBuiltin` in `Op::CallFn`.
 - **Refused, with a warning, returning `undef`:** a first argument that is not a
-  string (or is named), no user module of that name (built-in modules are not
+  string or module value (or is named), no user module of that name (built-in modules are not
   supported yet), or a call outside a resolve pass.
 - Tests in `tests/test_render_module.cpp`.
 
