@@ -2182,6 +2182,9 @@ TEST(MeshRepairModule, ToleranceWeldsVerticesThatTheDefaultLeavesSplit) {
     EXPECT_EQ(tight.bodies[0].body->Status(), manifold::Manifold::Error::NoError);
     EXPECT_EQ(loose.bodies[0].body->Status(), manifold::Manifold::Error::NoError);
     EXPECT_LE(loose.bodies[0].body->NumTri(), tight.bodies[0].body->NumTri());
+    Evaluated named = evalSrc(std::string("mesh_repair(tolerance=0.01) ") + split);
+    ASSERT_EQ(named.bodies.size(), 1u);
+    EXPECT_EQ(named.bodies[0].body->NumTri(), loose.bodies[0].body->NumTri());
 }
 
 TEST(MeshRepairModule, RejectsANegativeTolerance) {
