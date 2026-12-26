@@ -1177,39 +1177,31 @@ private:
     // module's own children (translate()/union()/etc.'s internal
     // evalChildren call).
     //
-    // Keyed by (FIRST element, list SIZE) -- NOT the first element alone,
-    // which is not unique: children()'s
-    // forwarding produces two DIFFERENT lists sharing a first element --
-    // bare `children()` forwards the caller's whole list, `children(0)`
-    // a single-element slice of it -- and keying by front alone made
-    // whichever form ran first poison the cache for the other (caught
-    // for real: `module m() { children(); children(0); }\n
-    // m() { cube(); sphere(); }` made children(0) emit BOTH shapes,
-    // or bare children() emit only one, depending on statement order).
-    // (front, size) fully disambiguates every real producer: fixed AST
-    // lists have unique fronts per call site, and the only same-front
-    // pair (bare vs indexed forwarding) always differs in size except
-    // when the lists are literally identical anyway. Same dangling-pointer hazard, same
-    // two-part fix (cleared alongside stmtExprChunkCache_ at the top of
-    // every resolveTreeImpl call, only read/written while inResolvePass_)
-    // as stmtExprChunkCache_ itself.
-    struct ChildrenListKeyHash {
-        size_t operator()(const std::pair<const oscad::ASTNode*, size_t>& k) const {
-            // Standard hash-combine (boost-style golden-ratio mix) --
-            // either half alone collides by construction here.
-            const size_t h1 = std::hash<const oscad::ASTNode*>{}(k.first);
-            const size_t h2 = std::hash<size_t>{}(k.second);
+    // Keyed by the WHOLE list. children() forwards any selection of the
+    // caller's children, so two different lists can share a first element
+    // (`children()` and `children(0)`) and a size too (`children([0,1])` and
+    // `children([0,2])`); a shorter key made the second one draw the first
+    // one's children. The hash reads only the first element and the size,
+    // which tell most lists apart; equality compares every element. Same
+    // dangling-pointer hazard, same two-part fix (cleared alongside
+    // stmtExprChunkCache_ at the top of every resolveTreeImpl call, only
+    // read/written while inResolvePass_) as stmtExprChunkCache_ itself.
+    struct ChildrenListHash {
+        size_t operator()(const std::vector<const oscad::ASTNode*>& list) const {
+            // Standard hash-combine (boost-style golden-ratio mix).
+            const size_t h1 = std::hash<const oscad::ASTNode*>{}(list.front());
+            const size_t h2 = std::hash<size_t>{}(list.size());
             return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
         }
     };
-    std::unordered_map<std::pair<const oscad::ASTNode*, size_t>, std::optional<CompiledChunk>, ChildrenListKeyHash>
+    std::unordered_map<std::vector<const oscad::ASTNode*>, std::optional<CompiledChunk>, ChildrenListHash>
         childrenListChunkCache_;
     // A statement list with its reassignments merged (see
     // mergedStatementList), or nullopt when it has none -- the common
     // case, which then costs one lookup. Same key, same clearing, same
     // dangling-pointer reasoning as childrenListChunkCache_ above.
-    std::unordered_map<std::pair<const oscad::ASTNode*, size_t>, std::optional<std::vector<const oscad::ASTNode*>>,
-                       ChildrenListKeyHash>
+    std::unordered_map<std::vector<const oscad::ASTNode*>, std::optional<std::vector<const oscad::ASTNode*>>,
+                       ChildrenListHash>
         mergedListCache_;
     const std::vector<const oscad::ASTNode*>& mergedStatementList(const std::vector<const oscad::ASTNode*>& children);
 

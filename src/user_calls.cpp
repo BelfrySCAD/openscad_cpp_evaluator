@@ -70,10 +70,9 @@ Value Evaluator::evalExprMaybeCompiled(const oscad::Expression& node, EvalContex
 // why the pass gate is load-bearing, not defensive).
 const CompiledChunk* Evaluator::lookupOrCompileChildrenListChunk(const std::vector<const oscad::ASTNode*>& children) {
     const oscad::ASTNode* first = children.front();
-    const auto key = std::make_pair(first, children.size());
-    auto it = childrenListChunkCache_.find(key);
+    auto it = childrenListChunkCache_.find(children);
     if (it == childrenListChunkCache_.end()) {
-        it = childrenListChunkCache_.emplace(key, tryCompileChildrenList(children, scopeTable_, scopeOfNode(*first), coverage_)).first;
+        it = childrenListChunkCache_.emplace(children, tryCompileChildrenList(children, scopeTable_, scopeOfNode(*first), coverage_)).first;
         if (!it->second) cannotCompile(*first);
         flattenNestedLiterals(*it->second);
     }

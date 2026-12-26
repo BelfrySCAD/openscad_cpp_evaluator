@@ -1006,7 +1006,7 @@ TEST(ModuleBodyCompiles, ReassignmentInsideForLoopBodyDoesNotSpuriouslyWarn) {
 // element slice of it. Whichever form ran first poisoned the cache for
 // the other: here, bare children() cached a two-statement chunk keyed by
 // &cubeStmt, then children(0)'s single-element {&cubeStmt} lookup HIT
-// that key and emitted BOTH shapes. Fixed by keying on (front, size).
+// that key and emitted BOTH shapes.
 TEST(ModuleBodyCompiles, BareAndIndexedChildrenForwardingDoNotShareACachedChunk) {
     // m() emits: children() -> cube+sphere, then children(0) -> cube only.
     // 3 bodies total; the collision bug produced 4 (children(0) emitting
@@ -1023,6 +1023,16 @@ TEST(ModuleBodyCompiles, IndexedThenBareChildrenForwardingDoNotShareACachedChunk
     Evaluated e = evalSrc("module m() { children(0); children(); }\n"
                           "m() { cube(1); sphere(r=1, $fn=8); }");
     EXPECT_EQ(e.bodies.size(), 3u);
+}
+
+// Two selections of one length that begin with the same child: the second one
+// used to draw the first one's children, as the key was (front, size) only.
+TEST(ModuleBodyCompiles, SelectionsWithTheSameFirstChildDoNotShareACachedChunk) {
+    Evaluated e = evalSrc("module m() { children([0,1]); children([0,2]); children([0,0]); }\n"
+                          "m() { cube(1); cube(2); cube(3); }");
+    std::vector<double> volumes;
+    for (const auto& b : e.bodies) volumes.push_back(std::round(b.body->Volume()));
+    EXPECT_EQ(volumes, (std::vector<double>{1, 8, 1, 27, 1, 1}));
 }
 
 TEST(ModuleBodyCompiles, RecursiveModuleWithIfSucceedsWellPastTheOldNativeLimitCompiled) {
