@@ -75,7 +75,7 @@ DxfOptions dxfOptions(Evaluator& ev, const CallArgs& args, const Value& layerArg
     } else if (!std::holds_alternative<std::monostate>(layerArg)) {
         opts.layer = fmtValue(layerArg);
     }
-    const Value originArg = getArg(args, std::nullopt, "origin", Value{});
+    const Value originArg = getArg(args, 3, "origin", Value{});
     const ListPtr* origin = std::get_if<ListPtr>(&originArg);
     if (origin && *origin && (*origin)->items.size() == 2 && std::holds_alternative<double>((*origin)->items[0]) &&
         std::holds_alternative<double>((*origin)->items[1])) {
@@ -85,7 +85,7 @@ DxfOptions dxfOptions(Evaluator& ev, const CallArgs& args, const Value& layerArg
         ev.warn("Unable to convert import(..., origin=" + fmtValue(originArg) + ") parameter to vec2",
                 &node.position());
     }
-    const Value scaleArg = getArg(args, std::nullopt, "scale", Value{});
+    const Value scaleArg = getArg(args, 4, "scale", Value{});
     if (const double* s = std::get_if<double>(&scaleArg); s && *s > 0) opts.scale = *s;
     return opts;
 }
@@ -275,7 +275,7 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
         if (!std::holds_alternative<std::monostate>(fileArg))
             ev.emitWarning("DEPRECATED: filename= is deprecated. Please use file=");
     }
-    Value layerArg = getArg(args, std::nullopt, "layer", Value{});
+    Value layerArg = getArg(args, 1, "layer", Value{});
     if (std::holds_alternative<std::monostate>(layerArg)) {
         layerArg = getArg(args, std::nullopt, "layername", Value{});
         if (!std::holds_alternative<std::monostate>(layerArg))
@@ -556,7 +556,7 @@ std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, 
 
 Value importAsValue(Evaluator& ev, const CallArgs& args, const oscad::ASTNode& node, const EvalContext& ctx) {
     const Value fileArg = getArg(args, 0, "file", Value{});
-    const Value layerArg = getArg(args, std::nullopt, "layer", Value{});
+    const Value layerArg = getArg(args, 1, "layer", Value{});
     if (std::holds_alternative<std::monostate>(fileArg)) {
         ev.error("import: 'file' parameter is required", node);
     }

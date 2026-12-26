@@ -14,6 +14,7 @@ add_executable(oscad_eval_tests
   test_scoping.cpp
   test_bytecode_compiler.cpp
   test_expr_eval.cpp
+  test_language_features.cpp
   test_csg_tree.cpp
   test_deep_values.cpp
   test_hostile_imports.cpp
