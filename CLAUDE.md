@@ -17,6 +17,11 @@ OpenSCAD AST and produces Manifold CSG geometry. This port builds on two depende
   upstream #1789 (969b1417), which fixes it by deleting the same call; unreleased as of 3.5.4.
   The script fails the configure if the source around the call has changed, so **drop the patch
   when bumping past #1789** rather than letting it rot
+- Clipper2, Manifold's own download, always the pinned copy (`MANIFOLD_USE_BUILTIN_CLIPPER2`).
+  **Patched at configure time** by `cmake/patch_clipper2.cmake`: `DoSplitOp()` threw away a small
+  hole whose crossings had rounded to one point, so a 2D union filled it (a triangle of BOSL2's
+  `sparse_wall()`; `Union2d.AHoleClosedByRoundingIsKept`). It is the open AngusJohnson/Clipper2#1109;
+  **drop the patch when Manifold's pin is past it**
 - Boost.Polygon (`boostorg/polygon` + `boostorg/config`, fetched individually — not the full Boost
   superproject) for `roof()`'s Voronoi-diagram construction — wired in as of Phase 6, see below
 - `nothings/stb` (`stb_image.h`; header-only, no build step) for `surface()`'s PNG loader — wired
@@ -574,7 +579,7 @@ with Manifold's builtin static TBB) are Manifold's own downloads, pinned in Mani
 `cmake/manifoldDeps.cmake`; nlohmann_json is the parser's. FetchContent skips `PATCH_COMMAND` for a
 supplied source, so the root `CMakeLists.txt` runs `cmake/patch_manifold.cmake` itself when
 `FETCHCONTENT_SOURCE_DIR_MANIFOLD` is set -- otherwise an offline build would quietly ship the heap
-overflow that patch fixes. Verified 2026-10-06: a fully disconnected configure + build produced the
+overflow that patch fixes. `cmake/patch_clipper2.cmake` always runs that way. Verified 2026-10-06: a fully disconnected configure + build produced the
 Python module and CLI, and rendered text (freetype + harfbuzz).
 
 Run a single test binary or filter:
