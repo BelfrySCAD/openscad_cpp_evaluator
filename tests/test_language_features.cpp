@@ -224,7 +224,7 @@ const Shape kShapes[] = {
     {R"~(rotate_extrude(angle=-90, $fn=8) translate([2,0]) square(1);)~", 3.536, {0,-3,0}, {3,0,1}},
     {R"~(roof("straight") square(4);)~", 10.667, {0,0,0}, {4,4,2}},
     {R"~(roof(method="voronoi", convexity=2) square(4);)~", 10.667, {0,0,0}, {4,4,2}},
-    {R"~(simplify(tolerance=1) sphere(5, $fn=64);)~", 416.94, {-4.97,-4.35,-4.95}, {4.69,4.52,4.95}},
+    {R"~(simplify(tolerance=1) linear_extrude(10) polygon([[0,0],[5,-0.5],[10,0],[10,10],[0,10]]);)~", 1000, {0,0,0}, {10,10,10}},
     {R"~(alpha_wrap(alpha=2, offset=0.1) cube(4);)~", 71.584, {-0.1,-0.1,-0.1}, {4.1,4.1,4.1}},
     {R"~(export_as(name="part") cube(2);)~", 8, {0,0,0}, {2,2,2}},
     {R"~(levelset(field=function(x,y,z) norm([x,y,z]), bounds=[[-3,-3,-3],[3,3,3]], isovalue=2, invert=false, edge=0.5);)~", 32.292, {-2,-2,-2}, {2,2,2}},
