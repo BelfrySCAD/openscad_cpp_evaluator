@@ -123,10 +123,9 @@ void Evaluator::failAssert(const std::vector<std::unique_ptr<oscad::Argument>>& 
 const std::vector<const oscad::ASTNode*>& Evaluator::mergedStatementList(
     const std::vector<const oscad::ASTNode*>& children) {
     if (children.size() < 2) return children;
-    const auto key = std::make_pair(children.front(), children.size());
-    auto it = mergedListCache_.find(key);
+    auto it = mergedListCache_.find(children);
     if (it == mergedListCache_.end()) {
-        it = mergedListCache_.emplace(key, mergeReassignments(children)).first;
+        it = mergedListCache_.emplace(children, mergeReassignments(children)).first;
     }
     return it->second ? *it->second : children;
 }
