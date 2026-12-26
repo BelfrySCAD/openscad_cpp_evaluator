@@ -160,6 +160,9 @@ else()
   set(MANIFOLD_PAR ON CACHE BOOL "" FORCE)
 endif()
 set(MANIFOLD_USE_BUILTIN_TBB ON CACHE BOOL "" FORCE)
+# Manifold's own pinned Clipper2, never one installed on the machine: that one
+# would lack the fix below.
+set(MANIFOLD_USE_BUILTIN_CLIPPER2 ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
   manifold
   GIT_REPOSITORY https://github.com/elalish/manifold.git
@@ -180,6 +183,14 @@ if(FETCHCONTENT_SOURCE_DIR_MANIFOLD)
     COMMAND_ERROR_IS_FATAL ANY)
 endif()
 FetchContent_MakeAvailable(manifold)
+# Clipper2 is Manifold's download, with Manifold's own PATCH_COMMAND, so ours
+# runs here, before anything is compiled: a union could fill a hole -- see
+# cmake/patch_clipper2.cmake. Covers a source handed in, too.
+FetchContent_GetProperties(Clipper2)
+execute_process(
+  COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch_clipper2.cmake
+  WORKING_DIRECTORY ${clipper2_SOURCE_DIR}
+  COMMAND_ERROR_IS_FATAL ANY)
 
 # Boost.Polygon's Voronoi diagram builder, for roof()'s general (multi-
 # contour/hole) case -- fetched as individual per-library repos, not the

@@ -2218,3 +2218,24 @@ TEST(Union2d, PiecesMissingByRoundingErrorAreJoined) {
     Evaluated gap = evalSrc("union() { square(10); translate([10.001, 0]) square([1, 10]); }");
     EXPECT_EQ(gap.bodies[0].section->NumContour(), 2u);
 }
+
+// Clipper2 filled one of this frame's eight holes: two crossings rounded to
+// one point, and the hole they closed off was thrown away as a stray loop
+// (cmake/patch_clipper2.cmake). It is the end of BOSL2's sparse_wall().
+TEST(Union2d, AHoleClosedByRoundingIsKept) {
+    Evaluated u = evalSrc(
+        "k = 0.5428571428571428; h = 5.689230786211394;"
+        "union() {"
+        "  difference() { square([40,100],center=true); square([30,90],center=true); }"
+        "  for (y=[-38,38]) translate([0,y]) for (s=[-k,k])"
+        "    multmatrix([[1,0,0,0],[s,1,0,0],[0,0,1,0],[0,0,0,1]]) square([35,h],center=true);"
+        "}");
+    ASSERT_EQ(u.bodies.size(), 1u);
+    const manifold::CrossSection& cs = *u.bodies[0].section;
+    // The shape is its own mirror image, so each half covers as much.
+    const auto half = [&](double y) {
+        return (cs ^ manifold::CrossSection::Square({40, 50}).Translate({-20, y})).Area();
+    };
+    EXPECT_NEAR(half(0), half(-50), 1e-4);
+    EXPECT_EQ(cs.NumContour(), 8u);
+}
