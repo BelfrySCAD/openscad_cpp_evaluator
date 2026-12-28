@@ -736,6 +736,21 @@ TEST(BcovMeshRepair, AHoleOfAnySizeIsClosed) {
     EXPECT_EQ(report.summary(), "1 hole filled (100000 triangles)");
 }
 
+TEST(BcovMeshRepair, AHoleWithNoRimOfItsOwnIsReportedOpen) {
+    // A whole tetrahedron with a fin on its edge from 1 to 2: that edge has three
+    // faces, so the fin's other two edges are open and lead back to nothing.
+    std::vector<uint64_t> faces{0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2, 1, 2, 4};
+    const std::vector<double> points{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1};
+    MeshRepairReport report;
+    EXPECT_EQ(repairMesh(mesh64(points, faces), report).triVerts, faces);
+    EXPECT_EQ(report.summary(), "1 hole left open");
+    EXPECT_FALSE(report.didAnything());
+    // Without the face 0 3 2 there is a hole to fill as well.
+    faces.erase(faces.begin() + 9, faces.begin() + 12);
+    EXPECT_EQ(checkMesh(repairMesh(mesh64(points, faces), report)).summary(), "2 boundary edges, 1 non-manifold edge");
+    EXPECT_EQ(report.summary(), "1 hole filled (1 triangles), 1 hole left open");
+}
+
 TEST(BcovMeshRepair, AMeshOfNothingButDegenerateFacesComesOutEmpty) {
     MeshRepairReport report;
     const manifold::MeshGL64 out = repairMesh(mesh64({0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 1, 2}), report, 1e-6);

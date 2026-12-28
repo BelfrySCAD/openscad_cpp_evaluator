@@ -1124,8 +1124,8 @@ grep for `ponytail:`.
   genuinely zero-area faces and a needle across a 2e-5 gap with its third corner 0.25 away has an
   area around 2.5e-6. Thin, not degenerate. So a repaired-but-ugly mesh means the tolerance was too
   small; the `polyhedron()` warning names a boundary edge's endpoints, so measure the gap and pass
-  a little more. A boundary loop of fewer than three edges — a crack, not a hole — has no fan to
-  build at all and is reported as left open; only a coarser weld closes that.
+  a little more. A hole whose rim runs into an edge with three faces, such as the open side of a
+  fin, has no loop to fan and is reported as left open: no tolerance closes that.
 
   Not a substitute for a generator that emits a closed mesh: repair costs a full pass over the
   geometry every render. Prompted by BelfrySCAD #521, where BOSL2's `isosurface()` computed a shared

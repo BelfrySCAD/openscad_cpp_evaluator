@@ -335,8 +335,11 @@ std::vector<Vert> weldMap(const M& m, size_t& welded, double tolerance) {
 }
 
 // Boundary loops, as ordered vertex rings. Each boundary edge belongs to
-// exactly one, so following them from any start returns to it.
-std::vector<std::vector<Vert>> boundaryLoops(const std::vector<std::array<Vert, 3>>& tris) {
+// exactly one, so following them from any start returns to it -- except
+// where three faces share an edge, or the surface cannot be wound one way.
+// A walk that ends there is counted in `open`: closing it off fills some of
+// the hole, with three corners or more, but never all of it.
+std::vector<std::vector<Vert>> boundaryLoops(const std::vector<std::array<Vert, 3>>& tris, size_t& open) {
     // Every edge, sorted, so "used exactly once" is a run of length one --
     // the same answer the std::map<Edge,int> gave, without a tree node per
     // edge. `next` stays a multimap: boundary edges are a handful even on a
@@ -366,15 +369,15 @@ std::vector<std::vector<Vert>> boundaryLoops(const std::vector<std::array<Vert, 
         std::vector<Vert> loop;
         Vert start = next.begin()->first;
         Vert cur = start;
-        while (true) {
+        do {
             auto it = next.find(cur);
             if (it == next.end()) break;      // dangling: not a closed ring
             Vert nxt = it->second;
             next.erase(it);
             loop.push_back(cur);
             cur = nxt;
-            if (cur == start) break;
-        }
+        } while (cur != start);
+        if (cur != start) ++open;
         if (loop.size() >= 3) loops.push_back(std::move(loop));
     }
     return loops;
@@ -497,11 +500,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
     // 4. Fill holes. Ear clipping would respect concavity better, but a fan
     //    from the first vertex closes the ring, which is what watertightness
     //    needs; a hole in a printable part is nearly always small.
-    for (const auto& loop : boundaryLoops(tris)) {
-        if (loop.size() < 3) {
-            ++report.unfilledHoles;
-            continue;
-        }
+    for (const auto& loop : boundaryLoops(tris, report.unfilledHoles)) {
         // The new faces belong with the one that borders the hole.
         const auto border = std::lower_bound(edgeTris.begin(), edgeTris.end(),
                                              std::make_pair(edgeKey(undirected(loop[0], loop[1])), size_t{0}));

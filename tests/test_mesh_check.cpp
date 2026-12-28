@@ -561,7 +561,7 @@ TEST(MeshCheck, BothPrecisionsAgreeOnEveryFixture) {
         const manifold::MeshGL fixed = repairMesh(m, r);
         const manifold::MeshGL64 fixed64 = repairMesh(m64, r64);
         EXPECT_EQ(r.summary(), r64.summary()) << name;
-        EXPECT_EQ(r.didAnything(), !r.summary().empty()) << name;
+        EXPECT_EQ(r.didAnything() || r.unfilledHoles, !r.summary().empty()) << name;
         EXPECT_EQ(std::vector<uint64_t>(fixed.triVerts.begin(), fixed.triVerts.end()), fixed64.triVerts) << name;
         EXPECT_EQ(checkMesh(fixed).summary(), checkMesh(fixed64).summary()) << name;
 

@@ -75,7 +75,7 @@ struct MeshRepairReport {
     size_t filledHoles = 0;
     size_t filledTriangles = 0;
     size_t splitVertices = 0;
-    size_t unfilledHoles = 0;      // boundary loops it could not close
+    size_t unfilledHoles = 0;      // holes whose rim runs into a third face, so no filling closes them
     size_t strippedSlivers = 0;    // zero-area faces removed and restitched
 
     bool didAnything() const {
