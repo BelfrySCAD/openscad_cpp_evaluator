@@ -449,6 +449,22 @@ TEST(PolyhedronFaces, ADegenerateFaceDoesNotThrowOrHang) {
     EXPECT_EQ(e.bodies.size(), 1u);
 }
 
+TEST(PolyhedronFaces, FacesTooLargeForSinglePrecisionAreSplit) {
+    // libtess2 works in floats: at 1e39 it was given infinities and crashed,
+    // and at 1e25 its products overflow.
+    for (const char* s : {"1e10", "1e25", "1e39", "1e150"}) {
+        std::vector<std::string> said;
+        evalSrc(std::string("s = ") + s + ";" + R"(
+            L = [[0,0],[2,0],[2,1],[1,1],[1,2],[0,2]];
+            r = render() { polyhedron([for (z=[0,1], p=L) [p.x, p.y, z] * s],
+                [[0,1,2,3,4,5], [11,10,9,8,7,6], for (i=[0:5]) let(j=(i+1)%6) [i, i+6, j+6, j]]); };
+            echo(r.genus, r.dim, len(r.faces), abs(r.boundingbox[1].x / s - 2) < 1e-9);)",
+                [&](const std::string& m) { said.push_back(m); });
+        ASSERT_EQ(said.size(), 1u) << s;
+        EXPECT_EQ(said[0], "ECHO: 0, 3, 20, true") << s;
+    }
+}
+
 // -- 2D minkowski ---------------------------------------------------------
 
 // minkowski() used to drop 2D sections on the floor, silently: this

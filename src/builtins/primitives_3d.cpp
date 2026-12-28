@@ -792,11 +792,17 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
         emit(rawLoop[0], rawLoop[1], rawLoop[2]);
         return;
     }
+    // libtess2 multiplies coordinates in single precision, and an infinity in
+    // it crashes: a face that large is given to it smaller, by a power of two.
+    double largest = 0;
+    for (size_t i : rawLoop)
+        for (double c : verts[i]) largest = std::max(largest, std::abs(c));
+    const double by = largest > 1e15 ? std::ldexp(1.0, -std::ilogb(largest)) : 1.0;
     // As OpenSCAD's tessellate_faces: drop a point equal (in float) to the
     // one before it, and the last while it equals the first.
     auto asFloat = [&](size_t i) {
-        return std::array<float, 3>{static_cast<float>(verts[i][0]), static_cast<float>(verts[i][1]),
-                                    static_cast<float>(verts[i][2])};
+        return std::array<float, 3>{static_cast<float>(verts[i][0] * by), static_cast<float>(verts[i][1] * by),
+                                    static_cast<float>(verts[i][2] * by)};
     };
     std::vector<size_t> loop;
     for (size_t i : rawLoop) {

@@ -1106,6 +1106,8 @@ grep for `ponytail:`.
   `GeometryUtils::tessellatePolygonWithHoles`: odd winding, constrained Delaunay, float input,
   libtess2 picks the plane, a triangle running an input edge backwards is flipped. A triangle
   passes straight through; a face libtess2 does not cover whole falls back to the ear clipper.
+  A face with a coordinate past 1e15 is handed over scaled by a power of two: libtess2 multiplies
+  coordinates in floats, and an overflow there made it crash or flip one edge forever.
   Flat regions may still be split differently from OpenSCAD's STL (Manifold re-splits coplanar
   triangles), which changes nothing: the dovetail matches it to 7e-8.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
