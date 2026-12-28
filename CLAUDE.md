@@ -2479,7 +2479,7 @@ and Manifold later collapsed it with 0.27 of the volume.
 - `cleanShells`: zero-volume shells are dropped, and each remaining shell is probed against the
   definition (in A, in a piece) so a spurious solid or void goes and a real one stays. A void is
   never `Compose`d back (Compose ignores an inside-out shell): solids minus voids turned right side
-  out.
+  out, from the outside in, so that a solid inside a void is added after that void is taken out.
 - `|d|` below `1e-7` of the part's size returns the input: double precision cannot place it.
 
 **Exact contact.** Where parts meet at precisely the offset distance, every contact joins (the

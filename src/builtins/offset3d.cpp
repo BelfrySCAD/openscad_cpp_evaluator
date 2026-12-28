@@ -1143,21 +1143,39 @@ Manifold cleanShells(const Manifold& out, const Manifold& A, const std::function
     const Mesh am = meshOf(A);
     auto inA = [&](const vec3& x) { return winding(x, am) > 0.5; };
 
-    std::vector<Manifold> solids, holes;
+    struct Shell {
+        Manifold body; // right side out
+        bool isVoid;
+        vec3 inside;
+        manifold::Box box;
+    };
+    std::vector<Shell> kept;
     for (const Manifold& p : parts) {
         const vec3 x = probe(p);
         const bool isVoid = p.Volume() < 0;
         bool ok;
         if (d > 0) ok = isVoid ? (!inA(x) && !inPieces(x)) : !(p ^ A).IsEmpty();
         else ok = isVoid ? (!inA(x) || inPieces(x)) : (inA(x) && !inPieces(x));
-        if (!ok) continue;
-        if (isVoid) holes.push_back(rightSideOut(p));
-        else solids.push_back(p);
+        if (ok) kept.push_back({isVoid ? rightSideOut(p) : p, isVoid, x, p.BoundingBox()});
     }
     // Compose() does not read an inside-out shell as a hole, so rebuild: the
-    // solids kept, minus each kept void turned right side out.
-    Manifold res = solids.empty() ? Manifold() : unionPieces(solids);
-    return holes.empty() ? res : res - unionPieces(holes);
+    // solids kept, minus each kept void turned right side out. A solid inside
+    // a void is added after that void is taken out, and its own voids after
+    // that: by how many voids a shell is inside of.
+    std::vector<std::vector<Manifold>> solids(1), holes(1);
+    for (const Shell& p : kept) {
+        size_t depth = 0;
+        for (const Shell& v : kept)
+            if (v.isVoid && &v != &p && v.box.Contains(p.box) && winding(p.inside, meshOf(v.body)) > 0.5) ++depth;
+        if (depth >= solids.size()) { solids.resize(depth + 1); holes.resize(depth + 1); }
+        (p.isVoid ? holes : solids)[depth].push_back(p.body);
+    }
+    Manifold res;
+    for (size_t i = 0; i < solids.size(); ++i) {
+        if (!solids[i].empty()) res = i == 0 ? unionPieces(solids[i]) : res + unionPieces(solids[i]);
+        if (!holes[i].empty()) res = res - unionPieces(holes[i]);
+    }
+    return res;
 }
 
 // One closed, connected surface with no concave edge: a convex solid (a
