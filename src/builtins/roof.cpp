@@ -1,5 +1,6 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/segments.hpp"
@@ -86,7 +87,7 @@ class RoofMesh {
         if (a == b || b == c || c == a) return;
         const auto key = [](int x, int y, int z) {
             if (y < x && y < z) return std::array<int, 3>{y, z, x};
-            if (z < x && z < y) return std::array<int, 3>{z, x, y};
+            if (z < x) return std::array<int, 3>{z, x, y};
             return std::array<int, 3>{x, y, z};
         };
         if (auto reverse = triangles_.find(key(a, c, b)); reverse != triangles_.end()) {
@@ -371,7 +372,8 @@ class RoofBuilder {
         for (size_t i = 0; i < n; ++i) {
             if (!inner[i] || inner[(i + n - 1) % n]) continue; // the start of a run
             std::vector<int> loop;
-            for (size_t j = i; inner[j % n] && j < i + n; ++j) {
+            // The edge before the run is not on the inner side, which ends it.
+            for (size_t j = i; inner[j % n] && OSCAD_ALWAYS(j < i + n); ++j) {
                 const std::vector<int> path = edgePath(*ring[j % n]);
                 loop.insert(loop.end(), path.begin(), path.end());
             }
@@ -696,7 +698,7 @@ class StraightSkeletonRoof {
         const int a = verts_[u].prev, b = verts_[v].next;
         kill(u, at);
         kill(v, at);
-        if (a == v) return; // a loop of two, already retired
+        if (OSCAD_NEVER(a == v)) return; // a loop of two: settle() has retired it
         const int z = makeVertex(verts_[u].lin, verts_[v].lout, p, at);
         link(a, z, b);
         settle({z});
@@ -751,14 +753,15 @@ class StraightSkeletonRoof {
             if (!spokes[i].leaving && spokes[i + 1].leaving && spokes[i + 1].angle - spokes[i].angle <= 1e-9) std::swap(spokes[i], spokes[i + 1]);
         }
         // Match leaving to arriving edges like brackets, counter-clockwise
-        // and round twice so that a match may wrap past the start.
+        // and round twice so that a match may wrap past the start. As many
+        // leave as arrive, so the second round finds every leaving edge used.
         std::vector<int> open, fresh;
         std::vector<bool> used(spokes.size(), false);
         for (size_t k = 0; k < 2 * spokes.size(); ++k) {
             const size_t i = k % spokes.size();
             if (used[i]) continue;
             if (spokes[i].leaving) {
-                if (k < spokes.size()) open.push_back(static_cast<int>(i));
+                open.push_back(static_cast<int>(i));
             } else if (!open.empty()) {
                 const Spoke &o = spokes[open.back()], &a = spokes[i];
                 used[open.back()] = used[i] = true;
@@ -824,9 +827,7 @@ class StraightSkeletonRoof {
             work.pop_back();
             if (!verts_[z].alive) continue;
             const int o = verts_[z].next;
-            if (o == z) {
-                kill(z, node(pos(z), now_));
-            } else if (verts_[o].next == z) { // a loop of two: no area left
+            if (verts_[o].next == z) { // a loop of two: no area left
                 const int zAt = node(pos(z), now_), oAt = node(pos(o), now_);
                 kill(z, zAt);
                 kill(o, oAt);
@@ -940,7 +941,8 @@ class StraightSkeletonRoof {
                         pick = it->second;
                     }
                 }
-                if (pick == segs.size()) break;
+                // As many segments leave each vertex as arrive at it.
+                if (OSCAD_NEVER(pick == segs.size())) break;
                 cur = pick;
             }
             loops.push_back(std::move(loop));
