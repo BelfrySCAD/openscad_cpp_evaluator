@@ -54,7 +54,7 @@ bool equalAt(const Value& a, const Value& b, int depth) {
     const ListPtr* la = std::get_if<ListPtr>(&a);
     const ListPtr* lb = std::get_if<ListPtr>(&b);
     if (la || lb) {
-        if (!la || !lb) return false;
+        if (!la || !lb || !*la || !*lb) return false;
         const auto& ia = (*la)->items;
         const auto& ib = (*lb)->items;
         if (ia.size() != ib.size()) return false;
@@ -68,7 +68,7 @@ bool equalAt(const Value& a, const Value& b, int depth) {
     const ObjectPtr* oa = std::get_if<ObjectPtr>(&a);
     const ObjectPtr* ob = std::get_if<ObjectPtr>(&b);
     if (oa || ob) {
-        if (!oa || !ob) return false;
+        if (!oa || !ob || !*oa || !*ob) return false;
         const auto& pa = (*oa)->items;
         const auto& pb = (*ob)->items;
         if (pa.size() != pb.size()) return false;
