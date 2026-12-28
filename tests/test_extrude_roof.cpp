@@ -170,6 +170,20 @@ TEST(LinearExtrude, BadSlicesWarnAndLeaveTheCountToTheDiscretizer) {
     }
 }
 
+// As OpenSCAD 2026.11-RC1, in volume and vertex for vertex: each axis by
+// itself, twisted (51.633 before) or not (a mesh with open edges before).
+TEST(LinearExtrude, ANegativeScaleCountsAsZero) {
+    const auto body = [](const std::string& args) { return *evalSrc("linear_extrude(height=10, " + args + ") square(4);").bodies.at(0).body; };
+    EXPECT_NEAR(body("scale=-1, twist=40").Volume(), 53.4057, 1e-3);
+    EXPECT_NEAR(body("scale=[1,-1]").Volume(), 80.0, 1e-6);
+    EXPECT_EQ(body("scale=[1,-1]").NumVert(), 51u);
+    for (const auto& [below, zero] : {std::pair{"scale=[1,-1]", "scale=[1,0]"}, {"scale=[-2,1]", "scale=[0,1]"}, {"scale=[-1,-2]", "scale=0"},
+                                      {"scale=-1, twist=40", "scale=0, twist=40"}, {"scale=[-.5,2], twist=90", "scale=[0,2], twist=90"}}) {
+        EXPECT_NEAR(body(below).Volume(), body(zero).Volume(), 1e-9) << below;
+        EXPECT_EQ(body(below).NumTri(), body(zero).NumTri()) << below;
+    }
+}
+
 TEST(LinearExtrude, ArgumentsArePositionalInUpstreamsOrder) {
     // height, v, scale, center, twist, slices, segments
     EXPECT_NEAR(linearExtrude("10, [1,0,1]").box.max.x, 9.0 + 10.0 / std::sqrt(2.0), 1e-3);

@@ -229,6 +229,10 @@ BuiltinWrapParams computeLinearExtrudeParams(Evaluator& ev, const oscad::Modular
         }
     }
 
+    // Below zero counts as zero, as in OpenSCAD.
+    scaleX = std::max(scaleX, 0.0);
+    scaleY = std::max(scaleY, 0.0);
+
     CSGParams params;
     params["height"] = Value{height};
     // How far the top slides sideways per unit of height (0 unless `v`).
@@ -308,7 +312,7 @@ std::vector<ColoredBody> generateLinearExtrude(Evaluator& ev, const CSGParams& p
     // they are split, so Manifold's own Extrude does them.
     // Manifold's nDivisions is the copies BETWEEN the ends: slices - 1.
     manifold::Manifold body =
-        nonLinear && scaleX >= 0 && scaleY >= 0 && height > 0
+        nonLinear && height > 0
             ? extrudeTwisted(polys, height, slices, twist, scaleX, scaleY)
             : manifold::Manifold::Extrude(polys, height, slices - 1, -twist, manifold::vec2(scaleX, scaleY));
     if (std::get<bool>(params.at("center"))) body = body.Translate(manifold::vec3(0, 0, -height / 2));
