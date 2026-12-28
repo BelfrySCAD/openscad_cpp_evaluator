@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -49,10 +50,10 @@ Vec3f normalized(const Vec3f& v) {
     return {v.x / len, v.y / len, v.z / len};
 }
 
+// printf's %.6g, whatever the locale: a comma would break every text format.
 std::string formatG6(float v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(v));
-    return std::string(buf);
+    char buf[32];
+    return {buf, std::to_chars(buf, buf + sizeof buf, static_cast<double>(v), std::chars_format::general, 6).ptr};
 }
 
 // ponytail: writes raw host-endian bytes for float/uint32/uint16, assuming
@@ -1749,15 +1750,10 @@ std::string lowerCopy(const std::string& s) {
 // silently mis-draw.
 std::string pdfNum(double v) {
     if (!std::isfinite(v)) v = 0.0;
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.4f", v);
-    std::string s(buf);
-    const size_t dot = s.find('.');
-    if (dot != std::string::npos) {
-        size_t last = s.find_last_not_of('0');
-        if (last == dot) last = dot - 1;
-        s.erase(last + 1);
-    }
+    char buf[320];  // the largest double has 309 digits before the point
+    std::string s(buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 4).ptr);
+    const size_t last = s.find_last_not_of('0');
+    s.erase(s[last] == '.' ? last : last + 1);
     if (s == "-0") s = "0";
     return s;
 }

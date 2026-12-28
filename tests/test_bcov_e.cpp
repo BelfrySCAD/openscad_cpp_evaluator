@@ -7,6 +7,7 @@
 #include "test_helpers.hpp"
 
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -534,6 +535,35 @@ TEST(BcovExport2d, AGridSizeThatIsNoSizeMeansTwoMillimetres) {
     const std::string two = grid(2);
     EXPECT_NE(grid(5), two);
     for (const double size : {0.0, 0.5, -3.0, std::nan("")}) EXPECT_EQ(grid(size), two) << size;
+}
+
+TEST(BcovExport, AFileReadsTheSameWhateverTheLocale) {
+    // Where the machine has a locale with a decimal comma: a file's numbers are not
+    // written for a person. Coordinates 1.5, and a page 595.2756 points wide.
+    const ColoredBody body = solid(box(0, 0, 0, 1.5, 1.5, 1.5)), section = flat(manifold::CrossSection::Square({1.5, 1.5}));
+    ExportOptions opts;
+    opts.pdf.addMetaData = false;
+    opts.asciiStl = true;
+    const std::vector<std::pair<const char*, ColoredBody>> files{
+        {".off", body}, {".stl", body}, {".obj", body}, {".ply", body}, {".pov", body}, {".wrl", body}, {".x3d", body},
+        {".amf", body}, {".3mf", body}, {".pdf", section}, {".svg", section}, {".dxf", section}};
+    const auto all = [&] {
+        std::vector<std::string> out;
+        for (const auto& [ext, b] : files) out.push_back(exported(ext, {b}, nullptr, opts));
+        return out;
+    };
+    struct Restore {
+        std::string was = std::setlocale(LC_NUMERIC, nullptr);
+        ~Restore() { std::setlocale(LC_NUMERIC, was.c_str()); }
+    } restore;
+    std::setlocale(LC_NUMERIC, "C");
+    const std::vector<std::string> plain = all();
+    EXPECT_NE(plain[0].find("1.5 1.5 1.5"), std::string::npos);
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "German_Germany.1252"}) {
+        if (!std::setlocale(LC_NUMERIC, name)) continue;
+        const std::vector<std::string> there = all();
+        for (size_t i = 0; i < files.size(); ++i) EXPECT_TRUE(there[i] == plain[i]) << files[i].first << " in " << name;
+    }
 }
 
 TEST(BcovExport2d, AStreamDeflateCannotShrinkIsWrittenRaw) {
