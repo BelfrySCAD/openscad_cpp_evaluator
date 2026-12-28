@@ -25,11 +25,13 @@ bool hasPngSignature(const std::string& bytes) {
     return bytes.size() >= 8 && std::memcmp(bytes.data(), kSignature, 8) == 0;
 }
 
-// Image formats besides PNG, recognised by extension only.
-bool hasImageExtension(const std::string& path) {
+// An image other than PNG, which OpenSCAD does not read: named as one and
+// beginning as one, since OpenSCAD reads a text grid under any name.
+bool isOtherImage(const std::string& path, const std::string& bytes) {
+    if (!bytes.starts_with("\xFF\xD8\xFF") && !bytes.starts_with("BM") && !bytes.starts_with("GIF8")) return false;
     std::string ext = oscad::utf8FromPath(oscad::pathFromUtf8(path).extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
-    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif";
+    return ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif";
 }
 
 // More heights than any import may produce: refused with a warning before
@@ -130,7 +132,7 @@ SurfaceData loadSurface(const std::string& path, bool invert) {
         return out;
     }
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (hasPngSignature(bytes) || hasImageExtension(path))
+    if (hasPngSignature(bytes) || isOtherImage(path, bytes))
         readImage(path, bytes, invert, out);
     else
         readGrid(path, bytes, out);

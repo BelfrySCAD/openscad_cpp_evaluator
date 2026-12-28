@@ -1461,10 +1461,11 @@ grep for `ponytail:`.
   two small additive raw-pointer overloads in the `openscad_cpp_parser` submodule itself, and
   matching raw-pointer overloads of `Evaluator::evaluate()`/`resolveTree()`).
 - `include/openscad_cpp_evaluator/surface_load.hpp`, `src/import/surface_load.cpp`,
-  `src/builtins/surface.cpp` — `surface()`. `loadSurfaceHeights()` dispatches by extension to a
-  `.dat` text parser (whitespace-separated numbers, `#` comments, file order reversed — first line
-  = highest Y, matching OpenSCAD's own convention) or `stb_image.h` for PNG/JPEG/BMP/GIF (grayscale
-  luminance mapped to 0-100, `invert=` flips the mapping); `resolveSurface`/`generateSurface`
+  `src/builtins/surface.cpp` — `surface()`. `loadSurface()` goes by the file's content: the PNG
+  signature under any name, or a JPEG/BMP/GIF named and beginning as one (an extension of ours), is
+  read by `stb_image.h`; anything else, a text file named `a.png` too, is a text grid
+  (whitespace-separated numbers, `#` comments, first line at y = 0, as in OpenSCAD). An image's
+  heights are its luminance mapped to 0-100, negated by `invert=`; `resolveSurface`/`generateSurface`
   (`builtins/surface.cpp`) build the terrain solid (grid of top vertices at each height + a flat
   bottom cap + side walls) with vertex/triangle indexing kept identical to the reference's own for
   triangle-count parity.

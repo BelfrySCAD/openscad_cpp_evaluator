@@ -128,6 +128,56 @@ TEST(Surface, UniformGrayImageVolumeMatchesLuminanceFormula) {
     std::filesystem::remove(path);
 }
 
+// OpenSCAD 2026.11-RC1 goes by the PNG signature alone, whatever the file is
+// called; everything else is a text grid. JPEG, BMP and GIF are ours, and are
+// likewise told by how the file begins.
+TEST(Surface, TheFilesContentDecidesBetweenImageAndGrid) {
+    for (const char* name : {"grid.png", "grid.JPG", "grid.jpeg", "grid.bmp", "grid.gif"}) {
+        const auto path = tempPath(name);
+        writeDat(path, {{1, 2}, {3, 4}});
+        std::vector<std::string> log;
+        Evaluated e = evalSrc("surface(file=\"" + path.generic_string() + "\");",
+                              [&](const std::string& m) { log.push_back(m); });
+        EXPECT_TRUE(log.empty()) << name << ": " << log[0];
+        ASSERT_EQ(e.bodies.size(), 1u) << name;
+        ASSERT_TRUE(e.bodies[0].body.has_value()) << name;
+        EXPECT_NEAR(e.bodies[0].body->Volume(), 2.5, 1e-9) << name;
+        std::filesystem::remove(path);
+    }
+
+    // Each kind of image still reads under its own name, and a PNG under any.
+    const std::vector<unsigned char> gray(9, 128);
+    const auto check = [&](const char* name, bool written) {
+        const auto path = tempPath(name);
+        ASSERT_TRUE(written) << name;
+        Evaluated e = evalSrc("surface(file=\"" + path.generic_string() + "\");");
+        ASSERT_EQ(e.bodies.size(), 1u) << name;
+        ASSERT_TRUE(e.bodies[0].body.has_value()) << name;
+        EXPECT_NEAR(e.bodies[0].body->BoundingBox().max.z, 50.196, 0.5) << name;
+        std::filesystem::remove(path);
+    };
+    check("image.dat", stbi_write_png(tempPath("image.dat").string().c_str(), 3, 3, 1, gray.data(), 3) != 0);
+    check("image.jpg", stbi_write_jpg(tempPath("image.jpg").string().c_str(), 3, 3, 1, gray.data(), 95) != 0);
+    check("image.bmp", stbi_write_bmp(tempPath("image.bmp").string().c_str(), 3, 3, 1, gray.data()) != 0);
+    // A 3x3 GIF, every pixel the same gray.
+    static const unsigned char kGif[] = {'G', 'I', 'F', '8', '7', 'a', 3, 0, 3, 0, 129, 0, 0, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0,
+                                         0, 0, ',', 0, 0, 0, 0, 3, 0, 3, 0, 0, 8, 7, 0, 1, 8, 28, 56, 48, 32, 0, ';'};
+    {
+        std::ofstream out(tempPath("image.gif"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(kGif), sizeof kGif);
+    }
+    check("image.gif", true);
+
+    // The signature with nothing readable after it is a broken PNG.
+    const auto path = tempPath("broken.dat");
+    std::ofstream(path, std::ios::binary) << "\x89PNG\r\n\x1a\n1 2\n";
+    std::vector<std::string> log;
+    evalSrc("surface(file=\"" + path.generic_string() + "\");", [&](const std::string& m) { log.push_back(m); });
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_NE(log[0].find("Can't read PNG image '"), std::string::npos) << log[0];
+    std::filesystem::remove(path);
+}
+
 TEST(Surface, InvertFlipsTheHeightMapping) {
     const auto path = tempPath("flat2.png");
     writeGrayscalePng(path, 3, 3, std::vector<unsigned char>(9, 200));
