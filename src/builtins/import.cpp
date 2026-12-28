@@ -1,6 +1,7 @@
 #include "builtins.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
@@ -77,7 +78,7 @@ DxfOptions dxfOptions(Evaluator& ev, const CallArgs& args, const Value& layerArg
     }
     const Value originArg = getArg(args, 3, "origin", Value{});
     const ListPtr* origin = std::get_if<ListPtr>(&originArg);
-    if (origin && *origin && (*origin)->items.size() == 2 && std::holds_alternative<double>((*origin)->items[0]) &&
+    if (origin && (*origin)->items.size() == 2 && std::holds_alternative<double>((*origin)->items[0]) &&
         std::holds_alternative<double>((*origin)->items[1])) {
         opts.xorigin = std::get<double>((*origin)->items[0]);
         opts.yorigin = std::get<double>((*origin)->items[1]);
@@ -130,7 +131,8 @@ Value meshToVnf(const LoadedMesh& mesh) {
         std::vector<Value> face;
         face.reserve(3);
         for (int vi : tri) {
-            if (vi < 0 || static_cast<size_t>(vi) >= mesh.verts.size()) continue;
+            // Every loader ends in weldVertices(), which refuses such an index.
+            if (OSCAD_NEVER(vi < 0 || static_cast<size_t>(vi) >= mesh.verts.size())) continue;
             const std::array<double, 3>& v = mesh.verts[static_cast<size_t>(vi)];
             auto it = vertMap.find(v);
             int idx;
@@ -192,18 +194,14 @@ Value contoursToValue(const std::vector<Contour2d>& contours) {
     return Value{makeList(std::move(outer))};
 }
 
+// Reads back what contoursToValue() made.
 std::vector<Contour2d> valueToContours(const Value& v) {
     std::vector<Contour2d> out;
-    const ListPtr* outer = std::get_if<ListPtr>(&v);
-    if (!outer || !*outer) return out;
-    for (const Value& cVal : (*outer)->items) {
-        const ListPtr* c = std::get_if<ListPtr>(&cVal);
-        if (!c || !*c) continue;
+    for (const Value& c : std::get<ListPtr>(v)->items) {
         Contour2d contour;
-        for (const Value& pVal : (*c)->items) {
-            const ListPtr* p = std::get_if<ListPtr>(&pVal);
-            if (!p || !*p || (*p)->items.size() < 2) continue;
-            contour.push_back({toDoubleLenient((*p)->items[0]), toDoubleLenient((*p)->items[1])});
+        for (const Value& p : std::get<ListPtr>(c)->items) {
+            const auto& xy = std::get<ListPtr>(p)->items;
+            contour.push_back({std::get<double>(xy[0]), std::get<double>(xy[1])});
         }
         out.push_back(std::move(contour));
     }
@@ -372,55 +370,51 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
         params["contours"] = contoursToValue(contours);
         return params;
     }
-    if (isMeshExt(ext)) {
-        // OpenSCAD 2026.02.01's notice, without a location, as it prints it.
-        if (ext == ".amf") ev.emitWarning("DEPRECATED: AMF import is deprecated. Please use 3MF instead.");
-        LoadedMesh mesh;
-        try {
-            mesh = loadMeshByExt(path, ext);
-        } catch (const std::exception& e) {
-            return failed(std::string(e.what()) + locSuffix(&node.position()));
-        }
-        for (const std::string& w : mesh.warnings) ev.warn("import: '" + path + "': " + w, &node.position());
-        if (center && !mesh.verts.empty()) {
-            double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
-            for (const auto& v : mesh.verts)
-                for (int k = 0; k < 3; ++k) {
-                    lo[k] = std::min(lo[k], v[k]);
-                    hi[k] = std::max(hi[k], v[k]);
-                }
-            for (auto& v : mesh.verts)
-                for (int k = 0; k < 3; ++k) v[k] -= (lo[k] + hi[k]) / 2;
-        }
-        std::vector<Value> vertsFlat;
-        vertsFlat.reserve(mesh.verts.size() * 3);
-        for (const auto& v : mesh.verts) {
-            vertsFlat.push_back(Value{v[0]});
-            vertsFlat.push_back(Value{v[1]});
-            vertsFlat.push_back(Value{v[2]});
-        }
-        std::vector<Value> trisFlat;
-        trisFlat.reserve(mesh.tris.size() * 3);
-        for (const auto& t : mesh.tris) {
-            trisFlat.push_back(Value{static_cast<double>(t[0])});
-            trisFlat.push_back(Value{static_cast<double>(t[1])});
-            trisFlat.push_back(Value{static_cast<double>(t[2])});
-        }
-        params["kind"] = Value{std::string("mesh")};
-        params["repair"] = Value{repair};
-        params["tolerance"] = toleranceArg;
-        params["verts"] = Value{makeList(std::move(vertsFlat))};
-        params["tris"] = Value{makeList(std::move(trisFlat))};
-        return params;
+    // What is left is a mesh.
+    // OpenSCAD 2026.02.01's notice, without a location, as it prints it.
+    if (ext == ".amf") ev.emitWarning("DEPRECATED: AMF import is deprecated. Please use 3MF instead.");
+    LoadedMesh mesh;
+    try {
+        mesh = loadMeshByExt(path, ext);
+    } catch (const std::exception& e) {
+        return failed(std::string(e.what()) + locSuffix(&node.position()));
     }
-    return params;  // unreachable: every supported extension returned above
+    for (const std::string& w : mesh.warnings) ev.warn("import: '" + path + "': " + w, &node.position());
+    if (center && !mesh.verts.empty()) {
+        double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+        for (const auto& v : mesh.verts)
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], v[k]);
+                hi[k] = std::max(hi[k], v[k]);
+            }
+        for (auto& v : mesh.verts)
+            for (int k = 0; k < 3; ++k) v[k] -= (lo[k] + hi[k]) / 2;
+    }
+    std::vector<Value> vertsFlat;
+    vertsFlat.reserve(mesh.verts.size() * 3);
+    for (const auto& v : mesh.verts) {
+        vertsFlat.push_back(Value{v[0]});
+        vertsFlat.push_back(Value{v[1]});
+        vertsFlat.push_back(Value{v[2]});
+    }
+    std::vector<Value> trisFlat;
+    trisFlat.reserve(mesh.tris.size() * 3);
+    for (const auto& t : mesh.tris) {
+        trisFlat.push_back(Value{static_cast<double>(t[0])});
+        trisFlat.push_back(Value{static_cast<double>(t[1])});
+        trisFlat.push_back(Value{static_cast<double>(t[2])});
+    }
+    params["kind"] = Value{std::string("mesh")};
+    params["repair"] = Value{repair};
+    params["tolerance"] = toleranceArg;
+    params["verts"] = Value{makeList(std::move(vertsFlat))};
+    params["tris"] = Value{makeList(std::move(trisFlat))};
+    return params;
 }
 
 std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, const std::vector<std::unique_ptr<CSGNode>>&,
                                          const oscad::ASTNode& node) {
-    const auto kindIt = params.find("kind");
-    if (kindIt == params.end()) return {};
-    const SharedString& kind = std::get<SharedString>(kindIt->second);
+    const SharedString& kind = std::get<SharedString>(params.at("kind"));
     if (kind == "failed") {
         ev.emitWarning("ERROR: " + std::get<SharedString>(params.at("message")));
         return {};
@@ -455,8 +449,8 @@ std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, 
         result.color = valueToColor(params.at("color"));
         return {result};
     }
-    if (kind != "mesh") return {};
 
+    // A mesh.
     const auto& tris = std::get<ListPtr>(params.at("tris"))->items;
     if (tris.empty()) return {};  // nothing to draw, as OpenSCAD draws nothing
 
@@ -481,22 +475,19 @@ std::vector<ColoredBody> generateImport(Evaluator& ev, const CSGParams& params, 
     // merging vertices that are genuinely distinct on any real model.
     manifold::MeshGL64& mesh = mesh64;
 
-    const auto repairIt = params.find("repair");
-    const bool repair = repairIt != params.end() && truthy(repairIt->second);
+    const bool repair = std::get<bool>(params.at("repair"));
     if (repair) {
         double tolerance = kDefaultWeldTolerance;
-        const auto tolIt = params.find("tolerance");
-        if (tolIt != params.end()) {
-            if (const double* t = std::get_if<double>(&tolIt->second)) {
-                if (*t < 0.0) {
-                    ev.warn("import: tolerance must not be negative; using the default",
-                            &node.position());
-                } else {
-                    tolerance = *t;
-                }
-            } else if (!std::holds_alternative<std::monostate>(tolIt->second)) {
-                ev.warn("import: tolerance must be a number", &node.position());
+        const Value& given = params.at("tolerance");
+        if (const double* t = std::get_if<double>(&given)) {
+            if (*t < 0.0) {
+                ev.warn("import: tolerance must not be negative; using the default",
+                        &node.position());
+            } else {
+                tolerance = *t;
             }
+        } else if (!std::holds_alternative<std::monostate>(given)) {
+            ev.warn("import: tolerance must be a number", &node.position());
         }
         const MeshDiagnosis before = checkMesh(mesh);
         MeshRepairReport rep;
