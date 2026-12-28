@@ -1475,6 +1475,11 @@ grep for `ponytail:`.
   source is GPL; do not read or port it): `LINE`/`CIRCLE`/`ARC`/`ELLIPSE`/`LWPOLYLINE`/`INSERT`
   become segments (arcs by the circle fragment rules), points snap to a 1/1024 grid, segments chain
   into paths that are ALL closed (an open chain gets a straight closing edge), filled even-odd;
+  which segments join where three or more meet follows `joinSegments`' rules, read off 2026.11-RC1's
+  output (a second-pass path that does not close loses its first or last point, by its turn at its
+  leftmost point) and agreeing with it on every one of thousands of random networks. One known
+  difference: in RC1 a line of a BLOCK's definition that touches, in raw coordinates, an open
+  chain's end keeps that end from counting as loose;
   `origin=`/`scale=`/`layer=` and its warnings ("Illegal value", "Not enough input values",
   "Unsupported DXF Entity") as OpenSCAD has them. The notes atop `dxf_import.cpp` list the rules,
   the two ellipse bugs deliberately not copied, and the `POLYLINE` extension.

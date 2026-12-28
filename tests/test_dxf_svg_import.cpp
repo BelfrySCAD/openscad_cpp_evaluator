@@ -212,6 +212,52 @@ TEST(DxfImport, OverlapsAreFilledEvenOdd) {
     EXPECT_NEAR(importDxf(dxfFile(ents)).section.Area(), 150.0, 1e-9);
 }
 
+// Where three or more segments meet, which of them join depends on the order
+// of the file, the direction of the first one and where the points lie. The
+// areas are OpenSCAD 2026.11-RC1's for the same files.
+TEST(DxfImport, SegmentsMeetingAtAPointJoinAsInOpenSCAD) {
+    using Points = std::map<char, std::array<double, 2>>;
+    const Points kSquare{{'A', {0, 0}}, {'B', {4, 0}}, {'C', {4, 4}}, {'D', {0, 4}}, {'E', {3, 1}}};
+    const Points kQuad{{'A', {-30, -3}}, {'B', {28, 5}}, {'C', {3, 27}}, {'D', {-7, -25}},
+                       {'E', {12, -20}}, {'F', {20, -12}}};
+    const Points kTwoLeftmost{{'A', {-30, 20}}, {'B', {-30, -3}}, {'C', {3, 27}}, {'D', {18, -25}}};
+    const Points kTurn{{'A', {-13, 1}}, {'B', {1, -16}}, {'C', {-30, -12}}, {'F', {-8, -21}}, {'D', {15, 0}}, {'E', {16, 3}}};
+    struct Case {
+        const Points& at;
+        const char* lines;  // "AB BC": a LINE from A to B, then one from B to C
+        double area;
+    };
+    const Case cases[] = {
+        {kSquare, "AB BC CD DA AE EC", 16},
+        {kSquare, "AE EC AB BC CD DA", 4},
+        // A triangle and a detour, A-D-B: with or without the detour.
+        {kQuad, "AB AC BC AD BD", 1468},
+        {kQuad, "CA AB BC AD BD", 738},
+        // The same line twice.
+        {kQuad, "AB AB AC BC", 0},
+        {kQuad, "BA AB AC BC", 738},
+        // Two points equally far left.
+        {kTwoLeftmost, "AC BA BD DA BC", 552},
+        {kTwoLeftmost, "AB AC BC AD BD", 379.5},
+        // A loose line elsewhere changes how the rest is read.
+        {kTurn, "AB BC FB AF FC", 142.66},
+        {kTurn, "AB BC FB AF FC DE", 95.5},
+        // Taking one path leaves new loose ends.
+        {kQuad, "AB CD AC BE EF BF ED CF AF", 928.08},
+        // A LINE of no length still counts as two ends at its point.
+        {kQuad, "AB BC CA AD", 738},
+        {kQuad, "AB BC CA AD DD", 1468},
+    };
+    for (const Case& c : cases) {
+        std::string ents;
+        for (const char* p = c.lines; *p; p += p[2] ? 3 : 2) {
+            const auto &a = c.at.at(p[0]), &b = c.at.at(p[1]);
+            ents += lineEnt(a[0], a[1], b[0], b[1]);
+        }
+        EXPECT_NEAR(importDxf(dxfFile(ents)).section.Area(), c.area, 0.2) << c.lines;
+    }
+}
+
 TEST(DxfImport, PointsSnapToAGridOf1024ths) {
     // 10.1 lands on 10342/1024, and the gap to 10 stays open.
     const DxfRun r = importDxf(dxfFile(lineEnt(0, 0, 10, 0) + lineEnt(10.1, 0, 10, 10) + lineEnt(10, 10, 0, 0)));
