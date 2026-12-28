@@ -41,8 +41,8 @@ std::string oscTypeName(const Value& v) {
     // calling either one "undefined" made `[1] + [0:2]` report a phantom
     // undef operand.
     if (std::holds_alternative<OscRange>(v)) return "range";
-    if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v)) return *c && (*c)->isModule() ? "module" : "function";
-    return "undefined";
+    const ClosurePtr& c = std::get<ClosurePtr>(v);
+    return c && c->isModule() ? "module" : "function";
 }
 
 namespace {
@@ -640,18 +640,16 @@ std::string fmtLeaf(const Value& v) {
     }
     if (const double* d = std::get_if<double>(&v)) return formatNumber(*d);
     if (const SharedString* s = std::get_if<SharedString>(&v)) return "\"" + *s + "\"";
-    if (const ClosurePtr* c = std::get_if<ClosurePtr>(&v)) {
-        // The reference prints a function literal as its own source. Falling
-        // back only when the closure has no node, which nothing constructs
-        // today but the field is a pointer.
-        if (*c && (*c)->node) return formatFunctionLiteral(*(*c)->node);
-        if (*c && (*c)->decl) return "function " + (*c)->decl->name->name;
-        if (*c && !(*c)->builtin.empty()) return "function " + (*c)->builtin;
-        if (*c && (*c)->moduleLiteral) return (*c)->moduleLiteral->toString();
-        if (*c && (*c)->moduleDecl) return "module " + (*c)->moduleDecl->name->name;
-        if (*c && !(*c)->builtinModule.empty()) return "module " + (*c)->builtinModule;
-    }
-    return "<function-literal>"; // OscRange handled above
+    const ClosurePtr& c = std::get<ClosurePtr>(v);  // fmtValue prints a list or an object itself
+    if (!c) return "<function-literal>";
+    // The reference prints a function literal as its own source.
+    if (c->node) return formatFunctionLiteral(*c->node);
+    if (c->decl) return "function " + c->decl->name->name;
+    if (!c->builtin.empty()) return "function " + c->builtin;
+    if (c->moduleLiteral) return c->moduleLiteral->toString();
+    if (c->moduleDecl) return "module " + c->moduleDecl->name->name;
+    if (!c->builtinModule.empty()) return "module " + c->builtinModule;
+    return "<function-literal>";  // names nothing, which no script makes
 }
 
 // A key printed bare: an ASCII identifier, as upstream's keyIsIdentifier.
@@ -818,7 +816,7 @@ void appendEachInto(std::vector<Value>& out, const Value& v) {
 
 void ListBuilder::appendEach(const Value& v) {
     if (const ListPtr* l = std::get_if<ListPtr>(&v); l && *l) {
-        if (!seed && rest.empty() && !tail) {
+        if (!seed && rest.empty()) {
             seed = *l;
             return;
         }
