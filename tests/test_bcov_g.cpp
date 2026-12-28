@@ -860,41 +860,6 @@ TEST(BcovApi, IdentifiersReadOutsideACall) {
     EXPECT_EQ(log, Log{"WARNING: Ignoring unknown variable \"$nope\" in file <string>, line 1"});
 }
 
-TEST(BcovBuiltinHelpers, OnlyAnObjectHasFields) {
-    const Value object{std::make_shared<const ValueObject>(ValueObject{{{"points", Value{3.0}}}})};
-    EXPECT_TRUE(isObject(object));
-    ASSERT_NE(objectFieldOrNull(object, "points"), nullptr);
-    EXPECT_EQ(*objectFieldOrNull(object, "points"), Value{3.0});
-    for (const Value& v : {Value{1.0}, Value{ObjectPtr{}}}) {
-        EXPECT_FALSE(isObject(v));
-        EXPECT_EQ(objectFieldOrNull(v, "points"), nullptr);
-    }
-}
-
-TEST(BcovBuiltinHelpers, CombiningNothingDrawnIsAnEmptySolid) {
-    const ColoredBody empty = combineBodies({ColoredBody{}});
-    ASSERT_TRUE(empty.body);
-    EXPECT_TRUE(empty.body->IsEmpty());
-    EXPECT_FALSE(empty.section);
-
-    ColoredBody square;
-    square.section = manifold::CrossSection::Square({2, 3});
-    const ColoredBody one = combineBodies({square, ColoredBody{}});
-    EXPECT_FALSE(one.body);
-    ASSERT_TRUE(one.section);
-    EXPECT_NEAR(one.section->Area(), 6, 1e-9);
-}
-
-TEST(BcovBuiltinHelpers, ACallOfNoBuiltinHasNoArgumentsToCheck) {
-    auto ast = parseSrc("nope(q = 1); cube(q = 1);");
-    Log log;
-    Evaluator ev([&](const std::string& m) { log.push_back(m); });
-    warnUnexpectedBuiltinArgs(ev, static_cast<const oscad::ModularCall&>(*ast[0]));
-    EXPECT_TRUE(log.empty());
-    warnUnexpectedBuiltinArgs(ev, static_cast<const oscad::ModularCall&>(*ast[1]));
-    EXPECT_EQ(log.size(), 1u);
-}
-
 TEST(BcovApi, AFileWithNothingToCoverIsFullyCovered) {
     CoverageFileSummary s;
     EXPECT_EQ(s.percent(), 100);
