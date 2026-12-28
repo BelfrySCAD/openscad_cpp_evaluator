@@ -183,6 +183,17 @@ uint32_t utf8DecodeFirst(const std::string& s) {
     return c0; // malformed lead byte -- fall back to the raw byte value
 }
 
+// Whole characters only, each the shortest spelling of a code point that may
+// be written at all -- what g_utf8_validate accepts.
+bool utf8IsValid(const std::string& s) {
+    if (utf8IsAscii(s)) return true;
+    for (const std::string& ch : utf8Chars(s)) {
+        const uint32_t cp = utf8DecodeFirst(ch);
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || utf8Encode(cp) != ch) return false;
+    }
+    return true;
+}
+
 // -- min/max/pow ----------------------------------------------------------
 
 Value builtinMinMax(const CallArgs& args, bool wantMax) {
@@ -1451,6 +1462,10 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             const Value s = getArg(args, 0, "s", Value{});
             const SharedString* str = std::get_if<SharedString>(&s);
             if (!str || str->empty()) return Value{};
+            if (!utf8IsValid(*str)) {
+                ev.warn("ord() argument '" + str->str() + "' is not a valid utf8 string", &node.position());
+                return Value{};
+            }
             return Value{static_cast<double>(utf8DecodeFirst(*str))};
         }
         case BuiltinFnId::IsUndef: return Value{std::holds_alternative<std::monostate>(getArg(args, 0, "x", Value{}))};

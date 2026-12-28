@@ -677,6 +677,18 @@ TEST(BuiltinArgDiagnostics, NormAndCrossHaveTheirOwnMessages) {
     EXPECT_TRUE(builtinWarnings("cross([1,2],[3,4])").empty());
 }
 
+// The whole string is checked, not only its first character.
+TEST(BuiltinArgDiagnostics, OrdRejectsInvalidUtf8) {
+    for (const std::string bad : {"\xFF", "a\xFF", "\xC3", "\xE2\x82", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80"}) {
+        EXPECT_EQ(builtinWarnings("ord(\"" + bad + "\")"),
+                  (std::vector<std::string>{"WARNING: ord() argument '" + bad + "' is not a valid utf8 string"}));
+        Evaluator ev;
+        EXPECT_TRUE(isUndef(evalSrc("ord(\"" + bad + "\")", ev)));
+    }
+    Evaluator ev;
+    EXPECT_DOUBLE_EQ(asNum(evalSrc("ord(\"\xF4\x8F\xBF\xBF\")", ev)), 1114111.0);
+}
+
 TEST(BuiltinArgDiagnostics, HasKeyRejectsANonStringKeyAsUndef) {
     // This answered `false` before, which reads as "the key isn't there"
     // rather than "that isn't a key".
