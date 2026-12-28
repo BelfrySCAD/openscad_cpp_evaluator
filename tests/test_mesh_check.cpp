@@ -218,6 +218,23 @@ TEST(MeshRepair, WeldsSplitVerticesThatWereFakingAHole) {
     EXPECT_EQ(checkMesh(fixed).boundaryEdges, 0u) << checkMesh(fixed).summary();
 }
 
+// Faces that fill a hole count towards the volume of the piece they close.
+// They used to count towards the first piece, which turned the second one,
+// or only its faces, the wrong way round.
+TEST(MeshRepair, FillsAHoleInALaterPiece) {
+    manifold::MeshGL m = tetra();
+    for (const float v : {5, 0, 0,  6, 0, 0,  5, 1, 0,  5, 0, 1}) m.vertProperties.push_back(v);
+    for (const uint32_t v : {4, 6, 5,  4, 5, 7,  5, 6, 7}) m.triVerts.push_back(v);  // no {4, 7, 6}
+    MeshRepairReport r;
+    const manifold::MeshGL out = repairMesh(m, r);
+    EXPECT_EQ(r.filledHoles, 1u);
+    EXPECT_EQ(r.reversedFaces, 0u);
+    EXPECT_TRUE(checkMesh(out).ok()) << checkMesh(out).summary();
+    const manifold::Manifold solid(out);
+    ASSERT_EQ(solid.Status(), manifold::Manifold::Error::NoError);
+    EXPECT_NEAR(solid.Volume(), 1.0 / 3, 1e-6);
+}
+
 TEST(MeshRepair, RewindsAReversedFace) {
     manifold::MeshGL m = tetra();
     std::swap(m.triVerts[1], m.triVerts[2]);

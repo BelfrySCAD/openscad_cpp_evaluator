@@ -422,6 +422,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
 
     std::vector<size_t> component;
     size_t nComponents = 0;
+    std::vector<std::pair<uint64_t, size_t>> edgeTris;  // each edge with a face on it, sorted
 
     // 3. Orientation. Flood-fill from one face per connected component,
     //    reversing any neighbour that shares an edge in the same direction.
@@ -433,7 +434,6 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
         // but it can stop allocating a tree node per edge. Sorted flat, then
         // searched by equal_range. Faces still come back in ascending index
         // order within an edge, which the fill's traversal order depends on.
-        std::vector<std::pair<uint64_t, size_t>> edgeTris;
         edgeTris.reserve(tris.size() * 3);
         for (size_t i = 0; i < tris.size(); ++i) {
             for (int e = 0; e < 3; ++e) {
@@ -484,6 +484,10 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
             ++report.unfilledHoles;
             continue;
         }
+        // The new faces belong with the one that borders the hole.
+        const auto border = std::lower_bound(edgeTris.begin(), edgeTris.end(),
+                                             std::make_pair(edgeKey(undirected(loop[0], loop[1])), size_t{0}));
+        component.resize(component.size() + loop.size() - 2, component[border->second]);
         for (size_t i = 1; i + 1 < loop.size(); ++i) {
             tris.push_back({loop[0], loop[i], loop[i + 1]});
             ++report.filledTriangles;
@@ -497,10 +501,9 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
     //    which way it went, and is only meaningful now that the holes are
     //    closed, so this has to come after step 4.
     if (nComponents) {
-        component.resize(tris.size(), 0);      // filled faces inherit component 0
         std::vector<double> volume(nComponents, 0.0);
         for (size_t i = 0; i < tris.size(); ++i) {
-            const size_t c = component[i] == SIZE_MAX ? 0 : component[i];
+            const size_t c = component[i];
             double a[3], b[3], cpt[3];
             pos(mesh, tris[i][0], a); pos(mesh, tris[i][1], b); pos(mesh, tris[i][2], cpt);
             volume[c] += (a[0] * (b[1] * cpt[2] - b[2] * cpt[1])
@@ -508,7 +511,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
                           + a[2] * (b[0] * cpt[1] - b[1] * cpt[0])) / 6.0;
         }
         for (size_t i = 0; i < tris.size(); ++i) {
-            const size_t c = component[i] == SIZE_MAX ? 0 : component[i];
+            const size_t c = component[i];
             if (volume[c] < 0) std::swap(tris[i][1], tris[i][2]);
         }
     }
