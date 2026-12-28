@@ -283,6 +283,10 @@ public:
     // evalFunctionRef finds a function. The portable spelling of `module NAME`.
     Value evalModuleRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args, EvalContext& ctx,
                         const oscad::ASTNode& node, const oscad::Scope* lookupScope = nullptr);
+    // `ref` (a function or module reference), keeping the variables of the
+    // module its declaration is nested in, so it can be called from outside
+    // that module's body, as from children(). As is, when it is not nested.
+    ClosurePtr bindReference(ClosurePtr ref, const EvalContext& ctx);
     // The name a builtin module call runs as: its own, except for a call
     // through a module value that names a builtin (`m = module cube; m(2);`),
     // which runs as that builtin. Builtin resolvers read the name here, never
@@ -704,8 +708,10 @@ public:
     // the compiled body inside evalUserFunctionCore's callstack/profile/
     // debug bracket.
     // Public: bytecode_vm.cpp is a separate translation unit.
+    // `capturedLet`: a reference's own (bindReference).
     Value evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl, BoundArgs bound,
-                                     EvalContext& ctx, const oscad::Position* callPos);
+                                     EvalContext& ctx, const oscad::Position* callPos,
+                                     const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
 
     // Same, for a call whose callee was only resolvable at runtime (the
     // CALL_DYNAMIC opcode, once it's popped a Value and confirmed it holds

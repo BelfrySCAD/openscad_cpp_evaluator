@@ -39,6 +39,7 @@ enum class Op {
     PushConst,      // a = constant pool index
     PushBool,       // a = 0/1
     UnknownRef,     // a = names index, b = 1 for a module: warns and pushes undef
+    BindReference,  // the reference on top (`function f`, f declared in a module) keeps ctx.let_
     LoadLocal,      // a = slot index
     StoreLocal,     // a = slot index (pops)
     LoadDyn,        // a = name pool index ($-prefixed)

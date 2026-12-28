@@ -83,6 +83,22 @@ TEST(FunctionRef, RejectsWhatItCannotReference) {
     EXPECT_TRUE(anyContains(out, "function_ref() takes one argument"));
 }
 
+// Declared in a module and called from outside its body: it still reads the
+// variables of the module call it was taken from. So does a literal that
+// calls it, or takes the reference later.
+TEST(FunctionRef, KeepsTheVariablesOfTheModuleItIsDeclaredIn) {
+    for (const std::string ref : {"function_ref(\"f\")", "function f", "function(x) f(x)", "(function() function f)()",
+                                  "(function() function_ref(\"f\"))()", "(function() function(x) f(x))()"})
+        EXPECT_EQ(outputOf("module M(p) { $r = " + ref + "; q = p + 1; function f(x) = [p, q, x]; children(); }\n"
+                           "M(5) echo($r(1));\nM(5) M(7) echo($r(2));"),
+                  (std::vector<std::string>{"ECHO: [5, 6, 1]", "ECHO: [7, 8, 2]"}))
+            << ref;
+    // Called only once the literal itself is outside.
+    EXPECT_EQ(outputOf("module M(p) { $r = function() function_ref(\"f\"); function f() = p; children(); }\n"
+                       "M(5) echo($r()());"),
+              std::vector<std::string>{"ECHO: 5"});
+}
+
 TEST(FunctionRef, IsAnnouncedAsAFeature) {
     EXPECT_EQ(outputOf("echo(supported_feature(\"function-ref\"));"), std::vector<std::string>{"ECHO: 1"});
 }

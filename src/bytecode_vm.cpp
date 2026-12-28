@@ -613,6 +613,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     f.stack.push_back(Value{});
                     ++f.pc;
                     break;
+                case Op::BindReference:
+                    f.stack.back() = Value{ev.bindReference(std::get<ClosurePtr>(f.stack.back()), ctx)};
+                    ++f.pc;
+                    break;
                 case Op::PushBool:
                     f.stack.push_back(Value{ins.a != 0});
                     ++f.pc;

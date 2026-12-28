@@ -141,6 +141,15 @@ TEST(ModuleRef, WorksInsideFunctionsAndModules) {
               std::vector<std::string>{"ECHO: 29"});
 }
 
+// Declared in a module and called from outside its body: it still reads the
+// variables of the module call it was taken from.
+TEST(ModuleRef, KeepsTheVariablesOfTheModuleItIsDeclaredIn) {
+    for (const std::string ref : {"module_ref(\"g\")", "module g"})
+        EXPECT_EQ(outputOf("module M(p) { $r = " + ref + "; q = p + 1; module g(x) echo(p, q, x); children(); }\n"
+                           "M(5) M(7) $r(1);\nM(5) { $r(2); }"),
+                  (std::vector<std::string>{"ECHO: 7, 8, 1", "ECHO: 5, 6, 2"}));
+}
+
 TEST(ModuleRef, IsAnnouncedAsAFeature) {
     EXPECT_EQ(outputOf("echo(supported_feature(\"module-ref\"));"), std::vector<std::string>{"ECHO: 1"});
 }

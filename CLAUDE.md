@@ -2126,7 +2126,10 @@ call, portable) make the same value. The syntax form is the parser's
 expression, so `(function cos) == c` needs its parentheses. The compiler
 resolves it once, at compile time, to a `PushConst` (an unknown name warns
 `Ignoring unknown function`). Both forms go through
-`functionReference()` (`function_builtins.hpp`).
+`functionReference()` (`function_builtins.hpp`). A reference to a function or
+module declared **in a module** keeps that module's variables, as a literal
+written there does, wherever it is called: `Evaluator::bindReference` sets its
+`capturedLet`, at `Op::BindReference` for the syntax forms.
 
 `function_ref("name")` returns the function `name` as a function value: a user
 function found from the call site's scope as a call there would find it (so a

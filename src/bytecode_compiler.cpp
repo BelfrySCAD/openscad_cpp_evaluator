@@ -312,8 +312,17 @@ public:
         return scopeTable_ ? scopeTable_->get(node) : nullptr;
     }
 
+    // Whether a function or module declaration is nested in a module, whose
+    // variables it reads.
+    bool declaredInModule(const oscad::ASTNode& decl) const {
+        const oscad::Scope* in = scopeOf(decl);
+        return in && in->parent();
+    }
+
     // True unless every Op::LoadFree in `chunk` names a file-level global as
-    // seen from `litScope` (the literal's own scope), and no closure made
+    // seen from `litScope` (the literal's own scope), it calls or references
+    // nothing declared in a module (function_ref() and its kin may: the name
+    // is known only when it runs), and no closure made
     // inside it captures its defining let either -- that one would open its
     // capture from this literal's ctx.let_, which would then no longer hold
     // the defining scope. A module literal always opens its capture there.
@@ -323,6 +332,11 @@ public:
             if (site.captureDefiningLet) return true;
         auto needs = [&](const std::vector<Instruction>& code) {
             for (const Instruction& ins : code) {
+                if (ins.op == Op::BindReference) return true;
+                if (ins.op == Op::CallFn || ins.op == Op::CallFnTail) {
+                    const auto& site = chunk.callSites[static_cast<size_t>(ins.a)];
+                    if (site.isRenderModuleBuiltin || (site.decl && declaredInModule(*site.decl))) return true;
+                }
                 if (ins.op != Op::LoadFree) continue;
                 const oscad::ASTNode* decl =
                     litScope ? litScope->lookupVariable(chunk.names[static_cast<size_t>(ins.a)]) : nullptr;
@@ -561,7 +575,9 @@ public:
                     out.push_back({Op::UnknownRef, internName(n.name), 0, &n.position()});
                     return;
                 }
+                const bool nested = fn->decl && declaredInModule(*fn->decl);
                 out.push_back({Op::PushConst, internConst(Value{std::move(fn)}), 0, nullptr});
+                if (nested) out.push_back({Op::BindReference, 0, 0, nullptr});
                 return;
             }
             case NodeKind::ModuleLiteral: {
@@ -596,7 +612,9 @@ public:
                     out.push_back({Op::UnknownRef, internName(n.name), 1, &n.position()});
                     return;
                 }
+                const bool nested = m->moduleDecl && declaredInModule(*m->moduleDecl);
                 out.push_back({Op::PushConst, internConst(Value{std::move(m)}), 0, nullptr});
+                if (nested) out.push_back({Op::BindReference, 0, 0, nullptr});
                 return;
             }
             case NodeKind::FunctionLiteral: {
