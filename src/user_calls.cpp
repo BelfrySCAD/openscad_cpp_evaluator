@@ -189,46 +189,35 @@ BoundArgs Evaluator::bindValueArgs(const std::vector<std::unique_ptr<oscad::Para
     return result;
 }
 
-EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, const oscad::Scope* scope,
+EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx,
                                    std::shared_ptr<const ChildrenNodeList> childrenNodes,
                                    const EvalContext* childrenCallerCtx, bool* usedChildCtx,
                                    const std::shared_ptr<TrailView<Value>>& capturedLet) {
     if (usedChildCtx) *usedChildCtx = false;
+    // The body's names are looked up from the callee's own lexical scope,
+    // not the caller's, which has no relation to it.
+    const oscad::Scope* declaredIn = ctx.scopeOf(decl);
     // A closure's own captured environment (capturedLet, set by
     // Op::MakeClosure, bytecode_vm.cpp) is always the correct root.
     if (capturedLet)
-        return ctx.callCtxFromCapturedLet(capturedLet, scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
-    const oscad::Scope* declaredIn = ctx.scopeOf(decl);
+        return ctx.callCtxFromCapturedLet(capturedLet, declaredIn, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
     if (!declaredIn || !declaredIn->parent())
-        return ctx.callCtx(scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+        return ctx.callCtx(declaredIn, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
     // Nested in a module, whose children() it can still forward.
     if (!childrenNodes) childrenNodes = ctx.childrenNodes;
     if (!childrenCallerCtx) childrenCallerCtx = ctx.childrenCallerCtx;
     if (auto body = ctx.let_->bodyLevel(declaredIn)) {
         if (usedChildCtx) *usedChildCtx = true;
-        return ctx.callCtxFromCapturedLet(body, scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+        return ctx.callCtxFromCapturedLet(body, declaredIn, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
     }
     // A literal that captured nothing, so needs none of its module's variables.
-    return ctx.callCtx(scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+    return ctx.callCtx(declaredIn, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
 }
 
 std::optional<EvalContext> Evaluator::isolatedCallCtxFor(const oscad::ASTNode& declNode, EvalContext& ctx,
                                                           const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    // `declNode.scope()`, not `ctx.scope` -- matches every other call-
-    // resolution function's own `fnScope = decl.scope() ? decl.scope() :
-    // ctx.scope` pattern (evalUserFunctionFromBound/
-    // evalFunctionLiteralFromBound). Mismatching here
-    // was invisible until a captures-having FunctionLiteral's own body
-    // could ever actually be trampolined into (Op::MakeClosure's own
-    // registration -- bytecode_compiler.cpp's FunctionLiteral case): a
-    // self-referential closure's free-variable resolution can fall through
-    // to evalIdentifier's ctx.scope->lookupVariable() fallback (see its own
-    // doc comment, expr_eval.cpp), which needs the CALLEE's own lexical
-    // scope to walk outward from -- the caller's scope at the call site
-    // has no relation to it at all.
     bool usedChildCtx = false;
-    const oscad::Scope* declScope = ctx.scopeOf(declNode) ? ctx.scopeOf(declNode) : ctx.scope;
-    EvalContext result = callCtxFor(declNode, ctx, declScope, nullptr, nullptr, &usedChildCtx, capturedLet);
+    EvalContext result = callCtxFor(declNode, ctx, nullptr, nullptr, &usedChildCtx, capturedLet);
     if (usedChildCtx) return std::nullopt;
     return result;
 }
@@ -243,7 +232,7 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
         // name" -- see this function's own header doc comment for why
         // checking dyn/let_ directly is wrong either way.
         if (bound.count(pname)) continue;
-        const bool isDyn = !pname.empty() && pname[0] == '$';
+        const bool isDyn = pname[0] == '$';
         if (!param->defaultValue) {
             if (isDyn) {
                 childCtx.dyn->set(pname, Value{});
@@ -290,14 +279,12 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
                                             const std::vector<std::unique_ptr<oscad::ASTNode>>& children,
                                             EvalContext& ctx, BoundArgs bound,
                                             const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    const oscad::Scope* childScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
-
     // Expanded, so a children(..., separate=true) in this block becomes one
     // real statement per child it selects -- which is what makes $children
     // below count them and children(i) index them.
     auto childrenNodes = std::make_shared<ChildrenNodeList>(expandChildStatements(children, ctx));
 
-    EvalContext childCtx = callCtxFor(decl, ctx, childScope, childrenNodes, &ctx, nullptr, capturedLet);
+    EvalContext childCtx = callCtxFor(decl, ctx, childrenNodes, &ctx, nullptr, capturedLet);
     if (!decl.children.empty()) childCtx.let_->bodyScope = ctx.scopeOf(*decl.children.front());
     // callCtx reset this to false; carry the CALLER's value across so
     // enterUserCall can tell a forwarded child from a recursive call.
@@ -308,15 +295,12 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
     // counts as one child even if it forwards zero bodies.
     int childrenCount = 0;
     for (const oscad::ASTNode* c : *childrenNodes) {
-        if (c->kind() != oscad::NodeKind::Assignment && c->kind() != oscad::NodeKind::ModuleDeclaration &&
-            c->kind() != oscad::NodeKind::FunctionDeclaration) {
-            ++childrenCount;
-        }
+        if (c->kind() != oscad::NodeKind::Assignment) ++childrenCount; // the grammar allows no declaration here
     }
     childCtx.dyn->set("$children", Value{static_cast<double>(childrenCount)});
 
     for (auto& [k, v] : bound) {
-        if (!k.empty() && k[0] == '$') {
+        if (k[0] == '$') {
             childCtx.dyn->set(k, std::move(v));
         } else {
             childCtx.let_->set(k, std::move(v));
@@ -445,8 +429,7 @@ void Evaluator::exitUserCallException(const UserCallHandle& handle) {
 Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl,
                                             BoundArgs bound, EvalContext& ctx, const oscad::Position* callPos,
                                             const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    const oscad::Scope* fnScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
-    EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, nullptr, capturedLet);
+    EvalContext childCtx = callCtxFor(decl, ctx, nullptr, nullptr, nullptr, capturedLet);
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     return evalUserFunctionCore(name, decl, childCtx, callPos, [&]() -> Value {
         return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx);
@@ -457,7 +440,7 @@ Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad:
 ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope) {
     Closure ref{nullptr, nullptr, scope};
     const oscad::ASTNode* decl = scope ? scope->lookupFunction(name) : nullptr;
-    if (decl && decl->kind() == oscad::NodeKind::FunctionDeclaration)
+    if (decl)
         ref.decl = static_cast<const oscad::FunctionDeclaration*>(decl);
     else if (isBuiltinFunctionName(name))
         ref.builtin = name;
@@ -469,7 +452,7 @@ ClosurePtr functionReference(const std::string& name, const oscad::Scope* scope)
 ClosurePtr moduleReference(const std::string& name, const oscad::Scope* scope) {
     Closure ref{nullptr, nullptr, scope};
     const oscad::ASTNode* decl = scope ? scope->lookupModule(name) : nullptr;
-    if (decl && decl->kind() == oscad::NodeKind::ModuleDeclaration)
+    if (decl)
         ref.moduleDecl = static_cast<const oscad::ModuleDeclaration*>(decl);
     else if (name != "children" && resolveDispatch().count(name))
         ref.builtinModule = name;
@@ -543,8 +526,7 @@ Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::
 Value Evaluator::evalFunctionLiteralFromBound(const Closure& closure, BoundArgs bound,
                                                EvalContext& ctx, const oscad::Position* callPos) {
     const oscad::FunctionLiteral& funcNode = *closure.node;
-    const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
-    EvalContext childCtx = callCtxFor(funcNode, ctx, fnScope, nullptr, nullptr, nullptr, capturedLetTrail(closure));
+    EvalContext childCtx = callCtxFor(funcNode, ctx, nullptr, nullptr, nullptr, capturedLetTrail(closure));
     const CompiledChunk* chunk = lookupCompiledLiteralChunk(funcNode);
     return evalUserFunctionCore("<function literal>", funcNode, childCtx, callPos,
                                  [&]() -> Value { return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx); });
@@ -573,7 +555,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
     const bool separate = truthy(getArg(args, 1, "separate", Value{false}));
     // A module called with no children still checks an index it is given:
     // children(0) there warns "out of bounds (0 children)", as OpenSCAD does.
-    if (!ctx.childrenNodes || (ctx.childrenNodes->empty() && !hasIndex)) return std::nullopt;
+    if (ctx.childrenNodes->empty() && !hasIndex) return std::nullopt;
     const EvalContext* callerCtx = ctx.childrenCallerCtx;
     if (!callerCtx) return std::nullopt;
 
@@ -610,32 +592,23 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
     // through exactly this pattern -- confirmed present since at least
     // v0.13.4 (this port's very first PyPI release), unrelated to any
     // 2026-08-01 VM work.
-    const auto& srcDyn = ctx.dyn->trail();
+    // Both are levels of the run's one dyn trail, whose names all start with
+    // `$`. Copied by interned id, skipping every entry evalCtx already sees
+    // (most of them: it descends from the caller's dyn).
     const auto& dstDyn = evalCtx.dyn->trail();
-    if (srcDyn->storage() == dstDyn->storage()) {
-        // As the loop below, by interned id, skipping every entry evalCtx
-        // already sees (most of them: it descends from the caller's dyn).
-        dstDyn->storage()->copyVisible(
-            srcDyn->level(), dstDyn->level(),
-            [](const std::string& k) { return !k.empty() && k[0] == '$' && k != "$children" && k != "$parent_modules"; },
-            [](const DynEntry& src, const DynEntry* dst) {
-                return DynEntry{src.value, dst ? dst->explicitlySet : false};
-            });
-    } else {
-        for (const auto& [k, v] : ctx.dyn->items()) {
-            if (!k.empty() && k[0] == '$' && k != "$children" && k != "$parent_modules") evalCtx.dyn->set(k, v);
-        }
-    }
+    dstDyn->storage()->copyVisible(
+        ctx.dyn->trail()->level(), dstDyn->level(),
+        [](const std::string& k) { return k != "$children" && k != "$parent_modules"; },
+        [](const DynEntry& src, const DynEntry* dst) {
+            return DynEntry{src.value, dst ? dst->explicitlySet : false};
+        });
     for (const auto& [k, v] : ctx.let_->dollarItems()) evalCtx.let_->set(k, v);
 
     if (!hasIndex) {
         std::vector<size_t> allIndices;
         size_t geoIdx = 0;
         for (const oscad::ASTNode* c : *ctx.childrenNodes) {
-            if (c->kind() != oscad::NodeKind::Assignment && c->kind() != oscad::NodeKind::ModuleDeclaration &&
-                c->kind() != oscad::NodeKind::FunctionDeclaration) {
-                allIndices.push_back(geoIdx++);
-            }
+            if (c->kind() != oscad::NodeKind::Assignment) allIndices.push_back(geoIdx++);
         }
         return ChildrenForward{std::move(evalCtx), *ctx.childrenNodes, separate, std::move(allIndices)};
     }
@@ -649,8 +622,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
     for (const oscad::ASTNode* c : *ctx.childrenNodes) {
         if (c->kind() == oscad::NodeKind::Assignment) {
             assignments.push_back(c);
-        } else if (c->kind() != oscad::NodeKind::ModuleDeclaration &&
-                   c->kind() != oscad::NodeKind::FunctionDeclaration) {
+        } else {
             geoNodes.push_back(c);
         }
     }
@@ -734,7 +706,7 @@ std::optional<Evaluator::ChildrenForward> Evaluator::prepareChildrenForward(cons
 bool Evaluator::isSeparatingChildrenCall(const oscad::ASTNode& stmt) {
     if (stmt.kind() != oscad::NodeKind::ModularCall) return false;
     const auto& call = static_cast<const oscad::ModularCall&>(stmt);
-    if (!call.name || call.receiver || call.name->name != "children") return false;
+    if (call.receiver || call.name->name != "children") return false;
     size_t positional = 0;
     for (const auto& arg : call.arguments) {
         if (arg->kind() == oscad::NodeKind::NamedArgument) {

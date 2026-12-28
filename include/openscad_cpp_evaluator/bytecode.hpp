@@ -526,7 +526,7 @@ enum class Op {
     // slot, and -- critically -- pushing a FRESH child EvalContext onto
     // f.ctxChain for the upcoming iteration rather than mutating the
     // current one in place, so an ordinary local assignment made
-    // inside the loop body doesn't trip evalAssignment's own "was
+    // inside the loop body doesn't trip StoreModuleVar's own "was
     // assigned on line N but overwritten" warning on iteration 2 onward,
     // and so a value bound in one iteration never leaks into the next.
     // a = name-pool index (the loop variable's own name), b = iterList id,
@@ -562,7 +562,7 @@ enum class Op {
 
     // Assignment's own compiled form -- pops one Value (already evaluated
     // via an ordinary inline compileExpr, NOT native evalExprMaybeCompiled)
-    // and replicates Evaluator::evalAssignment exactly: a `$`-prefixed name
+    // and stores it as Evaluator::evalAssignment does: a `$`-prefixed name
     // goes to ctx.dyn (+ dynExplicit), everything else checks
     // ctx.dynPositions for the "assigned but overwritten" warning, then
     // writes ctx.let_ and records this position. Never slot-addressed --
@@ -771,7 +771,6 @@ struct CompiledChunk {
             bool warnTooManyPositional = false;
         };
         std::vector<ArgBind> argBinds;
-        bool hasArgPlan = false; // argBinds is authoritative (it is empty for a zero-argument call too)
     };
 
     // An upvalue read (see Op::LoadUpvalue): `targetDecl` is the enclosing

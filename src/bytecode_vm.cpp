@@ -1,6 +1,6 @@
-#include <cassert>
 #include "openscad_cpp_evaluator/bytecode_vm.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/function_builtins.hpp"
@@ -54,27 +54,23 @@ void warnNotAFunction(Evaluator& ev, const CompiledChunk::CallSite& site, const 
 // Replays bindArgs' own positional/named matching rule (a positional
 // argument takes the next parameter not already bound, later write for a
 // repeated name wins) against already-evaluated `args`, for a callee whose own parameter
-// LIST is `paramNames` (in declared order -- a FunctionDeclaration's
-// parameters or a FunctionLiteral's). Shared by CallFn/CallFnTail (a
-// site.decl callee) and CallDynamic/CallDynamicTail (a closure callee).
-// `emitWarnings=false` is for the one caller that has already emitted them
-// through warnPlannedArgs and only needs the binding -- see Op::CallFnTail's
-// no-hop fallback.
+// LIST is `paramNames` (a FunctionLiteral's, in declared order). Shared by
+// CallDynamic and CallDynamicTail; a call to a named function is bound by
+// its compile-time plan instead (warnPlannedArgs, bindPlannedArgsIntoFrame).
 BoundArgs buildBoundArgs(Evaluator& ev, const CompiledChunk::CallSite& site, Value* args, size_t argCount,
-                          const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& paramNames,
-                          bool emitWarnings = true) {
+                          const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& paramNames) {
     BoundArgs bound;
     bound.reserve(argCount);
     size_t positionalIdx = 0;
     const size_t nparams = paramNames.size();
-    const oscad::Position* pos = site.callNode ? &site.callNode->position() : nullptr;
+    const oscad::Position* pos = &site.callNode->position();
     bool warnedExtra = false;
     ArgWarningTracker tracker;
     for (size_t i = 0; i < argCount; ++i) {
         if (site.argNames[i]) {
             const std::string& name = *site.argNames[i];
             const NamedArgWarning w = tracker.named(name, declaresParam(paramNames, name));
-            if (emitWarnings) warnNamedArg(ev, w, name, pos);
+            warnNamedArg(ev, w, name, pos);
             bound.set(name, std::move(args[i]));
         } else {
             // The next parameter not already bound, as bindArgs.
@@ -82,7 +78,7 @@ BoundArgs buildBoundArgs(Evaluator& ev, const CompiledChunk::CallSite& site, Val
             if (positionalIdx < nparams) {
                 tracker.positional(paramNames[positionalIdx]->name->name);
                 bound.set(paramNames[positionalIdx]->name->name, std::move(args[i]));
-            } else if (emitWarnings && !warnedExtra) {
+            } else if (!warnedExtra) {
                 warnTooManyPositionalArgs(ev, pos);
                 warnedExtra = true;
             }
@@ -121,7 +117,7 @@ void bindBoundArgsIntoFrame(const CompiledChunk& chunk, const BoundArgs& bound, 
                 break;
             }
         }
-        if (!matched && !k.empty() && k[0] == '$') ctx.dyn->set(k, v);
+        if (!matched && k[0] == '$') ctx.dyn->set(k, v);
     }
 }
 
@@ -149,7 +145,7 @@ struct FrameArgs {
 // before any of that happened, so this must too -- caught by
 // UnexpectedArgs.NestedUserFunctionCallStillWarns.
 void warnPlannedArgs(Evaluator& ev, const CompiledChunk::CallSite& site, size_t argCount) {
-    const oscad::Position* pos = site.callNode ? &site.callNode->position() : nullptr;
+    const oscad::Position* pos = &site.callNode->position();
     for (size_t i = 0; i < argCount; ++i) {
         const CompiledChunk::CallSite::ArgBind& b = site.argBinds[i];
         if (b.namedWarning != NamedArgWarning::None) warnNamedArg(ev, b.namedWarning, *site.argNames[i], pos);
@@ -311,12 +307,12 @@ void pushBareFrame(Evaluator& ev, const CompiledChunk& chunk, const std::vector<
 // FunctionLiteral.
 void pushBracketedCallFrame(Evaluator& ev, const CompiledChunk& chunk, const oscad::ASTNode& declNode,
                              const std::string& name, const FrameArgs& fargs,
-                             EvalContext& callerCtx, const oscad::Scope* fnScope,
+                             EvalContext& callerCtx,
                              const std::shared_ptr<TrailView<Value>>& capturedLet, const oscad::Position* callPos) {
     if (ev.vmCallStack_.size() >= Evaluator::kMaxVmCallStackDepth) {
         ev.error("Recursion detected calling function '" + name + "'", declNode);
     }
-    EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, fnScope, nullptr, nullptr, nullptr, capturedLet);
+    EvalContext childCtx = ev.callCtxFor(declNode, callerCtx, nullptr, nullptr, nullptr, capturedLet);
 
     auto frame = ev.acquireVmFrame();
     frame->chunk = &chunk;
@@ -518,6 +514,14 @@ void teardownVmCallStackDownTo(Evaluator& ev, size_t floor) {
     }
 }
 
+// The source position at or nearest before the instruction `f` stopped at,
+// or null.
+const oscad::Position* nearestPosition(const VmFrame& f) {
+    for (size_t i = std::min(f.pc + 1, f.codeSize); i-- > 0;)
+        if (f.code[i].pos) return f.code[i].pos;
+    return nullptr;
+}
+
 // The driver -- see this project's own session notes for the full
 // "explicit frame stack, not the C++ call stack" rationale. Services
 // ev.vmCallStack_ down to (but not including) `floor`, returning the
@@ -566,9 +570,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
             if (!node) node = f.chunk->selfDecl;
             if (!node && f.pc < f.codeSize) node = f.code[f.pc].node;
             if (node) ev.error("Recursion too deep (native call stack)", *node);
-            const oscad::Position* pos = nullptr;
-            for (size_t i = std::min(f.pc + 1, f.codeSize); !pos && i-- > 0;) pos = f.code[i].pos;
-            throw EvalError(formatError("Recursion too deep (native call stack)", pos, {}));
+            throw EvalError(formatError("Recursion too deep (native call stack)", nearestPosition(f), {}));
         }
         while (ev.vmCallStack_.size() > floor) {
             VmFrame& f = *ev.vmCallStack_.back();
@@ -579,7 +581,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 // CallBuiltinModule). `result` stays Value{} for one; a
                 // function chunk's own completion is unchanged.
                 const bool isModule = f.chunk->isModule;
-                Value result = (!isModule && !f.stack.empty()) ? std::move(f.stack.back()) : Value{};
+                Value result = !isModule ? std::move(f.stack.back()) : Value{};
                 const bool isFloorFrame = ev.vmCallStack_.size() == floor + 1;
                 std::unique_ptr<VmFrame> finished = std::move(ev.vmCallStack_.back());
                 ev.vmCallStack_.pop_back();
@@ -726,8 +728,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.chunk->moduleClosureSites[static_cast<size_t>(ins.a)];
                     auto capturedTrail = ctx.let_->openChild(/*isolate=*/false);
                     for (const auto& cap : site.captures) {
-                        const Value* v = cap.targetDecl == f.chunk->selfDecl &&
-                                                 static_cast<size_t>(cap.slot) < f.slots.size()
+                        const Value* v = cap.targetDecl == f.chunk->selfDecl
                                              ? &f.slots[static_cast<size_t>(cap.slot)]
                                              : ctx.let_->find(cap.name);
                         capturedTrail->set(cap.name, v ? *v : Value{});
@@ -740,11 +741,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::PatchClosureCapture: {
-                    const Value& consumerVal = f.slots[static_cast<size_t>(ins.a)];
-                    if (const auto* closurePtr = std::get_if<ClosurePtr>(&consumerVal); closurePtr && *closurePtr) {
-                        if (auto trail = capturedLetTrail(**closurePtr)) {
-                            trail->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
-                        }
+                    // Always a closure: only a literal, or a ternary of them, is patched.
+                    const ClosurePtr& consumer = std::get<ClosurePtr>(f.slots[static_cast<size_t>(ins.a)]);
+                    if (auto trail = capturedLetTrail(*consumer)) {
+                        trail->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
                     }
                     ++f.pc;
                     break;
@@ -961,28 +961,18 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ++f.pc;
                     } else {
                         const CompiledChunk* calleeChunk = ev.lookupOrCompileChunk(*site.decl);
-                        if (site.hasArgPlan) {
-                            warnPlannedArgs(ev, site, argCount);
-                            // The hot path: bind straight off this frame's own
-                            // stack using the site's compile-time plan, then
-                            // truncate. Truncating FIRST would destroy the very
-                            // values being bound.
-                            const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                            pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
-                                                    FrameArgs{&site, args, argCount, nullptr}, ctx, fnScope, nullptr,
-                                                    &site.callNode->position());
-                            f.stack.resize(argBase);
-                            // f.pc deliberately NOT advanced -- resumes when the
-                            // pushed frame completes (see driveVm's own
-                            // completion branch, above).
-                        } else {
-                            BoundArgs bound = buildBoundArgs(ev, site, args, argCount, site.decl->parameters);
-                            f.stack.resize(argBase);
-                            const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
-                            pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
-                                                    FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
-                                                    &site.callNode->position());
-                        }
+                        warnPlannedArgs(ev, site, argCount);
+                        // The hot path: bind straight off this frame's own
+                        // stack using the site's compile-time plan, then
+                        // truncate. Truncating FIRST would destroy the very
+                        // values being bound.
+                        pushBracketedCallFrame(ev, *calleeChunk, *site.decl, site.calleeName,
+                                                FrameArgs{&site, args, argCount, nullptr}, ctx, nullptr,
+                                                &site.callNode->position());
+                        f.stack.resize(argBase);
+                        // f.pc deliberately NOT advanced -- resumes when the
+                        // pushed frame completes (see driveVm's own
+                        // completion branch, above).
                     }
                     break;
                 }
@@ -1005,9 +995,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         BoundArgs bound = buildBoundArgs(ev, site, args, argCount, funcNode.parameters);
                         f.stack.resize(argBase - 1); // also drops the callee
                         const CompiledChunk* calleeChunk = ev.lookupCompiledLiteralChunk(funcNode);
-                        const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
                         pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
-                                                FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
+                                                FrameArgs{nullptr, nullptr, 0, &bound}, ctx, capturedLetTrail(closure), ins.pos);
                     } else {
                         warnNotAFunction(ev, site, callee, ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
@@ -1021,17 +1010,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     const size_t argCount = static_cast<size_t>(ins.b);
                     const size_t argBase = f.stack.size() - argCount;
                     Value* args = f.stack.data() + argBase; // into f.stack; truncated below once consumed
-                    // A planned site defers both of these: the arguments have
-                    // to stay live on this frame's own stack until they are
-                    // bound, and a tail HOP binds into this very frame.
-                    const bool planned = site.hasArgPlan;
-                    BoundArgs bound;
-                    if (planned) {
-                        warnPlannedArgs(ev, site, argCount); // before recordTailCallHop; see warnPlannedArgs
-                    } else {
-                        bound = buildBoundArgs(ev, site, args, argCount, site.decl->parameters);
-                        f.stack.resize(argBase);
-                    }
+                    // The arguments stay live on this frame's own stack until
+                    // they are bound: a tail HOP binds into this very frame.
+                    warnPlannedArgs(ev, site, argCount); // before recordTailCallHop; see warnPlannedArgs
                     // Tail-hop-in-place requires f.hopEligible -- a frame
                     // that's call-boundary-free (statement expression,
                     // parameter default) has no
@@ -1060,30 +1041,20 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.accumStack.clear();
                         f.iterLists.assign(static_cast<size_t>(calleeChunk->numIterLists), IterList{});
                         f.ctxChain.push_back(std::move(*hopCtx));
-                        // The stack is cleared AFTER binding on the planned
-                        // path: a hop rebinds this same frame, and `args`
-                        // still points into the stack it would have wiped.
-                        if (planned) {
-                            bindPlannedArgsIntoFrame(*calleeChunk, site, args, argCount, f);
-                            f.stack.clear();
-                        } else {
-                            f.stack.clear();
-                            bindBoundArgsIntoFrame(*calleeChunk, bound, f);
-                        }
+                        // The stack is cleared AFTER binding: a hop rebinds
+                        // this same frame, and `args` still points into the
+                        // stack it would have wiped.
+                        bindPlannedArgsIntoFrame(*calleeChunk, site, args, argCount, f);
+                        f.stack.clear();
                         applyCompiledDefaultsToFrame(ev, *calleeChunk, f, ctx);
                         // continue via the outer while -- re-fetches this
                         // same (now-mutated) frame from its new pc=0.
                     } else {
-                        if (planned) { // no hop after all -- fall back to name matching
-                            // warnPlannedArgs already emitted these above.
-                            bound = buildBoundArgs(ev, site, args, argCount, site.decl->parameters,
-                                                    /*emitWarnings=*/false);
-                            f.stack.resize(argBase);
-                        }
-                        const oscad::Scope* fnScope = ctx.scopeOf(*site.decl) ? ctx.scopeOf(*site.decl) : ctx.scope;
+                        // No hop after all: an ordinary call, as Op::CallFn.
                         pushBracketedCallFrame(ev, *ev.lookupOrCompileChunk(*site.decl), *site.decl, site.calleeName,
-                                                FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, nullptr,
+                                                FrameArgs{&site, args, argCount, nullptr}, ctx, nullptr,
                                                 &site.callNode->position());
+                        f.stack.resize(argBase);
                     }
                     break;
                 }
@@ -1126,10 +1097,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             bindBoundArgsIntoFrame(*calleeChunk, bound, f);
                             applyCompiledDefaultsToFrame(ev, *calleeChunk, f, ctx);
                         } else {
-                            const oscad::Scope* fnScope = ctx.scopeOf(funcNode) ? ctx.scopeOf(funcNode) : ctx.scope;
                             pushBracketedCallFrame(ev, *ev.lookupCompiledLiteralChunk(funcNode), funcNode,
                                                     "<function literal>", FrameArgs{nullptr, nullptr, 0, &bound}, ctx,
-                                                    fnScope, capturedLetTrail(closure), ins.pos);
+                                                    capturedLetTrail(closure), ins.pos);
                         }
                     } else {
                         warnNotAFunction(ev, site, callee, ins.pos);
@@ -1194,8 +1164,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         // for every statement (and Op::CallChildren for its
                         // node): it is also where step-to-child reads the
                         // call's children from.
-                        EvalContext scopedCtx =
-                            ctx.withScope(ctx.scopeOf(*site.callNode) ? ctx.scopeOf(*site.callNode) : ctx.scope);
+                        EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*site.callNode));
                         ev.checkDebug(*site.callNode, scopedCtx);
                     }
                     BoundArgs bound = ev.bindArgs(site.decl->parameters, site.callNode->arguments, ctx);
@@ -1276,7 +1245,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // runs inside a pass except a function value called while
                     // generating (levelset()'s field), whose root context has
                     // no children to forward, so fwd is empty there.
-                    if (!ev.inResolvePass())
+                    if (OSCAD_NEVER(!ev.inResolvePass()))
                         ev.error("internal error: children() outside a resolve pass", *callNode);
                     ev.treeStack_.emplace_back();
                     pushChildrenForwardFrame(ev, *ev.lookupOrCompileChildrenListChunk(fwd->nodes),
@@ -1347,9 +1316,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             // into effCtx's own fresh trail level, so nothing
                             // leaks back to the caller.
                             for (const auto& [name, slot] : site.capturedLocals) {
-                                if (static_cast<size_t>(slot) < f.slots.size()) {
-                                    effCtx.let_->set(name, f.slots[static_cast<size_t>(slot)]);
-                                }
+                                effCtx.let_->set(name, f.slots[static_cast<size_t>(slot)]);
                             }
                             f.ctxChain.push_back(std::move(effCtx));
                             break;
@@ -1382,7 +1349,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             f.ctxChain.push_back(std::move(result.ctx));
                             break;
                         }
-                        case CompiledChunk::BuiltinWrapSite::Kind::Roof: {
+                        default: { // Kind::Roof
                             auto [args, effCtx] =
                                 resolveCallArgs(ev, static_cast<const oscad::ModularCall&>(*site.node), ctx);
                             params = computeRoofParams(ev, args, effCtx, &site.node->position());
@@ -1434,13 +1401,13 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         f.ctxChain.pop_back(); // the effCtx pushed at Push
                         std::vector<std::unique_ptr<CSGNode>> sub = std::move(ev.treeStack_.back());
                         ev.treeStack_.pop_back();
-                        assert(ev.treeStack_.size() == pending.treeStackDepthAtPush);
+                        (void)OSCAD_ALWAYS(ev.treeStack_.size() == pending.treeStackDepthAtPush);
                         // The children are statement opcodes running mid-
                         // expression; they must be operand-stack-neutral or
                         // this expression's own result lands in the wrong
                         // slot. Every compileOneStatement case is, but
-                        // nothing enforces it -- hence the assert.
-                        assert(f.stack.size() == pending.stackDepthAtPush);
+                        // nothing enforces it -- hence the check.
+                        (void)OSCAD_ALWAYS(f.stack.size() == pending.stackDepthAtPush);
                         f.stack.push_back(ev.measureCsgSubtree(std::move(sub), *site.node));
                         ++f.pc;
                         break;
@@ -1450,9 +1417,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ev.treeStack_.pop_back();
                     // Same node finalization as callBuiltinModule's
                     // (csg_resolve.cpp).
-                    const bool uncacheable =
-                        (ev.randsCallCount() != pending.randsBefore) ||
-                        std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
                     auto treeNode = std::make_unique<CSGNode>();
                     treeNode->kind = site.tagName;
                     treeNode->node = site.node;
@@ -1461,7 +1425,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     treeNode->callChain = ev.internCurrentCallChain();
                     treeNode->children = std::move(children);
                     treeNode->params = std::move(pending.params);
-                    treeNode->uncacheable = uncacheable;
+                    // An uncacheable child called rands() within this bracket too.
+                    treeNode->uncacheable = ev.randsCallCount() != pending.randsBefore;
                     ev.setTreeDepthOrThrow(*treeNode, *site.node);
                     ev.treeStack_.back().push_back(std::move(treeNode));
                     ++f.pc;
@@ -1557,9 +1522,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     params["background_stmt"] = Value{makeList(std::move(pending.backgroundStmt))};
                     // Same node finalization as callBuiltinModule's
                     // (csg_resolve.cpp).
-                    const bool uncacheable =
-                        (ev.randsCallCount() != pending.randsBefore) ||
-                        std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
                     auto treeNode = std::make_unique<CSGNode>();
                     treeNode->kind = site.op;
                     treeNode->node = site.node;
@@ -1568,7 +1530,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     treeNode->callChain = ev.internCurrentCallChain();
                     treeNode->children = std::move(children);
                     treeNode->params = std::move(params);
-                    treeNode->uncacheable = uncacheable;
+                    // An uncacheable child called rands() within this bracket too.
+                    treeNode->uncacheable = ev.randsCallCount() != pending.randsBefore;
                     ev.setTreeDepthOrThrow(*treeNode, *site.node);
                     ev.treeStack_.back().push_back(std::move(treeNode));
                     ++f.pc;
@@ -1610,7 +1573,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     Value v = std::move(f.stack.back());
                     f.stack.pop_back();
                     const std::string& name = f.chunk->names[static_cast<size_t>(ins.a)];
-                    if (!name.empty() && name[0] == '$') {
+                    if (name[0] == '$') {
                         ctx.dyn->set(name, std::move(v));
                         ctx.dynExplicit->set(name, true);
                     } else {
@@ -1637,9 +1600,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     Value v = std::move(f.stack.back());
                     f.stack.pop_back();
                     const std::string& name = f.chunk->names[static_cast<size_t>(ins.a)];
-                    // Mirrors Evaluator::evalAssignment exactly (stmt_eval.cpp) --
-                    // see StoreModuleVar's own doc comment (bytecode.hpp).
-                    if (!name.empty() && name[0] == '$') {
+                    // See StoreModuleVar's own doc comment (bytecode.hpp).
+                    if (name[0] == '$') {
                         ctx.dyn->set(name, std::move(v));
                         ctx.dynExplicit->set(name, true);
                     } else {
@@ -1731,19 +1693,16 @@ Value driveVm(Evaluator& ev, size_t floor) {
         }
     } catch (const ValueTooDeep& e) {
         // Thrown from deep inside a comparison, arithmetic or builtin with
-        // no node to hand: reported at the instruction's node if it has
-        // one, else the call it ran in, as "Recursion too deep" is above.
+        // no node to hand: reported at the call it ran in, as "Recursion too
+        // deep" is above.
         // At top level there is no call: the nearest operator position
         // at or before the instruction says where instead.
         const VmFrame& f = *ev.vmCallStack_.back();
-        const oscad::ASTNode* node = f.pc < f.codeSize ? f.code[f.pc].node : nullptr;
-        if (!node) node = ev.currentCallDeclNode();
+        const oscad::ASTNode* node = ev.currentCallDeclNode();
         if (!node) node = f.chunk->selfDecl;
-        const oscad::Position* pos = nullptr;
-        for (size_t i = std::min(f.pc + 1, f.codeSize); !pos && i-- > 0;) pos = f.code[i].pos;
         try {
             if (node) ev.error(e.what(), *node);
-            throw EvalError(formatError(e.what(), pos, {}));   // no call is running
+            throw EvalError(formatError(e.what(), nearestPosition(f), {}));   // no call is running
         } catch (...) {
             teardownVmCallStackDownTo(ev, floor);
             throw;
