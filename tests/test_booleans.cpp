@@ -465,6 +465,24 @@ TEST(PolyhedronFaces, FacesTooLargeForSinglePrecisionAreSplit) {
     }
 }
 
+TEST(PolyhedronFaces, AThinFaceFarFromTheOriginKeepsItsSide) {
+    // Tetrahedra with one edge split into a face 1e-12 wide, which libtess2
+    // cannot cover. Rounding at 1e4 gave the ear clipper a normal of its own
+    // making, and the face came out backwards. |det| / 6, as OpenSCAD has it.
+    const std::string solid =
+        "module v(o,A,B,C,d,e,w) let(m = o + A/2)"
+        " polyhedron([o,m+w*d,o+A,m+w*e,o+B,o+C], [[4,2,3,0],[5,0,1,2],[3,2,1,0],[5,4,0],[4,5,2]]);";
+    for (const auto& [args, want] : {
+             std::pair{"[1e4+12,1e4-18,1e4+4], [-8,2,-14], [-8,16,6], [16,-8,10], [2,0,-1], [1,0,-3], pow(2,-36)", 1376.0 / 6},
+             {"[1e4+11,1e4+14,1e4-5], [-16,-18,-16], [-12,-10,-10], [14,-8,-4], [1,1,3], [-1,-1,-1], pow(2,-40)", 248.0 / 6},
+             {"[1e3,1e3,1e3], [14,6,2], [0,20,0], [0,0,20], [0,-1,0], [0,0,1], pow(2,-40)", 5600.0 / 6}}) {
+        Evaluated e = evalSrc(solid + "v(" + args + ");");
+        ASSERT_EQ(e.bodies.size(), 1u);
+        ASSERT_FALSE(e.bodies[0].isDisplayOnly()) << args;
+        EXPECT_NEAR(e.bodies[0].body->Volume(), want, 1e-6) << args;
+    }
+}
+
 // -- 2D minkowski ---------------------------------------------------------
 
 // minkowski() used to drop 2D sections on the floor, silently: this

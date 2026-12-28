@@ -694,16 +694,10 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
                      const std::array<double, 2>& c) {
         return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     };
-    double twiceArea = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const std::array<double, 2>& a = flat[i];
-        const std::array<double, 2>& b = flat[(i + 1) % n];
-        twiceArea += a[0] * b[1] - b[0] * a[1];
-    }
 
+    // Counter-clockwise, as anything is seen along its own normal.
     std::vector<size_t> idx(n);
     for (size_t i = 0; i < n; ++i) idx[i] = i;
-    if (twiceArea < 0.0) std::reverse(idx.begin(), idx.end());   // work counter-clockwise
 
     auto inside = [&](const std::array<double, 2>& a, const std::array<double, 2>& b,
                       const std::array<double, 2>& c, const std::array<double, 2>& p) {
