@@ -974,8 +974,8 @@ ListPtr makeListWithRoom(std::vector<Value> slots, size_t front) {
     auto block = std::make_shared<ListBlock>();
     ListBuffer& buf = block->buffer;
     buf.v = std::move(slots);
-    buf.lo.store(static_cast<uint32_t>(front), std::memory_order_relaxed);
-    buf.used.store(static_cast<uint32_t>(buf.v.size()), std::memory_order_relaxed);
+    buf.lo.store(front, std::memory_order_relaxed);
+    buf.used.store(buf.v.size(), std::memory_order_relaxed);
     ListItems& view = block->list.items;
     view.buf_ = &buf;
     view.data_ = buf.v.data() + front;
@@ -1005,10 +1005,9 @@ ListPtr listAppend(const ListPtr& base, std::vector<Value>&& extra) {
     const size_t n = items.n_, k = extra.size();
     if (ListBuffer* buf = items.buf_) {
         const size_t end = static_cast<size_t>(items.data_ - buf->v.data()) + n;
-        if (buf->v.capacity() - end >= k && end + k <= UINT32_MAX) {
-            uint32_t expected = static_cast<uint32_t>(end);
-            if (buf->used.compare_exchange_strong(expected, static_cast<uint32_t>(end + k),
-                                                  std::memory_order_acq_rel)) {
+        if (buf->v.capacity() - end >= k) {
+            size_t expected = end;
+            if (buf->used.compare_exchange_strong(expected, end + k, std::memory_order_acq_rel)) {
                 // This list ended at the buffer's frontier and now owns the
                 // slots after it. Within capacity, push_back never
                 // reallocates, so every other view's elements stay put.
@@ -1036,9 +1035,8 @@ ListPtr listPrepend(std::vector<Value>&& extra, const ListPtr& base) {
     const size_t n = items.n_, k = extra.size();
     if (ListBuffer* buf = items.buf_) {
         const size_t start = static_cast<size_t>(items.data_ - buf->v.data());
-        uint32_t expected = static_cast<uint32_t>(start);
-        if (start >= k && buf->lo.compare_exchange_strong(expected, static_cast<uint32_t>(start - k),
-                                                          std::memory_order_acq_rel)) {
+        size_t expected = start;
+        if (start >= k && buf->lo.compare_exchange_strong(expected, start - k, std::memory_order_acq_rel)) {
             // This list started at the buffer's front frontier and now owns
             // the k spare slots before it, which no view has ever seen.
             Value* slot = buf->v.data() + (start - k);
