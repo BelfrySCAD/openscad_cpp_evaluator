@@ -2107,7 +2107,8 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
 
     if (ext == ".pdf") {
         // 2D like SVG, and equally outside the mesh pipeline.
-        return writePdf(path, bodies, opts.pdf);
+        for (std::string& w : writePdf(path, bodies, opts.pdf)) warnings.push_back(std::move(w));
+        return warnings;
     }
 
     if (ext == ".dxf") {
