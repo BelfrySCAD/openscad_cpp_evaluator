@@ -66,7 +66,7 @@ bool degenerate(const M& m, size_t t) {
 template <typename M>
 size_t countUnwelded(const M& m) {
     const size_t stride = m.numProp ? m.numProp : 3;
-    const size_t n = stride ? m.vertProperties.size() / stride : 0;
+    const size_t n = m.vertProperties.size() / stride;
     const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, stride, 1e-6);
     size_t extra = 0;
     for (size_t v = 0; v < n; ++v) extra += rep[v] != v;
@@ -92,7 +92,7 @@ size_t countPinched(const M& m,
                     const std::vector<size_t>& vertTriStart,
                     const std::vector<size_t>& vertTriList) {
     size_t pinched = 0;
-    const size_t nVerts = vertTriStart.empty() ? 0 : vertTriStart.size() - 1;
+    const size_t nVerts = vertTriStart.size() - 1;
 
     std::vector<Vert> nodes;        // the distinct neighbours of v
     std::vector<size_t> parent;     // union-find over indices into `nodes`
@@ -132,10 +132,8 @@ size_t countPinched(const M& m,
                 if (w[i] == v) continue;
                 (found++ == 0 ? a : b) = w[i];
             }
-            if (found < 2) continue;      // degenerate; counted elsewhere
             edges.emplace_back(indexOf(a), indexOf(b));
         }
-        if (nodes.empty()) continue;
         // Undirected, so a reversed neighbour still links up -- winding is
         // checked separately and should not show up as a pinch too.
         for (const auto& e : edges) {
@@ -178,7 +176,7 @@ MeshDiagnosis checkMesh(const M& mesh) {
     MeshDiagnosis d;
     const size_t tris = triCount(mesh);
     const size_t stride = mesh.numProp ? mesh.numProp : 3;
-    const size_t nVerts = stride ? mesh.vertProperties.size() / stride : 0;
+    const size_t nVerts = mesh.vertProperties.size() / stride;
 
     // Directed uses per undirected edge. Directions are what distinguish a
     // consistently wound pair (a->b and b->a) from two faces wound the same
@@ -219,7 +217,7 @@ MeshDiagnosis checkMesh(const M& mesh) {
         seenFaces.push_back(sorted);
 
         for (int i = 0; i < 3; ++i) {
-            if (v[i] < nVerts) ++vertTriStart[v[i] + 1];
+            ++vertTriStart[v[i] + 1];
             const Vert a = v[i], b = v[(i + 1) % 3];
             uses.emplace_back(edgeKey(undirected(a, b)), a < b);
         }
@@ -234,7 +232,7 @@ MeshDiagnosis checkMesh(const M& mesh) {
             Vert v[3];
             triVerts(mesh, t, v);
             for (int i = 0; i < 3; ++i) {
-                if (v[i] < nVerts) vertTriList[fill[v[i]]++] = t;
+                vertTriList[fill[v[i]]++] = t;
             }
         }
     }
@@ -259,7 +257,7 @@ MeshDiagnosis checkMesh(const M& mesh) {
             ++d.boundaryEdges;
         } else if (total > 2) {
             ++d.nonManifoldEdges;
-        } else if (forward != 1 || backward != 1) {
+        } else if (forward != 1) {
             // Two faces, but both traverse the edge the same way round.
             ++d.inconsistentEdges;
         }
@@ -308,7 +306,7 @@ namespace {
 template <typename M>
 std::vector<Vert> weldMap(const M& m, size_t& welded, double tolerance) {
     const size_t stride = m.numProp ? m.numProp : 3;
-    const size_t n = stride ? m.vertProperties.size() / stride : 0;
+    const size_t n = m.vertProperties.size() / stride;
     const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, stride, tolerance);
     std::vector<Vert> remap(n);
     welded = 0;
@@ -332,9 +330,9 @@ std::vector<std::vector<Vert>> boundaryLoops(const std::vector<std::array<Vert, 
         for (int i = 0; i < 3; ++i) edges.push_back(edgeKey(undirected(t[i], t[(i + 1) % 3])));
     }
     std::sort(edges.begin(), edges.end());
-    const auto usedOnce = [&edges](uint64_t key) {
+    const auto usedOnce = [&edges](uint64_t key) {   // key is one of them
         const auto lo = std::lower_bound(edges.begin(), edges.end(), key);
-        return lo != edges.end() && *lo == key && (lo + 1 == edges.end() || *(lo + 1) != key);
+        return lo + 1 == edges.end() || *(lo + 1) != key;
     };
 
     std::multimap<Vert, Vert> next;      // directed, along the boundary
@@ -523,7 +521,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
         auto rotated = [](std::array<Vert, 3> f) {
             // Winding is defined up to rotation, so compare canonically.
             if (f[1] < f[0] && f[1] <= f[2]) return std::array<Vert, 3>{f[1], f[2], f[0]};
-            if (f[2] < f[0] && f[2] <= f[1]) return std::array<Vert, 3>{f[2], f[0], f[1]};
+            if (f[2] < f[0]) return std::array<Vert, 3>{f[2], f[0], f[1]};
             return f;
         };
         // Was two std::sets over every face -- the incoming windings and
@@ -586,7 +584,6 @@ bool coincidentPair(const M& m, const std::array<Vert, 3>& f,
                     Vert& keep, Vert& drop) {
     for (int i = 0; i < 3; ++i) {
         const Vert a = f[i], b = f[(i + 1) % 3];
-        if (a == b) { keep = a; drop = b; return true; }
         double p[3], q[3];
         pos(m, a, p); pos(m, b, q);
         if (llround(p[0] * 1e6) == llround(q[0] * 1e6)
@@ -594,7 +591,7 @@ bool coincidentPair(const M& m, const std::array<Vert, 3>& f,
             && llround(p[2] * 1e6) == llround(q[2] * 1e6)) {
             keep = std::min(a, b);
             drop = std::max(a, b);
-            return keep != drop;
+            return true;
         }
     }
     return false;
@@ -745,12 +742,8 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // what stopped the last two from ever clearing.
             size_t nb = SIZE_MAX, fallback = SIZE_MAX;
             const uint64_t longEdge = edgeKey(undirected(a, b));
-            const auto wIt = std::lower_bound(wanted.begin(), wanted.end(), longEdge);
-            static const std::vector<size_t> kNoOwners;
-            const std::vector<size_t>& cands = (wIt != wanted.end() && *wIt == longEdge)
-                                                    ? ownersOf[static_cast<size_t>(wIt - wanted.begin())]
-                                                    : kNoOwners;
-            for (size_t cand : cands) {
+            const auto wIt = std::lower_bound(wanted.begin(), wanted.end(), longEdge);  // collected above
+            for (size_t cand : ownersOf[static_cast<size_t>(wIt - wanted.begin())]) {
                 if (cand == si || dead[cand]) continue;
                 if (isSliver[cand]) {
                     if (fallback == SIZE_MAX) fallback = cand;
@@ -772,12 +765,8 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // appears in it in some direction, and the two pieces must
             // traverse it the same way round.
             const auto& n = tris[nb];
-            int e = -1;
-            for (int i = 0; i < 3; ++i) {
-                const Vert x = n[i], y = n[(i + 1) % 3];
-                if ((x == a && y == b) || (x == b && y == a)) { e = i; break; }
-            }
-            if (e < 0) { ++report.leftBehind; continue; }
+            int e = 0;
+            while (edgeKey(undirected(n[e], n[(e + 1) % 3])) != longEdge) ++e;
             const Vert x = n[e], y = n[(e + 1) % 3], apex = n[(e + 2) % 3];
 
             dead[si] = 1;

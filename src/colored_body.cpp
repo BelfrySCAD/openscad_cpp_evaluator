@@ -150,9 +150,7 @@ manifold::Manifold growMarked(const manifold::Manifold& part, const manifold::Me
         if (len == 0) continue;
         for (int k = 0; k < 3; ++k) {
             const manifold::vec3 a = at(v[(k + 1) % 3]) - at(v[k]), b = at(v[(k + 2) % 3]) - at(v[k]);
-            const double lenA = manifold::la::length(a), lenB = manifold::la::length(b);
-            if (lenA == 0 || lenB == 0) continue;
-            normal[canon[v[k]]] += face / len * std::acos(std::clamp(manifold::la::dot(a, b) / (lenA * lenB), -1.0, 1.0));
+            normal[canon[v[k]]] += face / len * std::atan2(len, manifold::la::dot(a, b));  // len is |a x b| at every corner
         }
     }
     PosMap moveTo;
@@ -166,12 +164,10 @@ manifold::Manifold growMarked(const manifold::Manifold& part, const manifold::Me
         moveTo[was] = to;
         movedFrom[to] = was;
     }
-    if (moveTo.empty()) return part;
-    manifold::Manifold grown = part.Warp([&](manifold::vec3& p) {
+    return part.Warp([&](manifold::vec3& p) {
         auto it = moveTo.find({p.x, p.y, p.z});
         if (it != moveTo.end()) p = manifold::vec3(it->second[0], it->second[1], it->second[2]);
     });
-    return grown.Status() == manifold::Manifold::Error::NoError ? grown : part;
 }
 
 // The earlier parts' triangles where a later part may meet them, bucketed on
@@ -341,9 +337,7 @@ manifold::Manifold unionWelded(std::vector<manifold::Manifold> parts) {
                     meetsAt[(x * kCoarse + y) * kCoarse + z].push_back(m);
     }
     std::vector<char> done(g.NumVert(), 0);
-    std::vector<std::pair<size_t, std::array<double, 3>>> undo;   // if Manifold rejects the result
     const auto moveTo = [&](size_t v, const std::array<double, 3>& q) {
-        undo.push_back({v, {g.vertProperties[v * np], g.vertProperties[v * np + 1], g.vertProperties[v * np + 2]}});
         for (int k = 0; k < 3; ++k) g.vertProperties[v * np + k] = q[k];
     };
     for (size_t v = 0; v < g.NumVert(); ++v) {
@@ -382,13 +376,9 @@ manifold::Manifold unionWelded(std::vector<manifold::Manifold> parts) {
     movedFrom = PosMap();
     // Restoring flattens each grown step to zero area; Simplify removes
     // those -- after merging the runs, as it never collapses across two
-    // originals' runs, which is exactly where they are.
+    // originals' runs, which is exactly where they are. Manifold takes the
+    // mesh back: only positions changed, and to other finite ones.
     manifold::Manifold restored(g);
-    if (restored.Status() != manifold::Manifold::Error::NoError) {   // never seen: the plain union
-        for (const auto& [v, q] : undo)
-            for (int k = 0; k < 3; ++k) g.vertProperties[v * np + k] = q[k];
-        return manifold::Manifold(g);
-    }
     g = manifold::MeshGL64();
     restored = restored.AsOriginal();   // one copy alive at a time, not three
     return restored.Simplify(10 * eps);
