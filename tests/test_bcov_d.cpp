@@ -921,6 +921,7 @@ TEST(BcovFontSpec, OddSpecsReadAsFontconfigReadsThem) {
 }
 
 TEST(BcovFontSpec, WeightAndWidthOutsideTheScaleAreItsEnds) {
+    EXPECT_EQ(fontconfigWeight(50), 0);
     EXPECT_EQ(fontconfigWeight(1000), 215);
     EXPECT_EQ(fontconfigWeight(1500), 215);
     EXPECT_EQ(fontconfigWidth(0), 100);
@@ -965,8 +966,10 @@ namespace {
 // box; 2 ("B") is cut short, so it cannot be loaded; 3 ("C") and 4 ("D") are
 // contours enclosing nothing, a point and a level line. All advance 600.
 // `base` is where the font will start within its file. An empty family or
-// style is left out of the name table.
-std::string makeTtf(const std::string& family, const std::string& style, uint32_t base = 0) {
+// style is left out of the name table. `macStyle` is 1 for bold, 2 for italic;
+// `weight` is the OS/2 table's, and without one there is no such table.
+std::string makeTtf(const std::string& family, const std::string& style, uint32_t base = 0, int macStyle = 0,
+                    std::optional<int> weight = {}) {
     const auto glyph = [](const std::vector<std::pair<int, int>>& pts) {
         std::string g;
         const auto s16 = [&](int v) { putBE<uint16_t>(g, static_cast<uint16_t>(v)); };
@@ -1000,9 +1003,14 @@ std::string makeTtf(const std::string& family, const std::string& style, uint32_
     };
     const int n = static_cast<int>(glyphs.size());
     //            version  revision  checksum  magic           flags  em   dates                   box              mac ppem dir loca glyf
-    t["head"] = u16s({1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 700, 0, 8, 2, 1, 0});
+    t["head"] = u16s({1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 700, macStyle, 8, 2, 1, 0});
     t["hhea"] = u16s({1, 0, 800, -200, 0, 600, 0, 0, 500, 1, 0, 0, 0, 0, 0, 0, 0, n});
     t["maxp"] = u16s({1, 0, n, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0});
+    if (weight) {
+        std::vector<int> os2(39, 0);  // version 0, regular
+        os2[2] = *weight, os2[3] = 5;
+        t["OS/2"] = u16s(os2);
+    }
     // One subtable, Windows Unicode, format 6: 'A' onwards is glyph 1 onwards.
     t["cmap"] = u16s({0, 1, 3, 1, 0, 12, 6, 18, 0, 'A', 4, 1, 2, 3, 4});
     std::string strings;
@@ -1065,6 +1073,7 @@ std::vector<std::string> stylesOf(const std::string& family) {
 
 TEST(BcovFontFiles, OpenscadFontPathFilesAreFoundByExtension) {
     const FontFolder folder({{"a.ttf", "x"}, {"b.otc", "x"}, {"c.txt", "x"}, {"d.TTC", "x"}});
+    fs::create_directory(folder.dir / "folder.ttf");
     std::vector<std::string> found;
     for (const std::string& f : findFontFiles()) {
         const fs::path p = fs::path(f);
@@ -1132,6 +1141,80 @@ TEST(BcovFontFiles, AFontDeletedSinceTheScanFallsBackToTheDefault) {
     fonts.listFonts();
     fs::remove(folder.dir / "box.ttf");
     EXPECT_EQ(fonts.metrics(fonts.resolveFont("Bcov Box")).family, "Liberation Sans");
+}
+
+TEST(BcovFontFiles, WeightAndSlantComeFromTheFontsTables) {
+    // With no OS/2 weight, or a zero one, fontconfig's 200 if bold and 80 if not.
+    const FontFolder folder({{"a.ttf", makeTtf("Bcov Face", "A", 0, 1)},
+                             {"b.ttf", makeTtf("Bcov Face", "B", 0, 0, 0)},
+                             {"c.ttf", makeTtf("Bcov Face", "C", 0, 0, 900)},
+                             {"d.ttf", makeTtf("Bcov Face", "D Italic", 0, 2)},
+                             {"e.ttf", makeTtf("Bcov Face", "E Oblique", 0, 2)}});
+    std::map<std::string, std::pair<double, double>> got;
+    for (const FontFace& f : FreetypeFontProvider().listFonts())
+        if (f.family == "Bcov Face") got[f.style] = {f.weight, f.slant};
+    const std::map<std::string, std::pair<double, double>> want = {
+        {"A", {200, 0}}, {"B", {80, 0}}, {"C", {210, 0}}, {"D Italic", {80, 100}}, {"E Oblique", {80, 110}}};
+    EXPECT_EQ(got, want);
+}
+
+TEST(BcovFontFiles, AStyleInTwoFilesIsListedOnce) {
+    const std::string box = makeTtf("Bcov Box", "Regular");
+    const FontFolder folder({{"a.ttf", box}, {"b.ttf", box}, {"c.ttf", makeTtf("Bcov Box", "Wide")}});
+    EXPECT_EQ(stylesOf("Bcov Box"), (std::vector<std::string>{"Regular", "Wide"}));
+}
+
+TEST(BcovFontFiles, AFontWithNoStyleNameHasAnEmptyOne) {
+    // Bitstream's PFR is the one outline format FreeType gives no style for: a
+    // font of one 600-wide character in a box from (0, 0) to (500, 700).
+    std::string pfr = "PFR0";
+    const auto u16 = [&](int v) { putBE<uint16_t>(pfr, static_cast<uint16_t>(v)); };
+    const auto u24 = [&](int v) { pfr += '\0', u16(v); };
+    for (int v : {4, 0x0D0A, 58, 7, 58}) u16(v);
+    pfr.resize(58);           // the rest of the header is not used
+    u16(1), u16(18), u24(65); // one logical font: its size and place
+    pfr.resize(65 + 13);      // its matrix and flags
+    const std::string name = "Bcov Pfr";
+    u16(64), u24(83);         // its physical font
+    u16(0), u16(1000), u16(1000);
+    u16(0), u16(0), u16(500), u16(700);
+    pfr += '\x80';            // extra items
+    u16(600);
+    pfr += '\1', pfr += static_cast<char>(name.size()), pfr += '\2', pfr += name;  // the font's id
+    u24(0);
+    pfr.resize(pfr.size() + 1 + 6);  // no blue values, no stems
+    u16(1);
+    pfr += "A\1", u16(1);
+    pfr.resize(160);
+
+    const FontFolder folder({{"box.ttf", pfr}});
+    EXPECT_EQ(stylesOf("Bcov Pfr"), std::vector<std::string>{""});
+    FreetypeFontProvider fonts;
+    const FontMetrics m = fonts.metrics(fonts.resolveFont("Bcov Pfr"));
+    EXPECT_EQ(m.family, "Bcov Pfr");
+    EXPECT_EQ(m.style, "");
+    EXPECT_EQ(m.unitsPerEm, 1000);
+    EXPECT_EQ(m.ascent, 700);
+}
+
+TEST(BcovFontFiles, AFontReplacedSinceTheScanIsReadAsItIsNow) {
+    const std::string bitmaps = "STARTFONT 2.1\nFONT -b-bcovbits-medium-r-normal--8-80-75-75-c-80-iso10646-1\nSIZE 8 75 75\n"
+                                "FONTBOUNDINGBOX 8 1 0 0\nSTARTPROPERTIES 3\nFAMILY_NAME \"bcovbits\"\nFONT_ASCENT 8\n"
+                                "FONT_DESCENT 0\nENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 1000 0\nDWIDTH 8 0\n"
+                                "BBX 8 1 0 0\nBITMAP\nFF\nENDCHAR\nENDFONT\n";
+    const auto familyAfter = [](const std::string& bytes) {
+        const FontFolder folder({{"box.ttf", makeTtf("Bcov Box", "Regular")}});
+        FreetypeFontProvider fonts;
+        fonts.listFonts();
+        std::ofstream(folder.dir / "box.ttf", std::ios::binary) << bytes;
+        return fonts.metrics(fonts.resolveFont("Bcov Box")).family;
+    };
+    EXPECT_EQ(familyAfter(makeTtf("Bcov New", "Regular")), "Bcov New");
+    EXPECT_EQ(familyAfter(makeTtf("", "Regular")), "");
+    // A font of bitmaps has no outlines to draw: the default, and never listed.
+    EXPECT_EQ(familyAfter(bitmaps), "Liberation Sans");
+    const FontFolder folder({{"bits.ttf", bitmaps}});
+    EXPECT_TRUE(stylesOf("bcovbits").empty());
 }
 
 TEST(BcovFontFiles, CubicOutlinesAreFollowed) {
