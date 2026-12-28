@@ -129,7 +129,6 @@ Tri tidied(const Tri& t) {
 bool tetTriOverlap(const V3 q[4], const Tri& t) {
     const V3 tp[3] = {t.a, t.b, t.c};
     auto separated = [&](V3 axis) {
-        if (dot(axis, axis) < 1e-30) return false;
         double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
         for (int i = 0; i < 4; ++i) { double d = dot(axis, q[i]); a0 = std::min(a0, d); a1 = std::max(a1, d); }
         for (int i = 0; i < 3; ++i) { double d = dot(axis, tp[i]); b0 = std::min(b0, d); b1 = std::max(b1, d); }
@@ -659,54 +658,83 @@ std::vector<ColoredBody> generateAlphaWrap(Evaluator& ev, const CSGParams& param
     if (sawSection) ev.warn("alpha_wrap: 2D children are not wrapped", &node.position());
     if (tris.empty()) return out;
 
+    const auto given = [&](const char* name) {   // 0: not given; below 0: no good
+        const Value& v = params.at(name);
+        if (std::holds_alternative<std::monostate>(v)) return 0.0;
+        const double* d = std::get_if<double>(&v);
+        if (d && *d > 0 && std::isfinite(*d)) return *d;
+        ev.warn(std::string("alpha_wrap: ") + name + " must be a positive number", &node.position());
+        return -1.0;
+    };
+    double alpha = given("alpha");
+    if (alpha < 0) return bodies;
+    double offset = given("offset");
+    if (offset < 0) return bodies;
+
+    const bool noAlpha = alpha == 0, noOffset = offset == 0;
+
+    // Worked in a unit just above the largest number there is, so that powers
+    // of it neither overflow nor vanish; a power of two, so that nothing is rounded.
+    double largest = std::max(alpha, offset);
+    for (const Tri& t : tris)
+        for (const V3& p : {t.a, t.b, t.c})
+            for (double c : p) largest = std::max(largest, std::abs(c));
+    if (std::isinf(largest)) {
+        ev.warn("alpha_wrap: the children are too large to wrap", &node.position());
+        return bodies;
+    }
+    int unit;
+    std::frexp(largest, &unit);
+    alpha = std::ldexp(alpha, -unit);
+    offset = std::ldexp(offset, -unit);
+    for (Tri& t : tris)
+        for (V3* p : {&t.a, &t.b, &t.c})
+            for (double& c : *p) c = std::ldexp(c, -unit);
+
     std::vector<V3> cloud;
     if (!std::holds_alternative<std::monostate>(points))
         for (const Tri& t : tris) cloud.push_back(t.a);
     Oracle oracle(std::move(tris));
-    const V3 d = oracle.hi() - oracle.lo();
-    const double diag = len(d);
-    double defaultAlpha = kDefaultAlphaFraction * diag;
-    if (cloud.size() > 1) {
-        std::vector<double> nn;
-        nn.reserve(cloud.size());
-        for (const V3& p : cloud) {
-            const double r = oracle.nearestOther(p);
-            if (r < 1e299) nn.push_back(r);
+    const double diag = len(oracle.hi() - oracle.lo());
+    if (noAlpha) {
+        // The offset is the size of an input that has next to none itself.
+        alpha = kDefaultAlphaFraction * std::max(diag, offset);
+        if (alpha == 0) {
+            ev.warn("alpha_wrap: the input has no size to work alpha out from, so alpha or offset must be given",
+                    &node.position());
+            return bodies;
         }
-        if (!nn.empty()) {
+        if (!cloud.empty() && diag > 0) {
+            std::vector<double> nn;
+            nn.reserve(cloud.size());
+            for (const V3& p : cloud) nn.push_back(oracle.nearestOther(p));
             std::nth_element(nn.begin(), nn.begin() + nn.size() / 2, nn.end());
-            defaultAlpha = std::max(defaultAlpha, kDefaultAlphaSpacing * nn[nn.size() / 2]);
+            alpha = std::max(alpha, kDefaultAlphaSpacing * nn[nn.size() / 2]);
         }
     }
-
-    auto number = [&](const char* name, double fallback) -> std::optional<double> {
-        const Value& v = params.at(name);
-        if (std::holds_alternative<std::monostate>(v)) return fallback;
-        if (std::holds_alternative<double>(v) && std::get<double>(v) > 0 && std::isfinite(std::get<double>(v)))
-            return std::get<double>(v);
-        ev.warn(std::string("alpha_wrap: ") + name + " must be a positive number", &node.position());
-        return std::nullopt;
-    };
-    const std::optional<double> alpha = number("alpha", defaultAlpha);
-    if (!alpha) return bodies;
-    const std::optional<double> offset = number("offset", kDefaultOffsetFraction * *alpha);
-    if (!offset) return bodies;
+    if (noOffset) offset = kDefaultOffsetFraction * alpha;
 
     static std::once_flag predicatesReady;
     std::call_once(predicatesReady, [] { exactinit(); });
 
-    Wrapper wrap(oracle, *alpha, *offset, ev);
+    Wrapper wrap(oracle, alpha, offset, ev);
     if (!wrap.run()) {
         ev.warn("alpha_wrap: stopped after " + std::to_string(kMaxSteinerPoints) +
                     " points; alpha is too small for this model",
                 &node.position());
         return bodies;
     }
-    manifold::Manifold body(wrap.skin());
+    manifold::MeshGL64 skin = wrap.skin();
+    for (double& c : skin.vertProperties) c = std::ldexp(c, unit);
+    manifold::Manifold body(skin);
     if (body.Status() != manifold::Manifold::Error::NoError) {
         ev.warn("alpha_wrap: the skin is not manifold", &node.position());
     } else {
-        body = body.Simplify(kMergeFraction * *offset);
+        body = body.Simplify(kMergeFraction * std::ldexp(offset, unit));
+        // Manifold merges what is within its own precision.
+        if (body.IsEmpty())
+            ev.warn("alpha_wrap: alpha or offset is too small or too large: the skin is lost to rounding",
+                    &node.position());
     }
     ColoredBody cb = ev.tagGenerated(std::move(body), node, Value{});
     cb.color = color;
