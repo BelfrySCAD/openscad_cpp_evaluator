@@ -1003,9 +1003,9 @@ struct CompiledChunk {
     std::vector<CallSite> callSites;
     std::vector<UpvalueRef> upvalues;
     std::vector<ClosureSite> closureSites;
-    // Op::MakeModuleClosure's sites. `captures` is applied in order, so a
-    // later (more inner) binding of a name wins; a capture whose targetDecl
-    // is the chunk's own selfDecl reads this frame's slot.
+    // Op::MakeModuleClosure's sites. `captures` holds each visible name once,
+    // its innermost binding; a capture whose targetDecl is the chunk's own
+    // selfDecl reads this frame's slot.
     struct ModuleClosureSite {
         const oscad::ModuleLiteral* node = nullptr;
         std::vector<UpvalueRef> captures;

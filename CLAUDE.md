@@ -2192,6 +2192,8 @@ children(); };` is a module literal. BelfrySCAD #1190.
   slots and each enclosing level's (`CompileScope::flatten`, as `render()`'s
   Measure does), since a function keeps its parameters and lets in slots no
   EvalContext can see. Over-capturing is harmless: all are in lexical scope.
+  A function literal around it captures the same of the levels outside itself
+  (`bubbleEscapingCaptures`), since their frames may be gone when it runs.
   The literal's own body compiles as any module body does when it is called.
   `CapturesSlotLocalsOnTheVm` fails without the slot capture.
 - **Calling one as a function** (`m(1)` in an expression) warns `A module

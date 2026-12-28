@@ -110,7 +110,7 @@ bool isListCompClauseKind(oscad::NodeKind kind) {
     }
 }
 
-// Merges `site`'s own captures into `out` for every entry that escapes
+// Merges a nested literal's `captures` into `out` for every entry that escapes
 // `owner` itself (targetDecl != owner) -- see ClosureSite's own doc comment
 // (bytecode.hpp) for why this "bubbling" is necessary: a literal nested
 // inside `owner` may need something from further out than `owner`'s own
@@ -120,9 +120,9 @@ bool isListCompClauseKind(oscad::NodeKind kind) {
 // Dedupes by (targetDecl, slot): the same enclosing binding reached through
 // two different nested literals (or the same literal referencing it twice)
 // is still one capture to make.
-void bubbleEscapingCaptures(const CompiledChunk::ClosureSite& site, const oscad::ASTNode* owner,
+void bubbleEscapingCaptures(const std::vector<CompiledChunk::UpvalueRef>& captures, const oscad::ASTNode* owner,
                              std::vector<CompiledChunk::UpvalueRef>& out) {
-    for (const auto& cap : site.captures) {
+    for (const auto& cap : captures) {
         if (cap.targetDecl == owner) continue;
         bool already = false;
         for (const auto& existing : out) {
@@ -316,8 +316,9 @@ public:
     // seen from `litScope` (the literal's own scope), and no closure made
     // inside it captures its defining let either -- that one would open its
     // capture from this literal's ctx.let_, which would then no longer hold
-    // the defining scope.
+    // the defining scope. A module literal always opens its capture there.
     bool freeNamesNeedDefiningLet(const CompiledChunk& chunk, const oscad::Scope* litScope) const {
+        if (!chunk.moduleClosureSites.empty()) return true;
         for (const auto& site : chunk.closureSites)
             if (site.captureDefiningLet) return true;
         auto needs = [&](const std::vector<Instruction>& code) {
@@ -564,17 +565,24 @@ public:
                 return;
             }
             case NodeKind::ModuleLiteral: {
-                // Captures every local visible here, outermost first so an
-                // inner binding wins (see Op::MakeModuleClosure). Over-
-                // capturing names the body never reads is harmless: they are
-                // in lexical scope at the literal either way.
+                // Captures every local visible here, innermost first and
+                // each name once: a shadowed one must not reach the literals
+                // around this one, which capture what it captures
+                // (bubbleEscapingCaptures). Over-capturing names the body
+                // never reads is harmless: they are in lexical scope at the
+                // literal either way.
                 auto& n = static_cast<const oscad::ModuleLiteral&>(node);
                 CompiledChunk::ModuleClosureSite site{&n, {}};
-                for (const auto& level : enclosing_)
-                    for (const auto& [name, slot] : level.scope->flatten())
-                        site.captures.push_back(CompiledChunk::UpvalueRef{level.decl, slot, name});
-                for (const auto& [name, slot] : scope.flatten())
-                    site.captures.push_back(CompiledChunk::UpvalueRef{selfDecl_, slot, name});
+                std::unordered_set<std::string> seen;
+                const auto capture = [&](const oscad::ASTNode* decl, const CompileScope& locals) {
+                    const auto visible = locals.flatten();
+                    for (auto it = visible.rbegin(); it != visible.rend(); ++it)
+                        if (seen.insert(it->first).second)
+                            site.captures.push_back(CompiledChunk::UpvalueRef{decl, it->second, it->first});
+                };
+                capture(selfDecl_, scope);
+                for (auto level = enclosing_.rbegin(); level != enclosing_.rend(); ++level)
+                    capture(level->decl, *level->scope);
                 chunk_.moduleClosureSites.push_back(std::move(site));
                 out.push_back({Op::MakeModuleClosure, static_cast<int>(chunk_.moduleClosureSites.size()) - 1, 0,
                                &n.position()});
@@ -607,7 +615,10 @@ public:
                 // ClosureSite's, bytecode.hpp).
                 std::vector<CompiledChunk::UpvalueRef> effectiveCaptures = literalChunk.upvalues;
                 for (const auto& nestedSite : literalChunk.closureSites) {
-                    bubbleEscapingCaptures(nestedSite, &n, effectiveCaptures);
+                    bubbleEscapingCaptures(nestedSite.captures, &n, effectiveCaptures);
+                }
+                for (const auto& nestedSite : literalChunk.moduleClosureSites) {
+                    bubbleEscapingCaptures(nestedSite.captures, &n, effectiveCaptures);
                 }
                 // Always registered: Evaluator::lookupCompiledLiteralChunk
                 // finds it by node pointer whenever the closure is called,
@@ -626,9 +637,9 @@ public:
                 // parameter scales exactly as over a global).
                 // Must be read BEFORE literalChunk is moved from below.
                 const bool hasLoadFree = containsLoadFree(literalChunk);
-                const bool needsDefiningLet = hasLoadFree && freeNamesNeedDefiningLet(literalChunk, scopeOf(n));
+                const bool needsDefiningLet = freeNamesNeedDefiningLet(literalChunk, scopeOf(n));
                 chunk_.nestedLiterals.emplace_back(&n, std::move(literalChunk));
-                if (effectiveCaptures.empty() && !hasLoadFree) {
+                if (effectiveCaptures.empty() && !hasLoadFree && !needsDefiningLet) {
                     // Closes over nothing at all, even transitively -- a
                     // single frozen constant works for every invocation, no
                     // per-call snapshot needed.
