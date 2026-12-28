@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/font_match.hpp"
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include <algorithm>
@@ -109,7 +110,6 @@ bool knownProperty(const std::string& name) {
 }
 
 std::optional<double> number(const std::string& s) {
-    if (s.empty()) return std::nullopt;
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
     if (end == s.c_str() || *end != '\0') return std::nullopt;
@@ -122,7 +122,8 @@ FontSpec parseFontSpec(const std::string& spec) {
     FontSpec out;
     const std::vector<std::string> parts = splitOn(spec, ':');
 
-    for (const std::string& fam : splitOn(parts.empty() ? "" : parts[0], ',')) {
+    // splitOn() always gives a part, if an empty one.
+    for (const std::string& fam : splitOn(OSCAD_NEVER(parts.empty()) ? "" : parts[0], ',')) {
         const std::string f = trim(fam);
         if (!f.empty()) out.families.push_back(f);
     }
@@ -270,12 +271,12 @@ std::vector<std::string> findFontFiles() {
         // skip_permission_denied keeps one unreadable subdirectory from
         // aborting the whole walk; the error_code overloads keep a
         // vanishing file (a font installed or removed mid-scan) from
-        // throwing out of a render.
+        // throwing out of a render. An iterator that fails becomes the end
+        // one, so an error just stops the walk there.
         fs::recursive_directory_iterator it(oscad::pathFromUtf8(dir), fs::directory_options::skip_permission_denied, ec);
-        if (ec) continue;
         for (fs::recursive_directory_iterator end; it != end; it.increment(ec)) {
-            if (ec) break;
-            if (!it->is_regular_file(ec) || ec) continue;
+            if (OSCAD_NEVER(ec)) break;  // or it would never end
+            if (!it->is_regular_file(ec)) continue;
             const std::string ext = lower(oscad::utf8FromPath(it->path().extension()));
             if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") {
                 files.push_back(oscad::utf8FromPath(it->path()));

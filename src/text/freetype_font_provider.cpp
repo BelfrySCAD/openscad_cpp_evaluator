@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/bundled_font_data.hpp"
 #include "openscad_cpp_evaluator/font_match.hpp"
 
@@ -200,17 +201,18 @@ struct FreetypeFontProvider::Impl {
     ~Impl() {
         for (Face& f : faces) {
             if (f.alias) continue;
-            if (f.hbFont) hb_font_destroy(f.hbFont);
-            if (f.hbFace) hb_face_destroy(f.hbFace);
-            if (f.blob) hb_blob_destroy(f.blob);
-            if (f.ft) FT_Done_Face(f.ft);
+            hb_font_destroy(f.hbFont);
+            hb_face_destroy(f.hbFace);
+            hb_blob_destroy(f.blob);
+            FT_Done_Face(f.ft);
         }
-        if (lib) FT_Done_FreeType(lib);
+        FT_Done_FreeType(lib);  // refuses a null one, if FreeType never started
     }
 
+    // `ft` is scalable, and FreeType opens no such face without an em size.
     static FontMetrics readMetrics(FT_Face ft) {
         FontMetrics m;
-        m.unitsPerEm = ft->units_per_EM ? static_cast<double>(ft->units_per_EM) : 1000.0;
+        m.unitsPerEm = ft->units_per_EM;
         m.ascent = ft->ascender;
         m.descent = ft->descender;
         // FreeType's `height` is the full baseline-to-baseline distance,
@@ -236,7 +238,7 @@ struct FreetypeFontProvider::Impl {
             return std::nullopt;
         }
         f.blob = hb_blob_create_from_file_or_fail(path.c_str());
-        if (!f.blob) {
+        if (OSCAD_NEVER(!f.blob)) {  // the file FreeType has just opened, gone
             FT_Done_Face(f.ft);
             return std::nullopt;
         }
@@ -253,16 +255,15 @@ struct FreetypeFontProvider::Impl {
     // a `style=` request that nothing installed can satisfy used to fall
     // silently back to regular, which is what made
     // fontmetrics("Liberation Sans:style=bold") report Regular's numbers
-    // (BelfrySCAD #381).
+    // (BelfrySCAD #381). Face i is kBundledFonts[i], so none may be missing.
     void openBundled() {
         for (std::size_t i = 0; i < kBundledFontCount; ++i) {
             const BundledFont& src = kBundledFonts[i];
             Face f;
-            if (FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(src.data),
-                                   static_cast<FT_Long>(src.size), 0, &f.ft) != 0) {
-                if (i == 0) throw std::runtime_error("FreetypeFontProvider: bundled font failed to load");
-                continue;  // a spare style is not worth failing every render for
-            }
+            // Fonts of our own, compiled in: only a lack of memory stops them.
+            [[maybe_unused]] const FT_Error error = FT_New_Memory_Face(
+                lib, reinterpret_cast<const FT_Byte*>(src.data), static_cast<FT_Long>(src.size), 0, &f.ft);
+            if (OSCAD_NEVER(error != 0)) throw std::runtime_error("FreetypeFontProvider: bundled font failed to load");
             f.blob = hb_blob_create(reinterpret_cast<const char*>(src.data),
                                     static_cast<unsigned>(src.size), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
             f.hbFace = hb_face_create(f.blob, 0);
@@ -274,9 +275,9 @@ struct FreetypeFontProvider::Impl {
 
     // A face as the matcher sees it: family, style, and its weight and
     // slant on fontconfig's scale (#1161). The OS/2 weight when there is
-    // one, else FreeType's bold flag.
+    // one, else FreeType's bold flag. `f` has a family name.
     static FontFace describe(FT_Face f, std::string path, int index) {
-        FontFace out{std::move(path), index, f->family_name ? f->family_name : "",
+        FontFace out{std::move(path), index, f->family_name,
                      f->style_name ? f->style_name : ""};
         const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(f, FT_SFNT_OS2));
         out.weight = os2 && os2->usWeightClass ? fontconfigWeight(os2->usWeightClass)
@@ -303,7 +304,7 @@ struct FreetypeFontProvider::Impl {
         // installed -- the same script draws the same shapes everywhere.
         // Their "path" is the sentinel below and their faceIndex is the
         // already-open handle, so resolveFont skips opening a file at all.
-        for (std::size_t i = 0; i < faces.size() && i < kBundledFontCount; ++i) {
+        for (std::size_t i = 0; i < kBundledFontCount; ++i) {
             installed.push_back(describe(faces[i].ft, kBundledPath, static_cast<int>(i)));
         }
         for (const std::string& path : findFontFiles()) {
@@ -324,7 +325,8 @@ struct FreetypeFontProvider::Impl {
 };
 
 FreetypeFontProvider::FreetypeFontProvider() : impl_(std::make_unique<Impl>()) {
-    if (FT_Init_FreeType(&impl_->lib) != 0) {
+    [[maybe_unused]] const FT_Error error = FT_Init_FreeType(&impl_->lib);
+    if (OSCAD_NEVER(error != 0)) {  // out of memory
         throw std::runtime_error("FreetypeFontProvider: FreeType failed to initialize");
     }
     impl_->openBundled(); // handle 0, the default and the last-resort fallback
@@ -450,7 +452,11 @@ std::optional<std::array<double, 4>> FreetypeFontProvider::glyphInkBounds(FontHa
     // here is FT_LOAD_NO_SCALE, which ignores the char size, so setting it
     // once on the shared face disturbs nothing.
     constexpr FT_F26Dot6 kCharSize = 100000;
-    if (ft->size->metrics.y_ppem == 0 && FT_Set_Char_Size(ft, 0, kCharSize, 100, 100) != 0) return std::nullopt;
+    if (ft->size->metrics.y_ppem == 0) {
+        // A scalable face refuses only a size of 0 or over 65,535 pixels an em; this is 2,170.
+        [[maybe_unused]] const FT_Error error = FT_Set_Char_Size(ft, 0, kCharSize, 100, 100);
+        if (OSCAD_NEVER(error != 0)) return std::nullopt;
+    }
     if (FT_Load_Glyph(ft, glyph, FT_LOAD_DEFAULT) != 0) return std::nullopt;
     if (ft->glyph->outline.n_contours == 0) return std::nullopt;
 
@@ -465,7 +471,7 @@ std::optional<std::array<double, 4>> FreetypeFontProvider::glyphInkBounds(FontHa
     // contribute to the text bounding box.
     if (box.xMax <= box.xMin || box.yMax <= box.yMin) return std::nullopt;
     // Back to font units, which measureText scales by size*(100/72)/em.
-    const double toFontUnits = (ft->units_per_EM ? ft->units_per_EM : 1000) * 0.72 / kCharSize;
+    const double toFontUnits = ft->units_per_EM * 0.72 / kCharSize;
     return std::array<double, 4>{box.xMin * toFontUnits, box.yMin * toFontUnits, box.xMax * toFontUnits,
                                  box.yMax * toFontUnits};
 }
@@ -486,7 +492,9 @@ GlyphContours FreetypeFontProvider::glyphOutline(FontHandle handle, GlyphId glyp
     funcs.shift = 0;
     funcs.delta = 0;
 
-    if (FT_Outline_Decompose(&ft->glyph->outline, &funcs, &sink) != 0) return {};
+    // FT_Load_Glyph checks the outline it gives, and none of the functions above fails.
+    [[maybe_unused]] const FT_Error error = FT_Outline_Decompose(&ft->glyph->outline, &funcs, &sink);
+    if (OSCAD_NEVER(error != 0)) return {};
     sink.flush();
     return sink.contours;
 }
