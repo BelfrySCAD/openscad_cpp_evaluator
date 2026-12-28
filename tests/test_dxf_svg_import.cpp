@@ -418,6 +418,24 @@ TEST(SvgImport, UnclosedOrMismatchedTagsAreAParseError) {
     }
 }
 
+// Well-formed XML that holds no drawing is an empty one, silently (RC1).
+TEST(SvgImport, WellFormedXmlThatIsNotSvgImportsNothing) {
+    for (const char* xml : {"<foo/>", "<foo>text</foo>", "<html><body>hi</body></html>",
+                            R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:rect width="5" height="2"/></s:svg>)"}) {
+        const auto path = tempPath("foo.svg");
+        writeFile(path, xml);
+        std::vector<std::string> log;
+        const Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"); square(1);",
+                                    [&](const std::string& m) { log.push_back(m); });
+        std::filesystem::remove(path);
+        EXPECT_TRUE(log.empty()) << xml << ": " << log[0];
+        double area = 0;
+        for (const ColoredBody& b : e.bodies)
+            if (b.section) area += b.section->Area();
+        EXPECT_NEAR(area, 1.0, 1e-9) << xml;
+    }
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 TEST(SvgImport, UnreadableSvgGetsOpenScadsMessage) {
     const auto path = tempPath("a_directory.svg");
