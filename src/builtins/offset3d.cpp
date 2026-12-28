@@ -627,12 +627,18 @@ private:
         for (const Edge& e : edges_) {
             nbr[e.a].insert(e.b);
             nbr[e.b].insert(e.a);
+            const int t1 = e.ts[0], t2 = e.ts[1];
+            if (!isFlat(t1, t2) && !isConvex(t1, t2, e.a, e.b)) concaveAt_[e.a] = concaveAt_[e.b] = 1;
         }
         for (size_t v = 0; v < nv; ++v) {
-            double worst = -std::numeric_limits<double>::infinity();
+            // Nor is one in front by no more than the angle that kFlat calls
+            // flat, or a cube whose sides are flat to 1e-8 lost its corners.
             for (int t : vertFaces_[v])
-                for (int u : nbr[v]) worst = std::max(worst, la::dot(N_[t], V_[u] - V_[v]));
-            concaveAt_[v] = worst > 1e-9 * scale_;
+                for (int u : nbr[v]) {
+                    const vec3 w = V_[u] - V_[v];
+                    if (la::dot(N_[t], w) > std::max(1e-9 * scale_, std::sqrt(2 * (1 - kFlat)) * la::length(w)))
+                        concaveAt_[v] = 1;
+                }
         }
 
         // Each face's offset facet: its shifted plane, bounded at every edge

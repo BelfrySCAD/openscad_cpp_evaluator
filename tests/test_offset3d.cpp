@@ -176,6 +176,13 @@ TEST(Offset3D, SidesFlatToRoundingKeepTheirSlabs) {
     }
 }
 
+TEST(Offset3D, SidesFlatToAHairKeepTheirCorners) {
+    // A neighbour 1e-9 in front of a side made the corner a saddle, which has
+    // no miter: the corner came out cut off, 0.04 short.
+    for (const char* e : {"3e-10", "3e-9", "3e-8"})
+        EXPECT_NEAR(vol(uneven(e) + "offset(delta=0.5) part();"), 27, 1e-5) << e;
+}
+
 TEST(Offset3D, FarFromTheOriginIsTheSame) {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.
