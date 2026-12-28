@@ -212,6 +212,52 @@ TEST(DxfImport, OverlapsAreFilledEvenOdd) {
     EXPECT_NEAR(importDxf(dxfFile(ents)).section.Area(), 150.0, 1e-9);
 }
 
+// Where three or more segments meet, which of them join depends on the order
+// of the file, the direction of the first one and where the points lie. The
+// areas are OpenSCAD 2026.11-RC1's for the same files.
+TEST(DxfImport, SegmentsMeetingAtAPointJoinAsInOpenSCAD) {
+    using Points = std::map<char, std::array<double, 2>>;
+    const Points kSquare{{'A', {0, 0}}, {'B', {4, 0}}, {'C', {4, 4}}, {'D', {0, 4}}, {'E', {3, 1}}};
+    const Points kQuad{{'A', {-30, -3}}, {'B', {28, 5}}, {'C', {3, 27}}, {'D', {-7, -25}},
+                       {'E', {12, -20}}, {'F', {20, -12}}};
+    const Points kTwoLeftmost{{'A', {-30, 20}}, {'B', {-30, -3}}, {'C', {3, 27}}, {'D', {18, -25}}};
+    const Points kTurn{{'A', {-13, 1}}, {'B', {1, -16}}, {'C', {-30, -12}}, {'F', {-8, -21}}, {'D', {15, 0}}, {'E', {16, 3}}};
+    struct Case {
+        const Points& at;
+        const char* lines;  // "AB BC": a LINE from A to B, then one from B to C
+        double area;
+    };
+    const Case cases[] = {
+        {kSquare, "AB BC CD DA AE EC", 16},
+        {kSquare, "AE EC AB BC CD DA", 4},
+        // A triangle and a detour, A-D-B: with or without the detour.
+        {kQuad, "AB AC BC AD BD", 1468},
+        {kQuad, "CA AB BC AD BD", 738},
+        // The same line twice.
+        {kQuad, "AB AB AC BC", 0},
+        {kQuad, "BA AB AC BC", 738},
+        // Two points equally far left.
+        {kTwoLeftmost, "AC BA BD DA BC", 552},
+        {kTwoLeftmost, "AB AC BC AD BD", 379.5},
+        // A loose line elsewhere changes how the rest is read.
+        {kTurn, "AB BC FB AF FC", 142.66},
+        {kTurn, "AB BC FB AF FC DE", 95.5},
+        // Taking one path leaves new loose ends.
+        {kQuad, "AB CD AC BE EF BF ED CF AF", 928.08},
+        // A LINE of no length still counts as two ends at its point.
+        {kQuad, "AB BC CA AD", 738},
+        {kQuad, "AB BC CA AD DD", 1468},
+    };
+    for (const Case& c : cases) {
+        std::string ents;
+        for (const char* p = c.lines; *p; p += p[2] ? 3 : 2) {
+            const auto &a = c.at.at(p[0]), &b = c.at.at(p[1]);
+            ents += lineEnt(a[0], a[1], b[0], b[1]);
+        }
+        EXPECT_NEAR(importDxf(dxfFile(ents)).section.Area(), c.area, 0.2) << c.lines;
+    }
+}
+
 TEST(DxfImport, PointsSnapToAGridOf1024ths) {
     // 10.1 lands on 10342/1024, and the gap to 10 stays open.
     const DxfRun r = importDxf(dxfFile(lineEnt(0, 0, 10, 0) + lineEnt(10.1, 0, 10, 10) + lineEnt(10, 10, 0, 0)));
@@ -296,6 +342,26 @@ TEST(DxfImport, DecimalCommasWarnAsOpenSCADDoes) {
                                                "WARNING: Not enough input values for LINE. in '" + p + "'"}));
 }
 
+// OpenSCAD 2026.11-RC1 takes a number a double cannot hold for no number at
+// all, too small ones included. Group 70 holds an int, and only that.
+TEST(DxfImport, NumbersOutOfRangeAreIllegal) {
+    const std::string p = tempPath("range.dxf").generic_string();
+    const std::string square = lineEnt(0, 0, 5, 0) + lineEnt(5, 0, 5, 5) + lineEnt(5, 5, 0, 5) + lineEnt(0, 5, 0, 0);
+    for (const std::string v : {"1e999", "-1e999", "1e-400"}) {
+        const DxfRun r =
+            importDxf(dxfFile(square + "0\nLINE\n8\n0\n10\n20\n20\n0\n11\n30\n21\n" + v + "\n"), "", "range.dxf");
+        EXPECT_NEAR(r.section.Area(), 25.0, 1e-9) << v;
+        EXPECT_EQ(r.log, (std::vector<std::string>{"WARNING: Illegal value '" + v + "'in `" + p + "'",
+                                                   "WARNING: Not enough input values for ENDSEC. in '" + p + "'",
+                                                   "WARNING: Not enough input values for EOF. in '" + p + "'"}));
+    }
+    for (const std::string v : {"1e999", "4294967297", "1.0"}) {
+        const DxfRun r = importDxf(dxfFile(square + "0\nLWPOLYLINE\n8\n0\n70\n" + v + "\n"), "", "range.dxf");
+        ASSERT_FALSE(r.log.empty()) << v;
+        EXPECT_EQ(r.log[0], "WARNING: Illegal value '" + v + "'in `" + p + "'");
+    }
+}
+
 TEST(DxfImport, UnsupportedEntitiesAreCountedAfterTheFile) {
     const DxfRun r = importDxf(dxfFile("0\nSPLINE\n8\n0\n0\nSPLINE\n8\n0\n0\nDIMENSION\n8\n0\n"), "", "spline.dxf");
     ASSERT_EQ(r.log.size(), 1u);
@@ -350,6 +416,152 @@ TEST(SvgImport, UnclosedOrMismatchedTagsAreAParseError) {
                   std::string::npos) << svg << "\n" << err;
         std::filesystem::remove(path);
     }
+}
+
+// Well-formed XML that holds no drawing is an empty one, silently (RC1).
+TEST(SvgImport, WellFormedXmlThatIsNotSvgImportsNothing) {
+    for (const char* xml : {"<foo/>", "<foo>text</foo>", "<html><body>hi</body></html>",
+                            R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:rect width="5" height="2"/></s:svg>)"}) {
+        const auto path = tempPath("foo.svg");
+        writeFile(path, xml);
+        std::vector<std::string> log;
+        const Evaluated e = evalSrc("import(\"" + path.generic_string() + "\"); square(1);",
+                                    [&](const std::string& m) { log.push_back(m); });
+        std::filesystem::remove(path);
+        EXPECT_TRUE(log.empty()) << xml << ": " << log[0];
+        double area = 0;
+        for (const ColoredBody& b : e.bodies)
+            if (b.section) area += b.section->Area();
+        EXPECT_NEAR(area, 1.0, 1e-9) << xml;
+    }
+}
+
+namespace {
+
+// What an SVG file holding a rect of 5 by 2 comes to: "drawn", "nothing"
+// (or a rect of another size) or "refused".
+std::string svgOutcome(const std::string& text) {
+    const auto path = tempPath("outcome.svg");
+    writeFile(path, text);
+    std::string outcome;
+    try {
+        const std::vector<Contour2d> contours = loadSvgContours(path.string());
+        double width = 0, height = 0;
+        for (const Contour2d& c : contours)
+            for (const auto& p : c) {
+                width = std::max(width, p[0]);
+                height = std::max(height, -p[1]);
+            }
+        outcome = std::abs(width - 5) < 1e-6 && std::abs(height - 2) < 1e-6 ? "drawn" : "nothing";
+    } catch (const std::exception&) {
+        outcome = "refused";
+    }
+    std::filesystem::remove(path);
+    return outcome;
+}
+
+const std::string kSvgRect = "<rect width=\"5\" height=\"2\"/>";
+const std::string kSvgDrawing = "<svg>" + kSvgRect + "</svg>";
+
+} // namespace
+
+TEST(SvgImport, ACharacterReferenceMayHaveLeadingZeros) {
+    const auto width = [](const std::string& w) { return "<svg><rect width=\"" + w + "\" height=\"2\"/></svg>"; };
+    EXPECT_EQ(svgOutcome(width("&#0000000053;")), "drawn");
+    EXPECT_EQ(svgOutcome(width("&#x000000000035;")), "drawn");
+    // Too large, also where 32 or 64 bits would wrap round to 53; and 0.
+    EXPECT_EQ(svgOutcome(width("&#4294967349;")), "refused");
+    EXPECT_EQ(svgOutcome(width("&#18446744073709551669;")), "refused");
+    EXPECT_EQ(svgOutcome(width("5&#00000000000;")), "refused");
+}
+
+// Every outcome here and in the next test is OpenSCAD 2026.11-RC1's.
+TEST(SvgImport, EntitiesExpandAsXmlHasThem) {
+    struct Case {
+        std::string subset, root, outcome;
+    };
+    const std::string attr = "<svg><rect width=\"&w;\" height=\"2\"/></svg>", text = "<svg>&w;" + kSvgRect + "</svg>";
+    const std::vector<Case> cases = {
+        // Character references are decoded where the entity is declared,
+        // references to other entities where it is used.
+        {"<!ENTITY w \"&#53;\">", attr, "drawn"},
+        {"<!ENTITY w \"&#x35;\">", attr, "drawn"},
+        {"<!ENTITY w \"&#38;#53;\">", attr, "drawn"},
+        {"<!ENTITY a \"5\"><!ENTITY w \"&a;\">", attr, "drawn"},
+        {"<!ENTITY w \"&a;\"><!ENTITY a \"&b;\"><!ENTITY b '5'>", attr, "drawn"},
+        {"<!ENTITY w \"5\"><!ENTITY w \"9\">", attr, "drawn"},
+        {"<!ENTITY % p \"<!ENTITY w '5'>\">%p;", attr, "drawn"},
+        {"<!-- <!ENTITY w \"5\"> -->", attr, "refused"},
+        // Recursive and undeclared ones matter once used, a value that is
+        // no EntityValue at once.
+        {"<!ENTITY w \"&w;\">", kSvgDrawing, "drawn"},
+        {"<!ENTITY w \"&w;\">", attr, "refused"},
+        {"<!ENTITY w \"&w;\">", text, "refused"},
+        {"<!ENTITY w \"&a;\"><!ENTITY a \"&w;\">", attr, "refused"},
+        {"<!ENTITY w \"&zz;\">", kSvgDrawing, "drawn"},
+        {"<!ENTITY w \"&zz;\">", attr, "refused"},
+        {"<!ENTITY w \"a & b\">", kSvgDrawing, "refused"},
+        {"<!ENTITY w \"&#0;\">", kSvgDrawing, "refused"},
+        {"<!ENTITY w \"5%\">", kSvgDrawing, "refused"},
+        // A '<' may not enter an attribute, and text must be balanced.
+        {"<!ENTITY w \"5&#60;\">", attr, "refused"},
+        {"<!ENTITY w \"&lt;\">", "<svg><rect id=\"&w;\" width=\"5\" height=\"2\"/></svg>", "drawn"},
+        {"<!ENTITY w \"hi\">", text, "drawn"},
+        {"<!ENTITY w \"<g><!-- c --></g>\">", text, "drawn"},
+        {"<!ENTITY w \"<g>\">", text, "refused"},
+        {"<!ENTITY w \"</g><g>\">", "<svg><g>&w;</g>" + kSvgRect + "</svg>", "refused"},
+        {"<!ENTITY w \"a &#38; b\">", text, "refused"},
+        // An external entity is not read, so only text may name it.
+        {"<!ENTITY w SYSTEM \"x.txt\">", text, "drawn"},
+        {"<!ENTITY w SYSTEM \"x.txt\">", attr, "refused"},
+        // The subset's quotes and comments hide its brackets.
+        {"<!ENTITY e \"]\"><!-- ] > --><!ATTLIST svg a CDATA \"x>]\">", kSvgDrawing, "drawn"},
+        {"junk", kSvgDrawing, "refused"},
+        // Another DTD, or a parameter entity, might have declared it.
+        {"%zz;", kSvgDrawing, "refused"},
+        {"<!ENTITY % p \" \">%p;", text, "drawn"},
+        {"<!ENTITY % p \" \">", text, "refused"},
+    };
+    for (const Case& c : cases) EXPECT_EQ(svgOutcome("<!DOCTYPE svg [" + c.subset + "]>" + c.root), c.outcome) << c.subset << " " << c.root;
+    EXPECT_EQ(svgOutcome("<!DOCTYPE svg SYSTEM \"x.dtd\">" + text), "drawn");
+}
+
+TEST(SvgImport, MarkupAroundTheDrawingMustBeWellFormed) {
+    for (const std::string good : {"<!-- junk -->", "<!---->", "<?pi x?>", "<?a?><!--b--> \n"}) {
+        EXPECT_EQ(svgOutcome(kSvgDrawing + good), "drawn") << good;
+        EXPECT_EQ(svgOutcome(good + kSvgDrawing), "drawn") << good;
+        EXPECT_EQ(svgOutcome("<svg>" + good + kSvgRect + "</svg>"), "drawn") << good;
+    }
+    for (const std::string bad : {"<!-- a -- b -->", "<!-- a --->", "<!-->", "<? x?>", "<?" "?>", "<!x>", "<![cdata[x]]>"}) {
+        EXPECT_EQ(svgOutcome(kSvgDrawing + bad), "refused") << bad;
+        EXPECT_EQ(svgOutcome(bad + kSvgDrawing), "refused") << bad;
+        EXPECT_EQ(svgOutcome("<svg>" + bad + kSvgRect + "</svg>"), "refused") << bad;
+    }
+    for (const char* bad : {"<!-- junk", "<?pi", "<!DOCTYPE svg", "<!DOCTYPE svg>", "<![CDATA[x]]>", "<!", "<?",
+                            "<?xml version=\"1.0\"?>"})
+        EXPECT_EQ(svgOutcome(kSvgDrawing + bad), "refused") << bad;
+    // The XML declaration opens the file or is an error; so is a second DOCTYPE.
+    EXPECT_EQ(svgOutcome("<?xml version=\"1.0\"?><!DOCTYPE svg SYSTEM \"a>b\">" + kSvgDrawing), "drawn");
+    EXPECT_EQ(svgOutcome(" <?xml version=\"1.0\"?>" + kSvgDrawing), "refused");
+    EXPECT_EQ(svgOutcome("<!DOCTYPE svg><!DOCTYPE svg>" + kSvgDrawing), "refused");
+    EXPECT_EQ(svgOutcome("<svg><![CDATA[a & <b]]>" + kSvgRect + "</svg>"), "drawn");
+    EXPECT_EQ(svgOutcome("<svg>]]>" + kSvgRect + "</svg>"), "refused");
+}
+
+// OpenSCAD 2026.11-RC1 draws this curve with $fn segments however many they
+// are, until its grid runs out of points to put them on: some 90,000 at
+// $fn=100000 and at 1e6 alike. From 1e6 up we fell back to 20.
+TEST(SvgImport, ABezierStaysFineAtAHugeFn) {
+    const auto path = tempPath("fine.svg");
+    writeFile(path, "<svg><path d=\"M0,0 Q50,100 100,0 z\"/><path d=\"M200,0 C200,100 300,100 300,0 z\"/></svg>");
+    for (const double fn : {1000.0, 1e6, 1e300}) {
+        Discretizer disc;
+        disc.fn = fn;
+        const std::vector<Contour2d> contours = loadSvgContours(path.string(), {}, nullptr, 72.0, false, disc);
+        ASSERT_EQ(contours.size(), 2u) << fn;
+        for (const Contour2d& c : contours) EXPECT_EQ(c.size(), fn == 1000.0 ? 1001u : 100001u) << fn;
+    }
+    std::filesystem::remove(path);
 }
 
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.

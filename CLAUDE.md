@@ -538,9 +538,7 @@ holds: a reused number is greater than every level still holding an entry (all h
 dead and `popLevel` had already removed their entries), so a name's push-stack stays ascending,
 and a live level's number never changes -- an escaping closure that keeps a level alive simply
 stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The ancestry walk now stops at
-`ancestor > 0` rather than `!= 0`. Same PR: `callCtxFor`'s per-call scan over active declarations
-does the integer span test before the origin STRING compare (`_platform_memcmp` was 1.4% of
-fractal_tree), and driveVm's completion branch no longer copies the finished frame's name. Anklet
+`ancestor > 0` rather than `!= 0`. Same PR: driveVm's completion branch no longer copies the finished frame's name. Anklet
 74 -> 63MB, a 4M-call synthetic 380 -> 258MB, fractal_tree -3.4% wall.
 
 **Known gap closed in Phase 3, worth remembering for Phase 5+**: every builtin resolve function must
@@ -866,20 +864,22 @@ grep for `ponytail:`.
   (`cannotCompile`), never a fallback. `evalChildren` runs a statement list as one chunk;
   `evalExprMaybeCompiled` runs one expression (a builtin's argument, a parameter default).
   `user_calls.cpp` holds the function/module call machinery: `bindArgs`, `applyDefaults`,
-  `callCtxFor` (the closure-detection rule — walks the live call stack for "is this declaration
-  lexically nested inside an already-active call," picking `childCtx()` vs `callCtx()`
-  accordingly; read its doc comment before touching it, it's the second-trickiest mechanism in this
-  codebase after the CSG tree stack), `evalUserFunctionFromBound`/`runUserModuleBody`, and
+  `callCtxFor` (which variables a body sees: those around its DECLARATION, never the caller's. A
+  module call's `let_` level is marked with its body's scope, and a function or module declared in
+  that body runs under the marked level found by walking up from the call, `TrailView::bodyLevel`,
+  so each activation of a recursive module has its own; parameter defaults read the same level.
+  Read its doc comment before touching it), `evalUserFunctionFromBound`/`runUserModuleBody`, and
   `builtinChildren` (children()/children(N), deferred evaluation).
   **A function literal declared in a MODULE body captures that body's bindings**, its own
   parameters included, and keeps them when it escapes (passed to another module and called there).
   The VM snapshots only the
-  names it can resolve, and inside a module body it can resolve NONE: module parameters are bound
-  natively into `ctx.let_` rather than slot-addressed, and a module chunk compiles with no
-  enclosing level. So such a literal used to be frozen as a captureless constant whose free names
+  names it can resolve, and inside a module body it can resolve only a `let`'s or a
+  comprehension's around the literal: module parameters and variables are bound
+  natively into `ctx.let_` rather than slot-addressed. So such a literal used to be frozen as a captureless constant whose free names
   resolved against whatever ctx CALLED it — silently `undef`, which is how BOSL2's
   `attachable(override=function(anchor) ...)` broke. `ClosureSite::captureDefiningLet` (set
-  whenever the literal's body still contains `Op::LoadFree`) makes `Op::MakeClosure` root the
+  when the literal reads, calls or `is_undef()`-probes a name that is no global, calls or refers to a
+  declaration of a module, or has a `render()`'s statements) makes `Op::MakeClosure` root the
   captured trail at the DEFINING `ctx.let_`. Pinned by `EscapingClosure.*`.
   **`children(..., separate=true)`** is a BelfrySCAD extension handled *before* any of that, by
   `expandChildStatements`: a block is read with each separating forward replaced by one synthetic
@@ -1461,10 +1461,11 @@ grep for `ponytail:`.
   two small additive raw-pointer overloads in the `openscad_cpp_parser` submodule itself, and
   matching raw-pointer overloads of `Evaluator::evaluate()`/`resolveTree()`).
 - `include/openscad_cpp_evaluator/surface_load.hpp`, `src/import/surface_load.cpp`,
-  `src/builtins/surface.cpp` — `surface()`. `loadSurfaceHeights()` dispatches by extension to a
-  `.dat` text parser (whitespace-separated numbers, `#` comments, file order reversed — first line
-  = highest Y, matching OpenSCAD's own convention) or `stb_image.h` for PNG/JPEG/BMP/GIF (grayscale
-  luminance mapped to 0-100, `invert=` flips the mapping); `resolveSurface`/`generateSurface`
+  `src/builtins/surface.cpp` — `surface()`. `loadSurface()` goes by the file's content: the PNG
+  signature under any name, or a JPEG/BMP/GIF named and beginning as one (an extension of ours), is
+  read by `stb_image.h`; anything else, a text file named `a.png` too, is a text grid
+  (whitespace-separated numbers, `#` comments, first line at y = 0, as in OpenSCAD). An image's
+  heights are its luminance mapped to 0-100, negated by `invert=`; `resolveSurface`/`generateSurface`
   (`builtins/surface.cpp`) build the terrain solid (grid of top vertices at each height + a flat
   bottom cap + side walls) with vertex/triangle indexing kept identical to the reference's own for
   triangle-count parity.
@@ -1475,16 +1476,24 @@ grep for `ponytail:`.
   source is GPL; do not read or port it): `LINE`/`CIRCLE`/`ARC`/`ELLIPSE`/`LWPOLYLINE`/`INSERT`
   become segments (arcs by the circle fragment rules), points snap to a 1/1024 grid, segments chain
   into paths that are ALL closed (an open chain gets a straight closing edge), filled even-odd;
-  `origin=`/`scale=`/`layer=` and its warnings ("Illegal value", "Not enough input values",
+  which segments join where three or more meet follows `joinSegments`' rules, read off 2026.11-RC1's
+  output (a second-pass path that does not close loses its first or last point, by its turn at its
+  leftmost point) and agreeing with it on every one of thousands of random networks. One known
+  difference: in RC1 a line of a BLOCK's definition that touches, in raw coordinates, an open
+  chain's end keeps that end from counting as loose;
+  `origin=`/`scale=`/`layer=` and its warnings ("Illegal value" -- for a number out of a double's
+  range too, by `parse_number.hpp`, which `dxf_dim()` and a `surface()` grid share --, "Not enough input values",
   "Unsupported DXF Entity") as OpenSCAD has them. The notes atop `dxf_import.cpp` list the rules,
   the two ellipse bugs deliberately not copied, and the `POLYLINE` extension.
   `loadSvgContours()` pairs a minimal recursive-descent XML tree parser (open/close/self-closing
-  tags, quoted attributes, comments/CDATA/prolog skipping, entity and character-reference
-  decoding, attribute whitespace normalisation; a tag keeps its `prefix:`, as libxml2 reports it,
+  tags, quoted attributes, comments/CDATA/prolog skipping, character references, attribute
+  whitespace normalisation, and a DOCTYPE's internal subset, whose entities expand through each
+  other for at most 16 MiB of text a file and 256 levels; anything not well-formed, before, in or
+  after the root, throws `Malformed` and fails the file, while XML that is not SVG draws nothing; a tag keeps its `prefix:`, as libxml2 reports it,
   so `<svg:rect>` is not a rect -- in OpenSCAD either) with **a port of upstream's MIT-licensed
   `src/libsvg`** (its copyright notice is in the file): its `d` tokenizer with every quirk (a `-`
-  is a token, `1.5.5` is two numbers, a number with trailing junk is 0), Beziers in `max($fn, 20)`
-  segments, arcs and circles/ellipses through `Discretizer::circular` (circles at least 40),
+  is a token, `1.5.5` is two numbers, a number with trailing junk is 0), Beziers in `$fn`
+  segments (20 to 100,000), arcs and circles/ellipses through `Discretizer::circular` (circles at least 40),
   rounded `rect`s rebuilt as path data printed at 6 digits, `transform` with `skewX`/`skewY` and
   libsvg's argument-count checks, `<use>` of a shape in an earlier `<defs>` only, unknown
   elements (`<a>`, `<symbol>`, `<switch>`) see-through with their transform ignored, and

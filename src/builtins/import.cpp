@@ -366,15 +366,8 @@ CSGParams resolveImport(Evaluator& ev, const oscad::ModularCall& node, EvalConte
                 for (auto& p : c)
                     for (int k = 0; k < 2; ++k) p[k] -= (lo[k] + hi[k]) / 2;
         }
-        // A drawing with nothing to fill imports nothing, silently, as in
-        // OpenSCAD -- except a file that is not SVG at all, which OpenSCAD
-        // reports as a parse error.
-        if (contours.empty() && ext == ".svg") {
-            std::ifstream in(oscad::pathFromUtf8(path), std::ios::binary);
-            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (text.find("<svg") == std::string::npos)
-                return failed("Error parsing file '" + path + "', import() at line " + std::to_string(node.position().line));
-        }
+        // A drawing with nothing to fill, or XML that is no drawing at all,
+        // imports nothing, silently, as in OpenSCAD.
         params["kind"] = Value{std::string("region")};
         params["contours"] = contoursToValue(contours);
         return params;

@@ -193,57 +193,22 @@ EvalContext Evaluator::callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, 
                                    std::shared_ptr<const ChildrenNodeList> childrenNodes,
                                    const EvalContext* childrenCallerCtx, bool* usedChildCtx,
                                    const std::shared_ptr<TrailView<Value>>& capturedLet) {
-    // A closure's own captured environment (capturedLet, set by
-    // Op::MakeClosure, bytecode_vm.cpp) is always the correct root for this call,
-    // full stop -- checked BEFORE the live-call-stack walk below.
-    // callCtxFromCapturedLet roots the new scope at `capturedLet` itself,
-    // never at `ctx.let_`, so it's already correct regardless of whether
-    // `ctx` (the CALLER's own context) happens to be ancestor-linked back
-    // to the closure's declaring call or not. That distinction matters in
-    // exactly the case the live-frame walk below gets wrong: a closure
-    // declared inside function A, passed as a Value into a plain function
-    // B, and invoked from inside B's body. B's own ctx is isolated from
-    // A's (an ordinary call boundary, see EvalContext::callCtx's own
-    // isolate=true), so even though A's own frame may still be technically
-    // live on callStack_ (matching the containment check below) and this
-    // WOULD take the childCtx() branch, `ctx.childCtx()` continues B's own
-    // (isolated) ancestry, not A's -- silently losing every variable the
-    // closure captured from A. Skipping straight to capturedLet avoids
-    // this regardless of which frames happen to still be live.
-    if (capturedLet) {
-        if (usedChildCtx) *usedChildCtx = false;
-        return ctx.callCtxFromCapturedLet(capturedLet, scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
-    }
-    // Was a full callStack_ scan (every frame, checking THAT frame's own
-    // declPosition for span containment) -- see activeDeclRefcount_'s own
-    // doc comment (evaluator.hpp) for why iterating its DISTINCT keys
-    // instead is exactly equivalent, not an approximation: containment for
-    // a given declaration depends only on that declaration's own
-    // (compile-time-fixed) position, never on which of its possibly-many
-    // active occurrences on callStack_ is checked, so deduplicating by
-    // declaration identity changes nothing observable -- only how many
-    // checks a deeply/self-recursive call chain (the overwhelmingly common
-    // shape once Stage 1/2 made deep recursion possible at all) needs to
-    // do: a small, roughly-constant number of DISTINCT active
-    // declarations, not one check per active call.
-    // Declared at a file's top level: nothing can lexically contain it.
-    const oscad::Scope* declaredIn = ctx.scopeOf(decl);
-    const bool topLevel = declaredIn && !declaredIn->parent();
-    const oscad::Position& declPos = decl.position();
-    if (!topLevel) for (const auto& [activeDecl, count] : activeDeclRefcount_) {
-        const oscad::Position* outer = &activeDecl->position();
-        // Integer span test first: it rejects almost every candidate, and the
-        // origin compare it used to follow is a string compare per active
-        // declaration per call.
-        const bool sameSpan = (outer->start_offset == declPos.start_offset && outer->end_offset == declPos.end_offset);
-        if (sameSpan || outer->start_offset > declPos.start_offset || declPos.end_offset > outer->end_offset) continue;
-        if (outer->origin != declPos.origin) continue;
-        {
-            if (usedChildCtx) *usedChildCtx = true;
-            return ctx.childCtx(scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
-        }
-    }
     if (usedChildCtx) *usedChildCtx = false;
+    // A closure's own captured environment (capturedLet, set by
+    // Op::MakeClosure, bytecode_vm.cpp) is always the correct root.
+    if (capturedLet)
+        return ctx.callCtxFromCapturedLet(capturedLet, scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+    const oscad::Scope* declaredIn = ctx.scopeOf(decl);
+    if (!declaredIn || !declaredIn->parent())
+        return ctx.callCtx(scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+    // Nested in a module, whose children() it can still forward.
+    if (!childrenNodes) childrenNodes = ctx.childrenNodes;
+    if (!childrenCallerCtx) childrenCallerCtx = ctx.childrenCallerCtx;
+    if (auto body = ctx.let_->bodyLevel(declaredIn)) {
+        if (usedChildCtx) *usedChildCtx = true;
+        return ctx.callCtxFromCapturedLet(body, scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
+    }
+    // A literal that captured nothing, so needs none of its module's variables.
     return ctx.callCtx(scope, std::nullopt, std::move(childrenNodes), childrenCallerCtx);
 }
 
@@ -290,11 +255,15 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
         if (!defaultCtx) {
             EvalContext dc;
             dc.scope = childCtx.scope;
+            dc.scopeTable = childCtx.scopeTable;
             // The caller's $-vars, not this call's: OpenSCAD evaluates a default
             // before the call's own frame exists, so `module q($x=1, y=$x+1)`
             // called as q() reads $x from the caller (undef at top level).
             dc.dyn = callerCtx.dyn;
-            dc.let_ = childCtx.let_->openChild(/*isolate=*/true); // empty: no caller locals, no sibling params
+            // No caller locals, no sibling params: what is around the
+            // declaration, which for a nested one is its module's variables.
+            const TrailView<Value>* around = childCtx.let_->parent();
+            dc.let_ = around ? around->openChild(/*isolate=*/false) : childCtx.let_->openChild(/*isolate=*/true);
             dc.dynPositions = callerCtx.dynPositions;
             dc.dynExplicit = callerCtx.dynExplicit;
             dc.color = childCtx.color;
@@ -329,6 +298,7 @@ EvalContext Evaluator::buildModuleChildCtx(const oscad::ModuleDeclaration& decl,
     auto childrenNodes = std::make_shared<ChildrenNodeList>(expandChildStatements(children, ctx));
 
     EvalContext childCtx = callCtxFor(decl, ctx, childScope, childrenNodes, &ctx, nullptr, capturedLet);
+    if (!decl.children.empty()) childCtx.let_->bodyScope = ctx.scopeOf(*decl.children.front());
     // callCtx reset this to false; carry the CALLER's value across so
     // enterUserCall can tell a forwarded child from a recursive call.
     childCtx.viaChildren = ctx.viaChildren;
@@ -372,12 +342,6 @@ void Evaluator::runUserModuleBody(const oscad::ModuleDeclaration& decl, EvalCont
     // This bracket is REQUIRED even though runCompiledModuleBody's own
     // frame is bare (see its own doc comment): this call site IS the
     // "outer caller" that bare frame assumes already did the bracketing.
-    // Skipping it here was a real bug caught by
-    // UserModule.NestedModuleSeesReassignedParameterViaClosure hanging --
-    // without `decl`'s own CallStackFrame on callStack_, callCtxFor's own
-    // span-containment closure search (used by a module declared INSIDE
-    // this one's body) can never find it, silently misclassifying every
-    // such lookup.
     UserCallHandle h = enterUserCall(frameName, decl, childCtx, callPos,
                                        /*skipDepthGuard=*/false, CallStackFrame::Kind::Module);
     try {
@@ -396,13 +360,6 @@ void Evaluator::recordTailCallHop(const std::string& calleeName, const oscad::AS
         error("Recursion detected calling function '" + calleeName + "'", calleeDecl);
     }
     CallStackFrame& frame = callStack_.back();
-    // A tail hop swaps which declaration occupies THIS stack slot without
-    // a matching enter/exit pair of its own -- activeDeclRefcount_ (see
-    // its own doc comment, evaluator.hpp) has to be updated symmetrically
-    // here too, or it would count the OLD declaration as active forever
-    // and never see the NEW one at all.
-    noteActiveDeclExit(frame.declNode);
-    noteActiveDeclEnter(&calleeDecl);
     // Body coverage: this declaration was entered, exactly as in
     // enterUserCall. A hop is the ONLY way into a tail-called body, so
     // without this a function reached only in tail position reports its
@@ -462,27 +419,14 @@ Evaluator::UserCallHandle Evaluator::enterUserCall(const std::string& name, cons
     callStack_.push_back(CallStackFrame{kind, name, callPos, &declNode.position(), &declNode});
     callStack_.back().bodyCtx = &childCtx; // per-frame locals for the debugger
     if (isModule) ++moduleCallDepth_;
-    noteActiveDeclEnter(&declNode);
     h.prevCtx = lastCtx_;
     lastCtx_ = &childCtx;
     return h;
 }
 
-void Evaluator::noteActiveDeclExit(const oscad::ASTNode* declNode) {
-    for (auto it = activeDeclRefcount_.rbegin(); it != activeDeclRefcount_.rend(); ++it) {
-        if (it->first != declNode) continue;
-        if (--it->second <= 0) activeDeclRefcount_.erase(std::next(it).base());
-        return;
-    }
-    // not found: defensive; should always be present
-}
-
 void Evaluator::exitUserCallSuccess(const std::string& name, const UserCallHandle& handle, const Value& result,
                                      bool fireReturnHook) {
     if (fireReturnHook && debugHooks_.returnHook) debugHooks_.returnHook(name, result, static_cast<int>(callStack_.size()));
-    // The frame's declaration, not the one this call entered with: a tail
-    // hop (recordTailCallHop) may have swapped it since.
-    noteActiveDeclExit(callStack_.back().declNode);
     callStack_.pop_back();
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
@@ -491,9 +435,6 @@ void Evaluator::exitUserCallSuccess(const std::string& name, const UserCallHandl
 }
 
 void Evaluator::exitUserCallException(const UserCallHandle& handle) {
-    // The frame's declaration, not the one this call entered with: a tail
-    // hop (recordTailCallHop) may have swapped it since.
-    noteActiveDeclExit(callStack_.back().declNode);
     callStack_.pop_back();
     if (handle.kind == CallStackFrame::Kind::Module) --moduleCallDepth_;
     if (handle.countedTowardNativeDepth) --nativeUserCallDepth_;
@@ -542,7 +483,7 @@ ClosurePtr Evaluator::bindReference(ClosurePtr ref, const EvalContext& ctx) {
     const oscad::Scope* declaredIn = decl ? ctx.scopeOf(*decl) : nullptr;
     if (!declaredIn || !declaredIn->parent()) return ref;
     Closure bound = *ref;
-    bound.capturedLet = ctx.let_->openChild(/*isolate=*/false);
+    bound.capturedLet = ctx.let_->bodyLevel(declaredIn);
     return std::make_shared<const Closure>(std::move(bound));
 }
 

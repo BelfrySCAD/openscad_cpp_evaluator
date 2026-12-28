@@ -11,6 +11,10 @@
 #include <utility>
 #include <vector>
 
+namespace oscad {
+class Scope;
+}
+
 namespace oscadeval {
 
 // Recycles the blocks that TrailView/IndexedTrailView's own shared_ptrs are
@@ -433,6 +437,19 @@ public:
             if (v->bindsSelf) return true;
         return false;
     }
+
+    // Set on a module call's own level: the scope its body's declarations
+    // are declared in. A call of one of those runs under that level, found
+    // by walking up from wherever the call is written, so it reads the
+    // variables of the very activation it was declared in (null: none).
+    const oscad::Scope* bodyScope = nullptr;
+    std::shared_ptr<TrailView<T>> bodyLevel(const oscad::Scope* scope) const {
+        const TrailView* v = this;
+        while (v && v->bodyScope != scope) v = v->parentView_.get();
+        return v ? std::const_pointer_cast<TrailView<T>>(v->shared_from_this()) : nullptr;
+    }
+    // The view this one continues; null for an isolated one.
+    const TrailView* parent() const { return parentView_.get(); }
 
 private:
     std::shared_ptr<ScopeTrailStorage<T>> storage_;

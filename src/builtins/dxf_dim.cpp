@@ -1,4 +1,5 @@
 #include "builtins.hpp"
+#include "../import/parse_number.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #include "openscad_cpp_evaluator/call_args.hpp"
@@ -14,8 +15,8 @@
 namespace oscadeval {
 
 // dxf_dim() / dxf_cross() -- read a measurement straight out of a DXF file
-// rather than out of the model. This file has its own DXF reading; it does
-// not share src/import/dxf_import.cpp's.
+// rather than out of the model. This file has its own DXF reading; it shares
+// only what counts as a number with src/import/dxf_import.cpp's.
 
 namespace {
 
@@ -38,14 +39,6 @@ std::string trim(const std::string& s) {
     const size_t b = s.find_first_not_of(" \t\r\n");
     if (b == std::string::npos) return "";
     return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-
-double toNumber(const std::string& s) {
-    try {
-        return std::stod(s);
-    } catch (...) {
-        return 0;
-    }
 }
 
 // Every entity in file order, or nothing when the file cannot be opened.
@@ -73,20 +66,25 @@ std::optional<std::vector<DxfEntity>> readDxf(Evaluator& ev, const std::string& 
             entities.push_back(DxfEntity{value});
             continue;
         }
+        double v = 0;
+        if (isDxfNumber(code) && !parseDxfNumber(code, value, v)) {
+            ev.emitWarning("WARNING: Illegal value '" + value + "'in `" + path + "'");
+            continue;
+        }
         if (entities.empty()) continue;
         DxfEntity& e = entities.back();
         if (code == 8) e.layer = value;
         else if (code == 1) e.name = value;
-        else if (code == 70) e.flags = static_cast<int>(toNumber(value));
-        else if (code == 50) e.angle = toNumber(value);
-        else if (code == 51) e.endAngle = toNumber(value);
-        else if (code == 40) e.radius = toNumber(value) * p.scale;
+        else if (code == 70) e.flags = static_cast<int>(v);
+        else if (code == 50) e.angle = v;
+        else if (code == 51) e.endAngle = v;
+        else if (code == 40) e.radius = v * p.scale;
         else if (code >= 10 && code <= 26 && code % 10 <= 6) {
             const int slot = code % 10;
             const bool isX = code < 20;
             const bool offsetOnly = e.type == "DIMENSION" && (slot == 1 || slot == 2 || slot == 6);
             const double origin = offsetOnly ? 0 : (isX ? p.ox : p.oy);
-            (isX ? e.x : e.y)[slot] = (toNumber(value) - origin) * p.scale;
+            (isX ? e.x : e.y)[slot] = (v - origin) * p.scale;
         }
     }
     return entities;

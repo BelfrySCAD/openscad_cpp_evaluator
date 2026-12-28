@@ -320,7 +320,7 @@ public:
         return in && in->parent();
     }
 
-    // True unless every Op::LoadFree in `chunk` names a file-level global as
+    // True unless every Op::LoadFree(NoWarn) in `chunk` names a file-level global as
     // seen from `litScope` (the literal's own scope), it calls or references
     // nothing declared in a module (function_ref() and its kin may: the name
     // is known only when it runs), and no closure made
@@ -333,12 +333,13 @@ public:
             if (site.captureDefiningLet) return true;
         auto needs = [&](const std::vector<Instruction>& code) {
             for (const Instruction& ins : code) {
-                if (ins.op == Op::BindReference) return true;
+                // A render()'s statements read their names from the context.
+                if (ins.op == Op::BindReference || ins.op == Op::PushBuiltinWrap) return true;
                 if (ins.op == Op::CallFn || ins.op == Op::CallFnTail) {
                     const auto& site = chunk.callSites[static_cast<size_t>(ins.a)];
                     if (site.isRenderModuleBuiltin || (site.decl && declaredInModule(*site.decl))) return true;
                 }
-                if (ins.op != Op::LoadFree) continue;
+                if (ins.op != Op::LoadFree && ins.op != Op::LoadFreeNoWarn) continue;
                 const oscad::ASTNode* decl =
                     litScope ? litScope->lookupVariable(chunk.names[static_cast<size_t>(ins.a)]) : nullptr;
                 if (!decl || decl->kind() != oscad::NodeKind::Assignment) return true;
@@ -2176,7 +2177,9 @@ std::optional<CompiledChunk> tryCompileModuleBody(const oscad::ModuleDeclaration
     // compile path, just scoped to that one statement's own sub-
     // expression -- see this file's own module-chunk doc comment
     // (bytecode.hpp) for the full reasoning.
-    Compiler compiler(chunk, scopeTable ? scopeTable->get(decl) : nullptr, nullptr, scopeTable, {}, coverage);
+    // selfDecl is the chunk's, as everywhere: a literal's captures from a
+    // let around it (this frame's slots) are told apart by it.
+    Compiler compiler(chunk, scopeTable ? scopeTable->get(decl) : nullptr, &decl, scopeTable, {}, coverage);
     try {
         compiler.compileStatementList(decl.children, chunk.bodyCode);
     } catch (const NotCompilable&) {

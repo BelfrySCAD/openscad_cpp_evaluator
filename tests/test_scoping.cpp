@@ -220,3 +220,90 @@ TEST(Scoping, IndexedChildrenSeeTheirBlocksAssignments) {
     EXPECT_TRUE(anyContains(out, "ECHO: c = 4"));
     EXPECT_FALSE(anyContains(out, "unknown variable"));
 }
+
+namespace {
+// Runs `src` and compares everything it printed, one line per message.
+void expectPrints(const std::string& src, const std::vector<std::string>& expected) {
+    std::vector<std::string> out;
+    evaluateSrc(src, [&](const std::string& m) { out.push_back(m); });
+    EXPECT_EQ(out, expected) << src;
+}
+} // namespace
+
+// A module body's chunk was compiled without its own declaration, so a
+// literal looked for the let around it among the module's variables: undef,
+// or the module's own k. Expected values are OpenSCAD's.
+TEST(Scoping, ALiteralInAModuleKeepsTheLetAroundIt) {
+    expectPrints("module M() { f = let(k=3) function() k; echo(f()); } M();", {"ECHO: 3"});
+    expectPrints("module M(p, k=1) {\n"
+                 "  f = let(k=3) function() k; echo(f());\n"
+                 "  g = [for(k=[4,5]) function(x) x+k+p]; echo(g[0](10), g[1](10));\n"
+                 "  h = let(k=6) let(j=k+1) function() [j,k,p]; echo(h());\n"
+                 "  i = [for(k=7,n=0;n<2;n=n+1,k=k+1) function() k]; echo(i[0](), i[1]());\n"
+                 "  j = let(k=8) function() function() k; echo(j()());\n"
+                 "  l = let(k=2, F=function() k, G=function() F()+k) G; echo(l());\n"
+                 "  for(k=[12]) { m = let(z=1) function() k+z; echo(m()); }\n"
+                 "}\nM(100);",
+                 {"ECHO: 3", "ECHO: 114, 115", "ECHO: [7, 6, 100]", "ECHO: 7, 8", "ECHO: 8", "ECHO: 4",
+                  "ECHO: 13"});
+    // Passed on, and in a module literal (ours alone).
+    expectPrints("module K(F) echo(F());\nmodule T(a) K(let(b=a+1) function() [a,b]);\nT(5);", {"ECHO: [5, 6]"});
+    expectPrints("module M(p, k=1) { m = let(k=3) module() { echo(k,p); }; m(); }\nM(2);", {"ECHO: 3, 2"});
+}
+
+// A function or module declared in a module reads the variables around its
+// declaration, in the very activation of the module it belongs to -- not
+// those of whoever calls it. Expected values are OpenSCAD's.
+TEST(Scoping, ANestedDeclarationReadsTheVariablesAroundItNotItsCallers) {
+    expectPrints("module M(p) { function f() = p; module N(p) echo(f()); N(9); } M(5);", {"ECHO: 5"});
+    expectPrints("module M(p) { module O() echo(p); module N(p) O(); N(9); } M(5);", {"ECHO: 5"});
+    // From a block, a loop, a let and an if that have their own.
+    expectPrints("module M(p) {\n"
+                 "  x = 1; function f() = [x, p];\n"
+                 "  translate([0,0,0]) { x = 2; echo(f()); }\n"
+                 "  for (p = [7]) echo(f());\n"
+                 "  let (p = 8) echo(f());\n"
+                 "  if (true) { p = 3; echo(f()); }\n"
+                 "}\nM(5);",
+                 {"ECHO: [1, 5]", "ECHO: [1, 5]", "ECHO: [1, 5]", "ECHO: [1, 5]"});
+    // Three levels, the same names at each.
+    expectPrints("module A(p) { function f() = p; module B(p) { function g() = [f(), p]; module C(p) echo(g(), p); C(3); } B(2); }\n"
+                 "A(1);",
+                 {"ECHO: [1, 2], 3"});
+    // Each activation of a recursive module has its own.
+    expectPrints("module M(p) { function f() = p; module N(p) { echo(f(), p); children(); }\n"
+                 "  if (p > 0) M(p-1) { N(10+p) echo(f()); children(); } else children(); }\n"
+                 "M(2);",
+                 {"ECHO: 1, 11", "ECHO: 1", "ECHO: 2, 12", "ECHO: 2"});
+    // $-variables stay the caller's.
+    expectPrints("module M() { $d = 1; function f() = $d; module N($d) echo(f()); N(4); echo(f()); echo(let($d=8) f()); }\nM();",
+                 {"ECHO: 4", "ECHO: 1", "ECHO: 8"});
+}
+
+// A default sees what is around the declaration too, not its sibling
+// parameters.
+TEST(Scoping, ANestedModulesDefaultReadsTheVariablesAroundIt) {
+    expectPrints("p = 0;\nmodule M(p) { b = p + 1; function h() = p; module N(q = p, r = b, s = h(), p = 8) echo(q, r, s, p); N(); }\n"
+                 "M(5);",
+                 {"ECHO: 5, 6, 5, 8"});
+}
+
+// A literal reaches its module's variables by calling them, probing them
+// with is_undef(), or in a render()'s statements too, wherever it is called.
+TEST(Scoping, ALiteralKeepsEveryKindOfNameItsModuleGivesIt) {
+    const std::string k = "module K(L, F = 0, p = 77) echo(L());\n";
+    expectPrints(k + "module M(F, p) { K(function() F()); K(function() is_undef(p)); }\nM(function() 2);",
+                 {"ECHO: 2", "ECHO: true"});
+    expectPrints(k + "module M(p) { module N() cube(p); K(function() render() { cube(p); }.volume); K(function() render() { N(); }.volume); }\n"
+                     "M(2);",
+                 {"ECHO: 8", "ECHO: 8"});
+}
+
+// A reference is bound to the module's variables, not to those of the block
+// it is written in.
+TEST(Scoping, AReferenceReadsTheVariablesAroundItsDeclaration) {
+    for (const char* ref : {"function f", "function_ref(\"f\")"})
+        expectPrints(std::string("module M(p) { function f() = p; for (p = [7]) { g = ") + ref + "; echo(g()); } }\nM(5);", {"ECHO: 5"});
+    for (const char* ref : {"module N", "module_ref(\"N\")"})
+        expectPrints(std::string("module M(p) { module N() echo(p); for (p = [7]) { m = ") + ref + "; m(); } }\nM(5);", {"ECHO: 5"});
+}
