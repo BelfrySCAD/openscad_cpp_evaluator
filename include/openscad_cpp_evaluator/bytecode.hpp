@@ -987,9 +987,9 @@ struct CompiledChunk {
     // own body.
     bool isModule = false;
 
-    // The FunctionDeclaration/FunctionLiteral this chunk's own body was
-    // compiled from (bytecode_compiler.cpp's compileFunctionLike sets this
-    // to its own `selfDecl` parameter) -- Op::MakeClosure's runtime handler
+    // The FunctionDeclaration/FunctionLiteral/ModuleDeclaration this chunk's
+    // own body was compiled from (null for a statement list or expression);
+    // the Compiler that filled the chunk is given the same one -- Op::MakeClosure's runtime handler
     // (bytecode_vm.cpp) compares a ClosureSite capture's own `targetDecl`
     // against this to tell "genuinely local to the running chunk" (read
     // `slots` directly) from "bubbled up from a nested literal" (needs the

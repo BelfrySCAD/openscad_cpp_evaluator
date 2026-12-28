@@ -220,3 +220,33 @@ TEST(Scoping, IndexedChildrenSeeTheirBlocksAssignments) {
     EXPECT_TRUE(anyContains(out, "ECHO: c = 4"));
     EXPECT_FALSE(anyContains(out, "unknown variable"));
 }
+
+namespace {
+// Runs `src` and compares everything it printed, one line per message.
+void expectPrints(const std::string& src, const std::vector<std::string>& expected) {
+    std::vector<std::string> out;
+    evaluateSrc(src, [&](const std::string& m) { out.push_back(m); });
+    EXPECT_EQ(out, expected) << src;
+}
+} // namespace
+
+// A module body's chunk was compiled without its own declaration, so a
+// literal looked for the let around it among the module's variables: undef,
+// or the module's own k. Expected values are OpenSCAD's.
+TEST(Scoping, ALiteralInAModuleKeepsTheLetAroundIt) {
+    expectPrints("module M() { f = let(k=3) function() k; echo(f()); } M();", {"ECHO: 3"});
+    expectPrints("module M(p, k=1) {\n"
+                 "  f = let(k=3) function() k; echo(f());\n"
+                 "  g = [for(k=[4,5]) function(x) x+k+p]; echo(g[0](10), g[1](10));\n"
+                 "  h = let(k=6) let(j=k+1) function() [j,k,p]; echo(h());\n"
+                 "  i = [for(k=7,n=0;n<2;n=n+1,k=k+1) function() k]; echo(i[0](), i[1]());\n"
+                 "  j = let(k=8) function() function() k; echo(j()());\n"
+                 "  l = let(k=2, F=function() k, G=function() F()+k) G; echo(l());\n"
+                 "  for(k=[12]) { m = let(z=1) function() k+z; echo(m()); }\n"
+                 "}\nM(100);",
+                 {"ECHO: 3", "ECHO: 114, 115", "ECHO: [7, 6, 100]", "ECHO: 7, 8", "ECHO: 8", "ECHO: 4",
+                  "ECHO: 13"});
+    // Passed on, and in a module literal (ours alone).
+    expectPrints("module K(F) echo(F());\nmodule T(a) K(let(b=a+1) function() [a,b]);\nT(5);", {"ECHO: [5, 6]"});
+    expectPrints("module M(p, k=1) { m = let(k=3) module() { echo(k,p); }; m(); }\nM(2);", {"ECHO: 3, 2"});
+}

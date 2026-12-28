@@ -2176,7 +2176,9 @@ std::optional<CompiledChunk> tryCompileModuleBody(const oscad::ModuleDeclaration
     // compile path, just scoped to that one statement's own sub-
     // expression -- see this file's own module-chunk doc comment
     // (bytecode.hpp) for the full reasoning.
-    Compiler compiler(chunk, scopeTable ? scopeTable->get(decl) : nullptr, nullptr, scopeTable, {}, coverage);
+    // selfDecl is the chunk's, as everywhere: a literal's captures from a
+    // let around it (this frame's slots) are told apart by it.
+    Compiler compiler(chunk, scopeTable ? scopeTable->get(decl) : nullptr, &decl, scopeTable, {}, coverage);
     try {
         compiler.compileStatementList(decl.children, chunk.bodyCode);
     } catch (const NotCompilable&) {

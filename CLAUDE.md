@@ -874,9 +874,9 @@ grep for `ponytail:`.
   **A function literal declared in a MODULE body captures that body's bindings**, its own
   parameters included, and keeps them when it escapes (passed to another module and called there).
   The VM snapshots only the
-  names it can resolve, and inside a module body it can resolve NONE: module parameters are bound
-  natively into `ctx.let_` rather than slot-addressed, and a module chunk compiles with no
-  enclosing level. So such a literal used to be frozen as a captureless constant whose free names
+  names it can resolve, and inside a module body it can resolve only a `let`'s or a
+  comprehension's around the literal: module parameters and variables are bound
+  natively into `ctx.let_` rather than slot-addressed. So such a literal used to be frozen as a captureless constant whose free names
   resolved against whatever ctx CALLED it — silently `undef`, which is how BOSL2's
   `attachable(override=function(anchor) ...)` broke. `ClosureSite::captureDefiningLet` (set
   whenever the literal's body still contains `Op::LoadFree`) makes `Op::MakeClosure` root the
