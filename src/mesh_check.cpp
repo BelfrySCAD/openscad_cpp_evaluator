@@ -864,6 +864,13 @@ std::vector<size_t> weldPoints(const T* data, size_t n, size_t stride, double to
                 continue;
             }
             const double s = p[a] * inv;
+            // Too far out for its cell to have a number (or NaN): doubles are
+            // sparser than cells there, so it welds to its equals only. Its
+            // bits are no number a nearer cell has.
+            if (!(std::abs(s) < 0x1p60)) {
+                std::memcpy(&keyed[i].k[a], &s, sizeof s);
+                continue;
+            }
             keyed[i].k[a] = std::llround(s);
             const double f = s - static_cast<double>(keyed[i].k[a]);  // in [-0.5, 0.5]
             lean[a] = f > 0.5 - kNear ? 1 : f < -0.5 + kNear ? -1 : 0;
