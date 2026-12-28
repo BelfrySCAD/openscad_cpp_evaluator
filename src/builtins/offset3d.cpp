@@ -1224,17 +1224,55 @@ bool convexSolid(const Mesh& mesh) {
     return true;
 }
 
-Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs) {
-    const manifold::Box bb = m.BoundingBox();
+// Whether a triangle is less than `width` across.
+bool hasHairline(const Mesh& mesh, double width) {
+    return std::any_of(mesh.T.begin(), mesh.T.end(), [&](const std::array<int, 3>& t) {
+        const vec3 a = mesh.V[t[0]], b = mesh.V[t[1]], c = mesh.V[t[2]];
+        const double side = std::max({la::length(b - a), la::length(c - b), la::length(a - c)});
+        return la::length(la::cross(b - a, c - a)) < width * side;
+    });
+}
+
+Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int segs) {
+    const manifold::Box bb = given.BoundingBox();
     const vec3 size = bb.max - bb.min;
     if (std::fabs(d) < 1e-7 * std::max({1.0, size.x, size.y, size.z})) {
         // Below what double precision can place against a part this size
         // (d=1e-6 on a 20-unit part came out 17-22% of the right volume
         // change, genus up to 9). The input is the best answer there is.
-        return m;
+        return given;
     }
     PhaseTimer timer;
-    const Mesh mesh = meshOf(m);
+    Mesh mesh = meshOf(given);
+    const double scale = std::max(1.0, maxAbs(mesh.V));
+    const double tiny = 1e-9 * std::max(std::fabs(given.Volume()), std::fabs(d * d * d));
+    auto shape = [](const Manifold& x, double least) {
+        int n = 0, g = 0;
+        for (const Manifold& c : x.Decompose())
+            if (std::fabs(c.Volume()) > least) { ++n; g += c.Genus(); }
+        return std::pair{n, g};
+    };
+    auto same = [&](const Manifold& s, const Manifold& x, double off, double least) {
+        return std::fabs(s.Volume() - x.Volume()) <= off && shape(s, least) == shape(x, least);
+    };
+    auto ifSame = [&](const Manifold& s, const Manifold& x) { return same(s, x, tiny, tiny) ? s : x; };
+    auto tidy = [&](const Manifold& x) { return ifSame(bare(x).Simplify(1e-9 * scale), x); };
+    // A step narrower than the hair the pieces are grown by has no normal to
+    // speak of, or one that has nothing to do with the part, and outward its
+    // miter goes anywhere (a 2e-11 nick in a box gave a volume of 3e9). Taken
+    // out first, and only as a whole: with the next narrowest left standing,
+    // half collapsed, that one's normal is no better.
+    Manifold m = given;
+    if (d > 0 && hasHairline(mesh, 1e-9 * scale))
+        for (const double hair : {1e-9 * scale, 1e-8 * scale, 1e-7 * scale}) {
+            const Manifold s = bare(given).Simplify(hair);
+            Mesh cleaned = meshOf(s);
+            if (hasHairline(cleaned, 30 * hair) || !same(s, given, tiny + hair * given.SurfaceArea(), 0))
+                continue;
+            m = s;
+            mesh = std::move(cleaned);
+            break;
+        }
     Manifold out, tools;
     std::vector<Manifold> ps;
     std::function<std::vector<Manifold>()> makePieces;
@@ -1252,7 +1290,7 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
         // Touching counts as joined, as in Minkowski: grown by a hair, two
         // offsets that meet exactly overlap instead of touching, where the
         // union decided by rounding (chamfer genus 1 against 0 at a gap 2d).
-        const double mu = 1e-9 * std::max(1.0, maxAbs(mesh.V));
+        const double mu = 1e-9 * scale;
         ps = Builder(mesh.V, mesh.T, std::fabs(d) + mu, mode, segs, d < 0).build();
         timer.lap("pieces");
         if (d > 0 && mode == Offset3DMode::Delta && convexSolid(mesh)) {
@@ -1260,7 +1298,7 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
             // hull of the pieces that fill it: one hull, not a union of
             // hundreds of near-coplanar wedges (a 256-sided cone: 4.4 s).
             // Not chamfer=: its offset of a convex solid need not be convex.
-            const double tol = 1e-9 * std::max(1.0, maxAbs(mesh.V)), D = d + mu;
+            const double tol = mu, D = d + mu;
             std::vector<vec3> fn;
             std::vector<double> fc;
             for (const auto& f : mesh.T) {
@@ -1347,17 +1385,7 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
     // at a 9e-12 tolerance): keep it only when it changed nothing but the
     // triangulation -- the same volume, and the same number and genus of
     // shells with any volume (zero-volume ones are dropped later anyway).
-    const double tiny = 1e-9 * std::max(std::fabs(m.Volume()), std::fabs(d * d * d));
-    auto shape = [&](const Manifold& x) {
-        int n = 0, g = 0;
-        for (const Manifold& c : x.Decompose())
-            if (std::fabs(c.Volume()) > tiny) { ++n; g += c.Genus(); }
-        return std::pair{n, g};
-    };
-    auto simplified = [&](const Manifold& x) {
-        const Manifold s = x.AsOriginal().Simplify(0);
-        return std::fabs(s.Volume() - x.Volume()) <= tiny && shape(s) == shape(x) ? s : x;
-    };
+    auto simplified = [&](const Manifold& x) { return ifSame(x.AsOriginal().Simplify(0), x); };
     Manifold simple = simplified(out);
     timer.lap("simplify");
     if (!sum) {
@@ -1365,8 +1393,8 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
         // the result outward, and out of it inward. Checked on the simplified
         // result, far smaller than the raw union of the pieces; a piece found
         // short is added again, and the result checked again.
-        const double D = std::fabs(d) + 1e-9 * std::max(1.0, maxAbs(mesh.V));
-        const double e = std::min(D, std::max(1e-5 * D, 1e-9 * std::max(1.0, maxAbs(mesh.V))));
+        const double D = std::fabs(d) + 1e-9 * scale;
+        const double e = std::min(D, std::max(1e-5 * D, 1e-9 * scale));
         for (int round = 0; round < 3; ++round) {
             const std::vector<size_t> lost = lostPieces(ps, simple, d > 0, e);
             if (lost.empty()) break;
@@ -1387,10 +1415,7 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
     // own precision grows past them and collapses them for us -- once losing
     // 0.114 of a part's volume. Collapse them here, where it is safe, and keep
     // the result only if it changed nothing else.
-    const double sc = std::max(1.0, maxAbs(mesh.V));
-    const Manifold tidy = bare(res).Simplify(1e-9 * sc);
-    if (std::fabs(tidy.Volume() - res.Volume()) <= tiny && shape(tidy) == shape(res)) res = tidy;
-    return res;
+    return tidy(res);
 }
 
 } // namespace
