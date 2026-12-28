@@ -704,7 +704,18 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
 
         std::vector<char> dead(tris.size(), 0);
         std::vector<std::array<Vert, 3>> added;
-        std::map<Vert, Vert> merge;      // needle corners to fold together
+        // Needle corners to fold together, each onto a lower one: a
+        // union-find, since any number of corners can sit at one point.
+        std::map<Vert, Vert> merge;
+        const auto resolve = [&merge](Vert v) {
+            while (true) {
+                const auto to = merge.find(v);
+                if (to == merge.end()) return v;
+                const auto next = merge.find(to->second);
+                if (next != merge.end()) to->second = next->second;  // path halving
+                v = to->second;
+            }
+        };
         for (size_t k = 0; k < slivers.size(); ++k) {
             const size_t si = slivers[k];
             if (dead[si]) continue;
@@ -714,9 +725,9 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // the faces on either side already share an edge positionally,
             // and merging the pair makes them share it by index too.
             if (isNeedle[k]) {
-                const Vert keep = keepOf[k], drop = dropOf[k];
+                const Vert p = resolve(keepOf[k]), q = resolve(dropOf[k]);
                 dead[si] = 1;
-                if (keep != drop) merge[drop] = keep;
+                if (p != q) merge[std::max(p, q)] = std::min(p, q);
                 ++report.removed;
                 ++report.needles;
                 continue;
@@ -779,14 +790,6 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
 
         std::vector<std::array<Vert, 3>> next;
         next.reserve(tris.size() + added.size());
-        auto resolve = [&](Vert v) {
-            for (int hop = 0; hop < 8; ++hop) {      // chains are short
-                auto it = merge.find(v);
-                if (it == merge.end()) break;
-                v = it->second;
-            }
-            return v;
-        };
         for (size_t i = 0; i < tris.size(); ++i) {
             if (dead[i]) continue;
             const auto& f = tris[i];

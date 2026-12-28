@@ -5,6 +5,9 @@
 
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace oscadeval;
 
 namespace {
@@ -393,6 +396,44 @@ TEST(SliverStrip, ANeedleIsRemovedWithoutSplittingAnything) {
     EXPECT_EQ(d.degenerateFaces, 0u) << d.summary();
     EXPECT_EQ(d.boundaryEdges, 0u) << "removal left holes: " << d.summary();
     EXPECT_TRUE(d.manifold()) << d.summary();
+}
+
+// A pyramid whose apex is a vertex of its own for each side, with a needle
+// between each side and the next. All of those vertices must become one,
+// whatever order the needles come in: a corner folded a second time used to
+// forget the first, and a chain of more than 8 was given up on.
+TEST(SliverStrip, AnApexOfManyCoincidentVerticesBecomesOne) {
+    const auto pyramid = [](const std::vector<uint32_t>& apex) {  // which copy side i has
+        const uint32_t n = static_cast<uint32_t>(apex.size());
+        manifold::MeshGL m = build({}, {});
+        for (uint32_t i = 0; i < n; ++i) {
+            const double a = i * 2 * 3.14159265358979 / n;
+            for (const double v : {std::cos(a), std::sin(a), 0.0}) m.vertProperties.push_back(static_cast<float>(v));
+        }
+        for (uint32_t i = 0; i < n; ++i) m.vertProperties.insert(m.vertProperties.end(), {0, 0, 1});
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t j = (i + 1) % n;
+            m.triVerts.insert(m.triVerts.end(), {i, j, n + apex[i]});
+            m.triVerts.insert(m.triVerts.end(), {j, n + apex[j], n + apex[i]});  // the needle
+            if (i > 1) m.triVerts.insert(m.triVerts.end(), {0, i, i - 1});       // the base
+        }
+        // The needles' third edges close the hole at the apex.
+        for (uint32_t i = 2; i < n; ++i)
+            m.triVerts.insert(m.triVerts.end(), {n + apex[0], n + apex[i - 1], n + apex[i]});
+        return m;
+    };
+    const auto check = [&](const std::vector<uint32_t>& apex) {
+        const manifold::MeshGL m = pyramid(apex);
+        ASSERT_TRUE(checkMesh(m).manifold()) << checkMesh(m).summary();
+        SliverStripReport r;
+        const MeshDiagnosis d = checkMesh(stripSlivers(m, r));
+        EXPECT_EQ(d.boundaryEdges, 0u) << ::testing::PrintToString(apex) << ": " << d.summary();
+        EXPECT_EQ(d.degenerateFaces, 0u) << d.summary();
+    };
+    std::vector<uint32_t> apex = {0, 1, 2, 3, 4};
+    do check(apex);
+    while (std::next_permutation(apex.begin(), apex.end()));
+    check({11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0});
 }
 
 // Three copies of one position is TWO welds, not one, and the survivor is the
