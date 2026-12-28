@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -44,7 +45,9 @@ bool isDrawableFailure(const manifold::Manifold& body, const M& mesh) {
     if (body.Status() != manifold::Manifold::Error::NotManifold) return false;
     if (mesh.triVerts.empty()) return false;
     return std::all_of(mesh.vertProperties.begin(), mesh.vertProperties.end(),
-                        [](float v) { return std::isfinite(v); });
+                        // It is drawn in floats; converting a double too large
+                        // for one is undefined, and differed by compiler.
+                        [](double v) { return std::abs(v) <= std::numeric_limits<float>::max(); });
 }
 
 struct BoundaryEdges {

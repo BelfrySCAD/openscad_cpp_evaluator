@@ -416,7 +416,7 @@ TEST(BcovExtrude, TwistWithAUniformScaleMatchesOpenScad) {
 TEST(BcovPolyhedron, AnOpenMeshTooLargeToDrawIsDiscarded) {
     const Drawn d = draw("polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1e300]], [[0,1,2],[0,3,1],[1,3,2]]);");
     EXPECT_EQ(d.solids, 0u);
-    EXPECT_TRUE(d.said("WARNING: polyhedron: "));
+    EXPECT_TRUE(d.said("polyhedron: NotManifold; geometry discarded"));
 }
 
 TEST(BcovPolyhedron, ASelfCrossingFaceIsStillCoveredEdgeToEdge) {
