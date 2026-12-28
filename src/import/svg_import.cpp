@@ -625,9 +625,11 @@ void arcTo(Path& path, double x1, double y1, double rx, double ry, double x2, do
     }
 }
 
-// Beziers take $fn segments, never fewer than 20; $fa/$fs play no part.
+// Beziers take $fn segments, never fewer than 20; $fa/$fs play no part. Nor
+// more than 100,000: about where OpenSCAD's own curve stops getting finer,
+// its points snapping together, and where filling one starts to take minutes.
 int bezierSegments(const Discretizer& disc) {
-    return std::isfinite(disc.fn) && disc.fn < 1e6 ? std::max(static_cast<int>(disc.fn), 20) : 20;
+    return std::isfinite(disc.fn) ? static_cast<int>(std::clamp(disc.fn, 20.0, 100'000.0)) : 20;
 }
 
 void quadTo(Path& path, double x, double y, double cx1, double cy1, double x2, double y2, const Discretizer& disc) {
@@ -687,7 +689,10 @@ PathList parsePathData(const std::string& data, const Stroke& stroke, const Disc
     char cmd = ' ';
     int point = 0;
     std::string preExp;
+    size_t curvePoints = 0;
     const auto endSegment = [&](bool cubic, bool quad) {
+        if (cubic || quad) curvePoints += static_cast<size_t>(bezierSegments(disc));
+        if (curvePoints > kMaxImportElements) throwImportTooLarge("SVG");
         point = -1;
         lastCubic = cubic;
         lastQuad = quad;

@@ -207,6 +207,16 @@ TEST(HostileImports, SvgLargeDoctypeSubsetIsReadWithoutRecursion) {
     EXPECT_EQ(contours.size(), 1u);  // the 3x3 rect, its size read through an entity
 }
 
+TEST(HostileImports, SvgCurvesTooFineForTheirNumberAreRefused) {
+    // Refused while the path is built: its points would take 160 GB.
+    Discretizer disc;
+    disc.fn = 1e9;
+    const auto fine = [&](const std::string& p) { loadSvgContours(p, {}, nullptr, 72.0, false, disc); };
+    EXPECT_NE(errorOf("fine.svg", "<svg><path d=\"M0,0 " + repeat("Q5,5 9,0 ", 100000) + "z\"/></svg>", fine)
+                  .find("expands to more than"),
+              std::string::npos);
+}
+
 TEST(HostileImports, SvgUseClonesOfALargeGroupAreRefused) {
     const std::string text = "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'><defs><g id='d'>" +
                              repeat("<circle r='1'/>", 2000) + "</g></defs>" + repeat("<use xlink:href='#d'/>", 30000) + "</svg>";

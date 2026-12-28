@@ -1492,8 +1492,8 @@ grep for `ponytail:`.
   after the root, throws `Malformed` and fails the file, while XML that is not SVG draws nothing; a tag keeps its `prefix:`, as libxml2 reports it,
   so `<svg:rect>` is not a rect -- in OpenSCAD either) with **a port of upstream's MIT-licensed
   `src/libsvg`** (its copyright notice is in the file): its `d` tokenizer with every quirk (a `-`
-  is a token, `1.5.5` is two numbers, a number with trailing junk is 0), Beziers in `max($fn, 20)`
-  segments, arcs and circles/ellipses through `Discretizer::circular` (circles at least 40),
+  is a token, `1.5.5` is two numbers, a number with trailing junk is 0), Beziers in `$fn`
+  segments (20 to 100,000), arcs and circles/ellipses through `Discretizer::circular` (circles at least 40),
   rounded `rect`s rebuilt as path data printed at 6 digits, `transform` with `skewX`/`skewY` and
   libsvg's argument-count checks, `<use>` of a shape in an earlier `<defs>` only, unknown
   elements (`<a>`, `<symbol>`, `<switch>`) see-through with their transform ignored, and

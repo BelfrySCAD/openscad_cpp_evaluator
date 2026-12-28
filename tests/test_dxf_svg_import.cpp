@@ -548,6 +548,22 @@ TEST(SvgImport, MarkupAroundTheDrawingMustBeWellFormed) {
     EXPECT_EQ(svgOutcome("<svg>]]>" + kSvgRect + "</svg>"), "refused");
 }
 
+// OpenSCAD 2026.11-RC1 draws this curve with $fn segments however many they
+// are, until its grid runs out of points to put them on: some 90,000 at
+// $fn=100000 and at 1e6 alike. From 1e6 up we fell back to 20.
+TEST(SvgImport, ABezierStaysFineAtAHugeFn) {
+    const auto path = tempPath("fine.svg");
+    writeFile(path, "<svg><path d=\"M0,0 Q50,100 100,0 z\"/><path d=\"M200,0 C200,100 300,100 300,0 z\"/></svg>");
+    for (const double fn : {1000.0, 1e6, 1e300}) {
+        Discretizer disc;
+        disc.fn = fn;
+        const std::vector<Contour2d> contours = loadSvgContours(path.string(), {}, nullptr, 72.0, false, disc);
+        ASSERT_EQ(contours.size(), 2u) << fn;
+        for (const Contour2d& c : contours) EXPECT_EQ(c.size(), fn == 1000.0 ? 1001u : 100001u) << fn;
+    }
+    std::filesystem::remove(path);
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 TEST(SvgImport, UnreadableSvgGetsOpenScadsMessage) {
     const auto path = tempPath("a_directory.svg");
