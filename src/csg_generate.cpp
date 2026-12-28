@@ -1,3 +1,4 @@
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/export.hpp"
@@ -57,7 +58,10 @@ void Evaluator::touchCachedDescendants(CSGNode& node) {
         CSGNode& n = *stack.back();
         stack.pop_back();
         for (const std::unique_ptr<CSGNode>& c : n.children) {
-            if (auto key = manifoldCacheKey(*c)) {
+            // What keeps a node out of the cache keeps its ancestors out too,
+            // and `node` was in it.
+            const auto key = manifoldCacheKey(*c);
+            if (OSCAD_ALWAYS(key)) {
                 manifoldCache_->touch(*key);
                 // The bodies a .csg export writes, which a miss leaves on
                 // the node (finishMiss).
@@ -158,16 +162,10 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
             for (const std::string& w : cached->warnings) emitWarning(w);
             // A hit skips the subtree, profile_time() calls and all.
             if (profileNodeCount_ > 0) reportCachedProfiles(node);
-            // Skipped entirely while measuring: restampCachedIds writes
-            // idToNode/idToColor, and geometry that is about to be discarded
-            // has no click-to-source identity worth recording. See
-            // Evaluator::measuring().
-            if (node.node && !measuring()) {
-                auto producer = cacheProducer_.find(*key);
-                restampCachedIds(node.bodies, node,
-                                 producer == cacheProducer_.end() ? nullptr : producer->second,
-                                 cached->attribution);
-            }
+            auto producer = cacheProducer_.find(*key);
+            restampCachedIds(node.bodies, node,
+                             producer == cacheProducer_.end() ? nullptr : producer->second,
+                             cached->attribution);
             if (profiled) {
                 reportProfile(node,
                               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profileStart).count(),
@@ -267,12 +265,8 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
             // table: a node that gets discarded must never be recorded as
             // the origin of geometry a later render draws.
             std::vector<std::pair<uint32_t, uint32_t>> attribution;
-            if (node.preorder != UINT32_MAX) {
-                for (size_t i = f.mintStart; i < mintLog_.size(); ++i) {
-                    const CSGNode* minter = mintLog_[i].second;
-                    if (minter->preorder == UINT32_MAX || minter->preorder < node.preorder) continue;
-                    attribution.emplace_back(mintLog_[i].first, minter->preorder - node.preorder);
-                }
+            for (size_t i = f.mintStart; i < mintLog_.size(); ++i) {
+                attribution.emplace_back(mintLog_[i].first, mintLog_[i].second->preorder - node.preorder);
             }
             manifoldCache_->put(*key, node.bodies, std::move(f.subtreeWarnings), std::move(attribution));
             cacheProducer_[*key] = node.node;
@@ -352,17 +346,12 @@ DimRule dimRuleFor(const std::string& kind) {
 }
 
 bool isEmptyBody(ColoredBody& b) {
-    if (b.body) return bodyIsEmpty(b); // see ColoredBody::knownEmpty
-    if (b.section) return b.section->IsEmpty();
-    return true;
+    return b.body ? bodyIsEmpty(b) : b.section->IsEmpty(); // see ColoredBody::knownEmpty
 }
 
-// 3 for a solid, 2 for a section, 0 for "no geometry at all" (which never
-// takes part in the dimension decision).
+// 3 for a solid, 2 for a section.
 int dimensionOf(const ColoredBody& b) {
-    if (b.body) return 3;
-    if (b.section) return 2;
-    return 0;
+    return b.body ? 3 : 2;
 }
 
 } // namespace
@@ -396,7 +385,7 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
     const DimRule rule = static_cast<DimRule>(ruleValue);
     int target = rule == DimRule::Only2D ? 2 : rule == DimRule::Only3D ? 3 : 0;
     const auto exempt = [](const ColoredBody& b) {
-        return b.role == BodyRole::Background || b.role == BodyRole::HighlightGhost || dimensionOf(b) == 0;
+        return b.role == BodyRole::Background || b.role == BodyRole::HighlightGhost;
     };
     // As upstream's isValidDim: the first child with geometry fixes the
     // dimension, even an EMPTY one (cube(0) makes the operation 3D), and
@@ -405,7 +394,6 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
     const auto firstMixed = [&]() -> const CSGNode* {
         int dim = target;
         for (CSGNode* child : children) {
-            if (!child) continue;
             for (ColoredBody& b : child->bodies) {
                 if (exempt(b)) continue;
                 if (dim == 0) dim = dimensionOf(b);
@@ -416,11 +404,10 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
     };
     if (rule == DimRule::Group && !keepMixed) {
         if (const CSGNode* m = firstMixed())
-            warn("Mixing 2D and 3D objects is not supported", m->node ? &m->node->position() : nullptr);
+            warn("Mixing 2D and 3D objects is not supported", &m->node->position());
     }
 
     for (CSGNode* child : children) {
-        if (!child) continue;
         std::vector<ColoredBody> kept;
         kept.reserve(child->bodies.size());
         for (ColoredBody& b : child->bodies) {
@@ -441,7 +428,6 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
                 kept.push_back(std::move(b));
                 continue;
             }
-            const oscad::Position* pos = child->node ? &child->node->position() : nullptr;
             if (keepMixed) {
                 // Kept, and silently: the viewport shows both, as OpenSCAD's
                 // PREVIEW does (also silent -- checked, 2026.02.01). Its
@@ -453,7 +439,7 @@ void Evaluator::applyDimensionRulesTo(const std::vector<CSGNode*>& children, int
             }
             warn(std::string("Ignoring ") + (dim == 3 ? "3D" : "2D") + " child object for " +
                      (target == 3 ? "3D" : "2D") + " operation",
-                 pos);
+                 &child->node->position());
             // dropped
         }
         child->bodies = std::move(kept);
@@ -508,12 +494,13 @@ std::shared_ptr<const std::vector<ColoredBody>> remapParts(const std::vector<Col
                                                             const std::unordered_map<uint32_t, uint32_t>& remap) {
     std::vector<ColoredBody> out;
     for (ColoredBody part : parts) {
-        if (part.mergedFrom) part.mergedFrom = remapParts(*part.mergedFrom, remap);
-        if (part.body && !part.body->IsEmpty()) {
+        if (!part.body->IsEmpty()) {
             manifold::MeshGL64 mesh = part.body->GetMeshGL64();
             for (uint32_t& id : mesh.runOriginalID) {
                 auto found = remap.find(id);
-                if (found != remap.end()) id = found->second;
+                // Manifold lists a run for every original merged into a body,
+                // even one with no face left, so the merged body has them all.
+                if (OSCAD_ALWAYS(found != remap.end())) id = found->second;
             }
             part.body = manifold::Manifold(mesh);
         }
@@ -569,7 +556,7 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
             if (rel != relOf.end() && hit.preorder + rel->second < preorderNodes_.size())
                 target = preorderNodes_[hit.preorder + rel->second];
         }
-        if (target != nullptr && target->node != nullptr) {
+        if (target != nullptr) {
             idToNode[fresh] = target->node;
             idToCallChain[fresh] = target->callChain;
             noteMinted(fresh, target);
@@ -600,7 +587,6 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
         // which has a cache, never in the CLI. A cube survived because its
         // coordinates are exact in float32.
         manifold::MeshGL64 mesh = cb.body->GetMeshGL64();
-        if (mesh.runOriginalID.empty()) continue;
         // The first use of a cached body in a render keeps its IDs: nothing
         // else in this render carries them (ReserveIDs never repeats one),
         // and rebuilding the Manifold just to renumber it was most of what
@@ -632,8 +618,7 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
                 auto color = idToColor.find(id);
                 if (color != idToColor.end()) {
                     idToColor[fresh] = color->second;
-                } else if (cb.triColors && run + 1 < mesh.runIndex.size() &&
-                           mesh.runIndex[run] / 3 < cb.triColors->size()) {
+                } else if (cb.triColors && mesh.runIndex[run] / 3 < cb.triColors->size()) {
                     // ponytail: a run whose triangles carry the default
                     // fallback colour reads back as that explicit colour
                     // rather than "follow the theme"; the tint is the same.
@@ -641,8 +626,7 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
                 } else {
                     idToColor[fresh] = cb.color;
                 }
-                if (cb.triColors && run + 1 < mesh.runIndex.size() &&
-                    mesh.runIndex[run] / 3 < cb.triColors->size()) {
+                if (cb.triColors && mesh.runIndex[run] / 3 < cb.triColors->size()) {
                     runColor[fresh] = (*cb.triColors)[mesh.runIndex[run] / 3];
                 }
                 found = remap.emplace(id, fresh).first;
@@ -661,11 +645,11 @@ void Evaluator::restampCachedIds(std::vector<ColoredBody>& bodies, const CSGNode
         // and each run's colour was just recorded, so the array is
         // rebuilt from them rather than dropped -- dropping it turned a
         // fully cached multi-colour difference() flat (BelfrySCAD #412).
-        if (cb.triColors && cb.body) {
+        if (cb.triColors) {
             const manifold::MeshGL rebuilt = cb.body->GetMeshGL();
             const size_t numTris = rebuilt.triVerts.size() / 3;
             std::vector<std::array<float, 4>> triColors(numTris, cb.color.value_or(kThemeBodyColor));
-            for (size_t i = 0; i + 1 < rebuilt.runIndex.size() && i < rebuilt.runOriginalID.size(); ++i) {
+            for (size_t i = 0; i < rebuilt.runOriginalID.size(); ++i) {
                 auto it = runColor.find(rebuilt.runOriginalID[i]);
                 if (it == runColor.end()) continue;
                 const size_t start = rebuilt.runIndex[i] / 3;
@@ -700,7 +684,7 @@ void Evaluator::noteMinted(uint32_t id, const CSGNode* minter) {
 void Evaluator::tagSections(std::vector<ColoredBody>& bodies, const oscad::ASTNode& node,
                             uint32_t callChain) {
     for (ColoredBody& cb : bodies) {
-        if (!cb.section || cb.body || cb.sectionId) continue;
+        if (!cb.section || cb.sectionId) continue;
         const uint32_t id = manifold::Manifold::ReserveIDs(1);
         idToNode[id] = &node;
         idToColor[id] = cb.color;
