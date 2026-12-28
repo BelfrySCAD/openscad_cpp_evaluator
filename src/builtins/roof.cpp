@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -114,35 +115,10 @@ class RoofMesh {
         }
     }
 
-    // A vertex no triangle uses -- the far end of an unbounded Voronoi edge
-    // outside the outline can lie 10^12 away -- would stretch the bounding
-    // box Manifold sizes its tolerance by, and its cleanup would then
-    // collapse the whole roof; such vertices are left out. (Only when one
-    // lies well beyond the rest: renumbering reorders the output, and one
-    // nearer changes the tolerance by no more than a few times.)
     manifold::Manifold build() {
         mesh_.numProp = 3;
-        const size_t n = mesh_.vertProperties.size() / 3;
-        std::vector<bool> used(n, false);
         for (const auto& t : triangles_) {
-            for (int i : t) used[i] = true;
-        }
-        manifold::Box box;
-        for (size_t i = 0; i < n; ++i) {
-            if (used[i]) box.Union(manifold::vec3(mesh_.vertProperties[3 * i], mesh_.vertProperties[3 * i + 1], mesh_.vertProperties[3 * i + 2]));
-        }
-        std::vector<uint64_t> to(n);
-        std::vector<double> kept;
-        bool stray = false;
-        for (size_t i = 0; i < n; ++i) {
-            const manifold::vec3 p(mesh_.vertProperties[3 * i], mesh_.vertProperties[3 * i + 1], mesh_.vertProperties[3 * i + 2]);
-            stray = stray || (!used[i] && la::maxelem(la::abs(p)) > 16 * box.Scale());
-            to[i] = kept.size() / 3;
-            if (used[i]) kept.insert(kept.end(), {p.x, p.y, p.z});
-        }
-        if (stray) mesh_.vertProperties = std::move(kept);
-        for (const auto& t : triangles_) {
-            for (int i : t) mesh_.triVerts.push_back(stray ? to[i] : static_cast<uint64_t>(i));
+            for (int i : t) mesh_.triVerts.push_back(static_cast<uint64_t>(i));
         }
         manifold::Manifold body(mesh_);
         if (body.Status() == manifold::Manifold::Error::NoError) return body;
@@ -281,13 +257,38 @@ class RoofBuilder {
         std::vector<int>& path = it->second;
         if (inserted) {
             path.push_back(roofVertex(key.vertex0()));
-            if (key.is_curved() && info(key.vertex0()).p != info(key.vertex1()).p) parabola(key, path);
+            if (const std::optional<Parabola> arc = parabola(key)) {
+                const double byAngle = std::abs(arc->sweep) * 180 / kPi / (2 * fa_);
+                const double byLength = la::length(info(key.vertex1()).p - info(key.vertex0()).p) * toWorld_ / fs_;
+                const int pieces = std::max(1, static_cast<int>(std::ceil(std::max(byAngle, byLength))));
+                for (int i = 1; i < pieces; ++i) {
+                    const auto [p, z] = arc->at(i, pieces);
+                    path.push_back(mesh_.vertex(p, z));
+                }
+            }
             path.push_back(roofVertex(key.vertex1()));
         }
         return forward ? path : std::vector<int>(path.rbegin(), path.rend());
     }
 
-    void parabola(const VoronoiEdge& e, std::vector<int>& path) {
+    // The curve of a Voronoi edge between a corner and an edge.
+    struct Parabola {
+        Vec2 focus, n; // the corner; the unit normal from the edge's line to it
+        double h;      // their distance
+        double start, sweep; // seen from the corner, the ends' directions
+        // The point i of `of` equal steps along the sweep, and its height.
+        VertexInfo at(int i, int of) const {
+            const double angle = start + sweep * i / of;
+            const Vec2 u{std::cos(angle), std::sin(angle)};
+            // The point along u from the focus that is as far from it as
+            // from the edge's line: t = h + t (u . n).
+            const double t = h / (1 - la::dot(u, n));
+            return {focus + u * t, t};
+        }
+    };
+    // Nothing for an edge that is straight, or as good as.
+    std::optional<Parabola> parabola(const VoronoiEdge& e) const {
+        if (!e.is_curved() || info(e.vertex0()).p == info(e.vertex1()).p) return std::nullopt;
         const VoronoiCell& pc = e.cell()->contains_point() ? *e.cell() : *e.twin()->cell();
         const VoronoiCell& sc = e.cell()->contains_point() ? *e.twin()->cell() : *e.cell();
         const Vec2 focus = pointSite(pc);
@@ -298,29 +299,18 @@ class RoofBuilder {
             n = -n;
             h = -h;
         }
-        if (h < kTol) return;
+        if (h < kTol) return std::nullopt;
         const Vec2 a = info(e.vertex0()).p - focus, b = info(e.vertex1()).p - focus;
-        const double sweep = std::atan2(cross2(a, b), la::dot(a, b));
-        const double byAngle = std::abs(sweep) * 180 / kPi / (2 * fa_);
-        const double byLength = la::length(b - a) * toWorld_ / fs_;
-        const int pieces = std::max(1, static_cast<int>(std::ceil(std::max(byAngle, byLength))));
-        const double start = std::atan2(a.y, a.x);
-        for (int i = 1; i < pieces; ++i) {
-            const double angle = start + sweep * i / pieces;
-            const Vec2 u{std::cos(angle), std::sin(angle)};
-            // The point along u from the focus that is as far from it as
-            // from the edge's line: t = h + t (u . n).
-            const double t = h / (1 - la::dot(u, n));
-            path.push_back(mesh_.vertex(focus + u * t, t));
-        }
+        return Parabola{focus, n, h, std::atan2(a.y, a.x), std::atan2(cross2(a, b), la::dot(a, b))};
     }
 
     // A point on one of the cell's Voronoi edges, away from its ends (or the
-    // end itself for an edge contracted to a point).
-    Vec2 sample(const VoronoiEdge& e) {
-        const std::vector<int> path = edgePath(e);
-        if (path.size() > 2) return mesh_.position(path[path.size() / 2]);
-        return (mesh_.position(path.front()) + mesh_.position(path.back())) * 0.5;
+    // end itself for an edge contracted to a point). It decides whether the
+    // edge is inside the outline, so it is found without edgePath: outside, a
+    // curve can run 10^5 times as far as the outline, in as many pieces.
+    Vec2 sample(const VoronoiEdge& e) const {
+        if (const std::optional<Parabola> arc = parabola(e)) return arc->at(1, 2).p;
+        return (info(e.vertex0()).p + info(e.vertex1()).p) * 0.5;
     }
 
     // Is `p`, which lies nearer to the corner `site` than to any edge, inside

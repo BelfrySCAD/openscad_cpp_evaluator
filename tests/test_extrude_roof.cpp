@@ -618,6 +618,16 @@ TEST(Roof, VoronoiRetriesWhereTheBuilderFails) {
                       1.3513906, 0.820101, 1e-5);
 }
 
+// A step far shorter than the edges beside it: the curve between its corner
+// and the edge across it is a needle of a parabola, inside the outline as
+// long as the outline is, outside it 10^5 times that. Cut into pieces $fs
+// long before asking which side it was on, that ran away in time and memory.
+TEST(Roof, VoronoiRoofOverATinyStepStaysBounded) {
+    expectVoronoiRoof("polygon([[0,0],[500,0],[500,.0012],[1000,.0012],[1000,1000],[0,1000]]);", 1.66666e8, 500, 1e-3);
+    // Two squares a hairline apart: 2 (1000 500^2/4 - 500^3/12).
+    expectVoronoiRoof("union() { square([500,1000]); translate([500.0012,.0012]) square([500,1000]); }", 2 * 500.0 * 500 / 4 * (1000 - 500.0 / 3), 250, 1e-3);
+}
+
 TEST(Roof, UnknownMethodWarnsAndFallsBackToVoronoi) {
     std::string lastWarning;
     Evaluated e = evalSrc("roof(method=\"bogus\") square(4, center=true);", [&](const std::string& msg) { lastWarning = msg; });
