@@ -830,8 +830,9 @@ struct CompiledChunk {
     struct ClosureSite {
         const oscad::FunctionLiteral* node = nullptr;
         std::vector<UpvalueRef> captures;
-        // True when the literal's body still contains Op::LoadFree -- a name
-        // the compiler could not resolve to a slot or an upvalue. Such a
+        // True when the literal's body still reads, calls or probes a name
+        // the compiler could not resolve to a slot or an upvalue (see
+        // freeNamesNeedDefiningLet for the exact rule). Such a
         // closure is NOT self-contained: LoadFree resolves against whatever
         // ctx is current when the closure is CALLED, so if it escapes the
         // scope that defined it, those names silently resolve to the

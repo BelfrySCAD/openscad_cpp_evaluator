@@ -538,9 +538,7 @@ holds: a reused number is greater than every level still holding an entry (all h
 dead and `popLevel` had already removed their entries), so a name's push-stack stays ascending,
 and a live level's number never changes -- an escaping closure that keeps a level alive simply
 stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The ancestry walk now stops at
-`ancestor > 0` rather than `!= 0`. Same PR: `callCtxFor`'s per-call scan over active declarations
-does the integer span test before the origin STRING compare (`_platform_memcmp` was 1.4% of
-fractal_tree), and driveVm's completion branch no longer copies the finished frame's name. Anklet
+`ancestor > 0` rather than `!= 0`. Same PR: driveVm's completion branch no longer copies the finished frame's name. Anklet
 74 -> 63MB, a 4M-call synthetic 380 -> 258MB, fractal_tree -3.4% wall.
 
 **Known gap closed in Phase 3, worth remembering for Phase 5+**: every builtin resolve function must
@@ -866,10 +864,11 @@ grep for `ponytail:`.
   (`cannotCompile`), never a fallback. `evalChildren` runs a statement list as one chunk;
   `evalExprMaybeCompiled` runs one expression (a builtin's argument, a parameter default).
   `user_calls.cpp` holds the function/module call machinery: `bindArgs`, `applyDefaults`,
-  `callCtxFor` (the closure-detection rule — walks the live call stack for "is this declaration
-  lexically nested inside an already-active call," picking `childCtx()` vs `callCtx()`
-  accordingly; read its doc comment before touching it, it's the second-trickiest mechanism in this
-  codebase after the CSG tree stack), `evalUserFunctionFromBound`/`runUserModuleBody`, and
+  `callCtxFor` (which variables a body sees: those around its DECLARATION, never the caller's. A
+  module call's `let_` level is marked with its body's scope, and a function or module declared in
+  that body runs under the marked level found by walking up from the call, `TrailView::bodyLevel`,
+  so each activation of a recursive module has its own; parameter defaults read the same level.
+  Read its doc comment before touching it), `evalUserFunctionFromBound`/`runUserModuleBody`, and
   `builtinChildren` (children()/children(N), deferred evaluation).
   **A function literal declared in a MODULE body captures that body's bindings**, its own
   parameters included, and keeps them when it escapes (passed to another module and called there).
@@ -879,7 +878,8 @@ grep for `ponytail:`.
   natively into `ctx.let_` rather than slot-addressed. So such a literal used to be frozen as a captureless constant whose free names
   resolved against whatever ctx CALLED it — silently `undef`, which is how BOSL2's
   `attachable(override=function(anchor) ...)` broke. `ClosureSite::captureDefiningLet` (set
-  whenever the literal's body still contains `Op::LoadFree`) makes `Op::MakeClosure` root the
+  when the literal reads, calls or `is_undef()`-probes a name that is no global, calls or refers to a
+  declaration of a module, or has a `render()`'s statements) makes `Op::MakeClosure` root the
   captured trail at the DEFINING `ctx.let_`. Pinned by `EscapingClosure.*`.
   **`children(..., separate=true)`** is a BelfrySCAD extension handled *before* any of that, by
   `expandChildStatements`: a block is read with each separating forward replaced by one synthetic

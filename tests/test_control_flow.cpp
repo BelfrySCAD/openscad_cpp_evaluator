@@ -1083,8 +1083,7 @@ TEST(UserModule, NestedModuleSeesReassignedParameterViaClosure) {
     // parameter, then a module declared *inside its body* references that
     // name -- must see the reassignment (closure over the enclosing call's
     // locals), not recurse back into the parameter's own declaration via
-    // plain scope lookup. Exercises callCtxFor's span-containment
-    // closure detection directly.
+    // plain scope lookup. Exercises callCtxFor directly.
     Evaluated e = evalSrc("module outer(edges) {"
                           "  edges = edges * 2;"
                           "  module inner() { cube(edges); }"

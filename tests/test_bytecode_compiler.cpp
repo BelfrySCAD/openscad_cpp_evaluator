@@ -1722,20 +1722,8 @@ TEST(ModuleBodyCompiles, ParentModulesCountRecoversCorrectlyAfterACaughtExceptio
 }
 
 TEST(ModuleBodyCompiles, NestedModuleClosureStillWorksAfterADeepUnrelatedRecursiveDetour) {
-    // Regression test for Evaluator::activeDeclRefcount_ (callCtxFor's own
-    // O(depth) callStack_ scan replaced with a refcounted set of DISTINCT
-    // active declarations -- see its own doc comment, evaluator.hpp, for
-    // the O(depth^2) perf cliff this fixes). The refcount for `deep`
-    // should go all the way back to exactly 0 once its 5000-deep
-    // recursive detour unwinds -- if the enter/exit accounting were even
-    // slightly off (e.g. missing a decrement somewhere), `deep`'s own
-    // entry would leak into activeDeclRefcount_ forever, which wouldn't
-    // break correctness here (deep's own span can't contain outer/inner's)
-    // but WOULD mean this test is exercising a real leak undetected by
-    // simpler tests. Bounding `deep`'s own recursion at a shallow depth
-    // first (to confirm it terminates cleanly) then going deep is the
-    // point: it must not corrupt the SEPARATE outer/inner closure check
-    // that runs after it, on the same Evaluator.
+    // Finding outer's variables from inner must not depend on what else has
+    // been called, however deep, before.
     std::string captured;
     Evaluator ev([&](const std::string& msg) { captured = msg; });
     auto ast = parseSrc("function deep(n) = n <= 0 ? 0 : 1 + deep(n - 1);\n"
@@ -1750,23 +1738,6 @@ TEST(ModuleBodyCompiles, NestedModuleClosureStillWorksAfterADeepUnrelatedRecursi
     EvalContext ctx = EvalContext::makeRoot(scope.get());
     ev.resolveTree(ast, ctx);
     EXPECT_EQ(captured, "ECHO: 6"); // 3*2, seen via inner's own closure over outer's reassigned edges
-}
-
-TEST(ModuleBodyCompiles, ATailHopLeavesNoDeclarationActive) {
-    // A tail call swaps the declaration on its frame (recordTailCallHop);
-    // the frame's exit must retire the declaration it ended on, not the one
-    // it was entered with, or the callee stays "active" for good and every
-    // later call scans past it.
-    Evaluator ev([](const std::string&) {});
-    auto ast = parseSrc("function b(n) = n <= 0 ? 0 : b(n - 1);\n"
-                        "function a(n) = b(n);\n"
-                        "function c(n) = a(n) + 1;\n"
-                        "x = c(3);\n"
-                        "y = [for (i = [0:9]) c(i)];");
-    auto scope = oscad::buildScopes(ast);
-    EvalContext ctx = EvalContext::makeRoot(scope.get());
-    ev.resolveTree(ast, ctx);
-    EXPECT_EQ(ev.activeDeclarationCount(), 0u);
 }
 
 // Op::Call* read their arguments straight off the calling frame's operand

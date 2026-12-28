@@ -937,36 +937,16 @@ public:
     // into anything a caller could see. Public: bytecode_vm.cpp's handlers
     // are free functions.
     void setTreeDepthOrThrow(CSGNode& node, const oscad::ASTNode& errNode);
-    // Picks between an isolated call scope (callCtx()) and a closure-
-    // capturing one (childCtx()) for entering `decl`'s body: walks the
-    // live call stack, and if `decl`'s own declaration span is *strictly*
-    // contained within an already-active frame's declaration span (i.e.
-    // `decl` is a module/function declared lexically inside the body of a
-    // module/function currently being evaluated -- a closure over that
-    // call's locals), uses childCtx() to inherit them; otherwise uses the
-    // isolated callCtx(). Direct recursion (a declaration's span
-    // containing itself) is excluded from "nested" so a recursive call
-    // doesn't inherit its own in-progress locals as if they were its
-    // caller's. Mirrors the reference's _call_ctx_for exactly.
-    //
-    // childCtx()/callCtx() themselves are now O(1) "open a new trail
-    // level" operations (see scope_trail.hpp) regardless of whether the
-    // callee declares a $-parameter -- this used to matter a great deal
-    // (a `shareDyn` fast path skipped an O(map-size) copy when provably
-    // safe, worth ~25% of total evaluate() wall time on a real BOSL2-heavy
-    // script) back when every derivation copied the whole map; deleted
-    // once the trail redesign made that copy cost disappear entirely, see
-    // git history for the removed shareDyn/hasDollarParam machinery.
-    // `usedChildCtx`, if non-null, is set to true/false with which branch
-    // this call took (isolatedCallCtxFor uses it).
-    // `capturedLet`: non-null only for a FunctionLiteral *value* callee
-    // (see Closure's doc comment, value.hpp) -- when the closure-nesting
-    // check below comes back false (the defining call has already
-    // returned -- an ESCAPED closure), the isolated call context is rooted
-    // at `capturedLet` instead of `ctx`'s own trail, so the closure's
-    // captured variables stay resolvable. Ignored (as if null) when the
-    // check comes back true: an actually-still-live enclosing call is
-    // already reachable via `ctx`'s own ancestry, the ordinary path.
+    // The context `decl`'s body runs in. Its plain variables are those
+    // around the DECLARATION, never the caller's: nothing for one declared
+    // at a file's top level (callCtx(); globals are read from the file), and
+    // for one declared in a module body, the level of the module's own
+    // activation, found by walking up from the call (TrailView::bodyLevel).
+    // The $-variables are the caller's either way.
+    // `usedChildCtx`, if non-null, is set to whether such a level was used
+    // (isolatedCallCtxFor uses it).
+    // `capturedLet`: a function or module VALUE's own captured variables
+    // (Closure, value.hpp), which then root the context instead.
     EvalContext callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, const oscad::Scope* scope,
                             std::shared_ptr<const ChildrenNodeList> childrenNodes = nullptr,
                             const EvalContext* childrenCallerCtx = nullptr, bool* usedChildCtx = nullptr,
@@ -977,9 +957,10 @@ private:
     // own return value -- the authoritative "did the caller actually
     // supply this name" record) from its own default-value expression,
     // evaluated purely lexically against the declaration's own scope
-    // (childCtx.scope) with an empty `let_` and `dyn` shared with childCtx
-    // -- a default sees neither the caller's locals nor this call's other
-    // (sibling) parameters, though $-vars remain dynamically scoped. A
+    // (childCtx.scope), with the `let_` around the declaration and the
+    // caller's `dyn` -- a default sees neither the caller's locals nor this
+    // call's other (sibling) parameters, though $-vars remain dynamically
+    // scoped. A
     // parameter with no default expression at all binds to undef. Writes
     // a $-prefixed parameter's result into childCtx.dyn, everything else
     // into childCtx.let_ -- matching the bound-argument loop just above
@@ -1484,15 +1465,6 @@ public:
                               bool fireReturnHook = true);
     void exitUserCallException(const UserCallHandle& handle);
 
-    // Decrements activeDeclRefcount_[declNode], erasing the entry once it
-    // reaches 0 (keeps the map's own size bounded by the number of
-    // CURRENTLY active distinct declarations, not the number ever seen) --
-    // shared by exitUserCallSuccess/exitUserCallException/
-    // recordTailCallHop's own "retire the old declaration" half.
-    void noteActiveDeclExit(const oscad::ASTNode* declNode);
-    // Distinct declarations with a call in progress (0 between top-level statements).
-    size_t activeDeclarationCount() const { return activeDeclRefcount_.size(); }
-
     // The CALLER's own callStack_ index right before a new frame is pushed
     // for it, needed by the explicit-frame-stack driver's own push helper (a free function in a separate translation unit,
     // bytecode_vm.cpp, so it can't read callStack_ directly). Must be
@@ -1666,8 +1638,8 @@ public:
 private:
 
     // User function/module call stack: (kind, name, call position, decl
-    // position) per active call, innermost last. Drives callCtxFor's
-    // closure detection and error()'s TRACE lines. Mirrors the reference's
+    // position) per active call, innermost last. Drives error()'s
+    // TRACE lines. Mirrors the reference's
     // self._call_stack (there, 4-tuples; here, CallStackFrame -- see
     // eval_error.hpp).
     std::vector<CallStackFrame> callStack_;
@@ -1733,55 +1705,6 @@ private:
     // never more than 50 entries) -- only became a real problem once
     // Stage 2 made much deeper module recursion possible at all.
     int moduleCallDepth_ = 0;
-
-    // Refcounted set of DISTINCT declarations currently active anywhere on
-    // callStack_ -- keyed by declaration ASTNode identity (the same
-    // pointer CallStackFrame::declNode/enterUserCall's own `declNode` use
-    // throughout), maintained incrementally by enterUserCall/
-    // exitUserCall*/recordTailCallHop (a tail hop swaps the ACTIVE
-    // declaration for the SAME stack slot without a matching enter/exit
-    // pair of its own, so it has to update this too, symmetrically:
-    // decrement the frame's old declNode, increment the new one).
-    //
-    // callCtxFor's own closure/lexical-nesting detection used to walk the
-    // FULL callStack_ testing every single frame's declPosition for span
-    // containment -- O(depth) per call, invisible at the old native-
-    // recursion-bound depths (~50) but genuinely quadratic once compiled
-    // calls (Stage 1/2, see this project's own session notes) made much
-    // deeper recursion possible: a plain non-tail-recursive `f(n) = n<=0
-    // ? 0 : 1+f(n-1)` went 10k->0.15s, 20k->0.54s, 40k->2.1s (measured --
-    // textbook quadratic, not the expected ~2x-per-2x-depth linear
-    // scaling). The fix exploits a structural fact about REAL recursion:
-    // a deep call chain is overwhelmingly the SAME declaration repeated
-    // many times, not many DISTINCT declarations -- so the number of
-    // DISTINCT active declarations stays small and roughly constant
-    // regardless of recursion depth, even though callStack_ itself grows
-    // unboundedly. Since containment for a given declaration X depends
-    // only on X's own (compile-time-fixed) position, never on WHICH of
-    // its (possibly many) active occurrences is checked, checking each
-    // DISTINCT X once is exactly equivalent to checking every occurrence
-    // -- not an approximation.
-    // A flat vector, not a map, for the reason the paragraph above already
-    // establishes: the number of DISTINCT active declarations stays small and
-    // roughly constant, so a linear scan beats hashing -- and an
-    // unordered_map cost one node allocation per user call (595K in one
-    // Anklet.scad render) where this costs none after warmup, while the
-    // every-call containment scan above walks contiguous memory instead of a
-    // hash table's buckets. Same flat-vector-over-small-map trade CallArgs and
-    // BoundArgs already make. Entries stay in first-entry order, so enter and
-    // exit search from the back, where the declaration being entered again or
-    // left almost always is.
-    std::vector<std::pair<const oscad::ASTNode*, int>> activeDeclRefcount_;
-    // ++count for `decl`, appending an entry if it has none yet.
-    void noteActiveDeclEnter(const oscad::ASTNode* declNode) {
-        for (auto it = activeDeclRefcount_.rbegin(); it != activeDeclRefcount_.rend(); ++it) {
-            if (it->first == declNode) {
-                ++it->second;
-                return;
-            }
-        }
-        activeDeclRefcount_.emplace_back(declNode, 1);
-    }
 
     // Cap on native-stack user-call nesting (nativeUserCallDepth_), checked
     // in enterUserCall for every call pushed with skipDepthGuard=false
