@@ -2242,3 +2242,54 @@ TEST(Union2d, AHoleClosedByRoundingIsKept) {
     EXPECT_NEAR(half(0), half(-50), 1e-4);
     EXPECT_EQ(cs.NumContour(), 8u);
 }
+
+// BelfrySCAD#1280: closing hairlines left edges of almost no length, and
+// offset(delta=) drew a long spike from some of them. The parts here are well
+// apart, so offsetting their union is offsetting each one.
+static const std::string kPetals =
+    "module petal(r) rotate(r) hull() {"
+    "  translate([14, 0]) square(3.3, center=true);"
+    "  translate([35, 0]) circle(d=11.5, $fa=0.5, $fs=0.4); }";
+
+TEST(Union2d, PartsThatDoNotMeetAreLeftAlone) {
+    const double one = evalSrc(kPetals + "offset(delta=0.5) petal(0);").bodies.at(0).section->Area();
+    Evaluated all = evalSrc(kPetals + "offset(delta=0.5) for (r = [0:30:359]) petal(r);");
+    ASSERT_EQ(all.bodies.size(), 1u);
+    EXPECT_EQ(all.bodies[0].section->NumContour(), 12u);
+    EXPECT_NEAR(all.bodies[0].section->Area(), 12 * one, 1e-3);
+}
+
+// The same with one real hairline to close elsewhere in the union.
+TEST(Union2d, ClosingAHairlineLeavesNoSpikesForOffset) {
+    const std::string joined = "translate([100, 0]) { square(10); translate([10 + 3e-7, 0]) square([1, 10]); }";
+    const double one = evalSrc(kPetals + "offset(delta=0.5) petal(0);").bodies.at(0).section->Area();
+    Evaluated all = evalSrc(kPetals + "offset(delta=0.5) { for (r = [0:30:359]) petal(r); " + joined + " }");
+    ASSERT_EQ(all.bodies.size(), 1u);
+    EXPECT_EQ(all.bodies[0].section->NumContour(), 13u);
+    EXPECT_NEAR(all.bodies[0].section->Area(), 12 * one + 12 * 11, 1e-3);
+}
+
+// Two halves of a frame that miss each other at both ends: two contours
+// before, and two after (the outline and its hole), but they were joined.
+TEST(Union2d, AJoinThatMakesAHoleCounts) {
+    Evaluated u = evalSrc(
+        "module half() difference() { square([10, 20]); translate([5, 5]) square([6, 10]); }"
+        "union() { half(); translate([20 + 3e-7, 0]) mirror([1, 0]) half(); }");
+    ASSERT_EQ(u.bodies.size(), 1u);
+    EXPECT_EQ(u.bodies[0].section->Decompose().size(), 1u);
+    EXPECT_NEAR(u.bodies[0].section->Area(), 300.0, 1e-4);
+}
+
+// A crack with a dead end: closing it changes neither the number of outlines
+// nor of holes, only how long the outline is.
+TEST(Union2d, ADeadEndHairlineIsClosed) {
+    Evaluated u = evalSrc(
+        "union() { square(10); translate([10 + 3e-7, 0]) square(10);"
+        "  translate([9, 0]) square([2, 3]); translate([40, 0]) square(10); }");
+    ASSERT_EQ(u.bodies.size(), 1u);
+    double around = 0;
+    for (const auto& loop : u.bodies[0].section->ToPolygons())
+        for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
+            around += std::hypot(loop[i].x - loop[j].x, loop[i].y - loop[j].y);
+    EXPECT_NEAR(around, 60.0 + 40.0, 1e-3);
+}

@@ -94,9 +94,15 @@ manifold::CrossSection closeHairlines(const manifold::CrossSection& cs) {
     constexpr double kMiterLimit = 1e6;   // keep sharp corners where they are
     using JT = manifold::CrossSection::JoinType;
     // Re-unioned onto the boolean grid, as generateOffset does (#1210).
-    return manifold::CrossSection(
+    const manifold::CrossSection closed(
         cs.Offset(kHairline, JT::Miter, kMiterLimit).Offset(-kHairline, JT::Miter, kMiterLimit).ToPolygons(),
         manifold::CrossSection::FillRule::Positive);
+    // Growing and shrinking by so little leaves edges of almost no length,
+    // whose direction is rounding noise: a later offset(delta=) drew some of
+    // them out into spikes that cut through the model (BelfrySCAD#1280). So
+    // those go. Not skippable when the outlines and holes number the same as
+    // before: a crack with a dead end closes without changing either.
+    return closed.Simplify(kHairline);
 }
 
 // union()/difference()/intersection() -- evaluates each top-level geometry
