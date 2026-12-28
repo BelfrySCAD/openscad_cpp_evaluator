@@ -795,11 +795,11 @@ grep for `ponytail:`.
   profiled is BOSL2's **argument type-checking**: 25–45%, millions of
   `is_finite`/`is_num`/`is_nan` calls.
 
-- **Degree trigonometry is a direct port of OpenSCAD's `src/utils/degree_trig.cc`**
-  (`sinDegrees`/`cosDegrees`/`tanDegrees` and the inverses, `builtins/function_builtins.cpp`), not
-  `std::sin(x * pi / 180)`. The structure is load-bearing: exact values at 30/45/60, the >45 range
-  computed through the COMPLEMENT function, and OpenSCAD's own literal `M_DEG2RAD` constant rather
-  than `pi / 180.0` (which rounds differently). That is what makes `sin(45) == cos(45)` and
+- **Degree trigonometry gives exact values where there are any** (`sinDegrees`/`cosDegrees`/`tanDegrees`
+  and the inverses, `builtins/function_builtins.cpp`), not `std::sin(x * pi / 180)`. It is a clean-room
+  rewrite from a behaviour specification (`e3007c8`), not OpenSCAD's code. What matters: exact values at
+  30/45/60, an angle above 45 computed through the complement, and one literal constant for radians per
+  degree rather than `pi / 180.0` (which rounds differently). That is what makes `sin(45) == cos(45)` and
   `cos(30) == sqrt(3)/2` hold EXACTLY, and the exactness matters to real libraries: BOSL2's
   `rect(rounding=...)` filters corner intersections with an exact `isect != seg[0]`, so one ULP of
   drift made a shared vertex compare unequal, kept two corner points instead of one, and killed
@@ -1146,10 +1146,10 @@ grep for `ponytail:`.
   voxel corner once per voxel and let the results drift 2e-5 apart.
 
 - `src/builtins/dxf_dim.cpp` — `dxf_dim()`/`dxf_cross()`, which read a measurement out of a DXF file
-  rather than out of the model. Ported from the reference's `io/dxfdim.cc` plus the DIMENSION/LINE
-  half of `io/DxfData.cc`: `dxf_dim()` returns the first matching DIMENSION's value by its type
+  rather than out of the model. A clean-room rewrite from a behaviour specification (`dceba46`), not
+  OpenSCAD's code, with a small DXF reader of its own: `dxf_dim()` returns the first matching DIMENSION's value by its type
   (`70 & 7` — 0 rotated, 1 aligned, 2 angular, 3/4 diameter/radius, 6 ordinate; type 5 is
-  unsupported there too), `dxf_cross()` intersects the first two 2-point paths. Note the reference's
+  unsupported there too), `dxf_cross()` gives where the first two LINEs that touch nothing cross. Note the reference's
   own coordinate quirk, reproduced here: groups 11/12/16 (and 21/22/26) are scaled but NOT
   origin-shifted, being extents rather than positions.
 
