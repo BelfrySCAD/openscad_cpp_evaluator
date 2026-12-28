@@ -342,6 +342,26 @@ TEST(DxfImport, DecimalCommasWarnAsOpenSCADDoes) {
                                                "WARNING: Not enough input values for LINE. in '" + p + "'"}));
 }
 
+// OpenSCAD 2026.11-RC1 takes a number a double cannot hold for no number at
+// all, too small ones included. Group 70 holds an int, and only that.
+TEST(DxfImport, NumbersOutOfRangeAreIllegal) {
+    const std::string p = tempPath("range.dxf").generic_string();
+    const std::string square = lineEnt(0, 0, 5, 0) + lineEnt(5, 0, 5, 5) + lineEnt(5, 5, 0, 5) + lineEnt(0, 5, 0, 0);
+    for (const std::string v : {"1e999", "-1e999", "1e-400"}) {
+        const DxfRun r =
+            importDxf(dxfFile(square + "0\nLINE\n8\n0\n10\n20\n20\n0\n11\n30\n21\n" + v + "\n"), "", "range.dxf");
+        EXPECT_NEAR(r.section.Area(), 25.0, 1e-9) << v;
+        EXPECT_EQ(r.log, (std::vector<std::string>{"WARNING: Illegal value '" + v + "'in `" + p + "'",
+                                                   "WARNING: Not enough input values for ENDSEC. in '" + p + "'",
+                                                   "WARNING: Not enough input values for EOF. in '" + p + "'"}));
+    }
+    for (const std::string v : {"1e999", "4294967297", "1.0"}) {
+        const DxfRun r = importDxf(dxfFile(square + "0\nLWPOLYLINE\n8\n0\n70\n" + v + "\n"), "", "range.dxf");
+        ASSERT_FALSE(r.log.empty()) << v;
+        EXPECT_EQ(r.log[0], "WARNING: Illegal value '" + v + "'in `" + p + "'");
+    }
+}
+
 TEST(DxfImport, UnsupportedEntitiesAreCountedAfterTheFile) {
     const DxfRun r = importDxf(dxfFile("0\nSPLINE\n8\n0\n0\nSPLINE\n8\n0\n0\nDIMENSION\n8\n0\n"), "", "spline.dxf");
     ASSERT_EQ(r.log.size(), 1u);

@@ -284,6 +284,18 @@ TEST(BcovDxfDim, AnIllegalGroupCodeStopsTheReading) {
     }
 }
 
+// As OpenSCAD 2026.11-RC1: warned about, and what was read before stays.
+TEST(BcovDxfDim, AnIllegalValueWarnsAndIsPassedOver) {
+    const std::vector<std::pair<int, const char*>> cases = {{14, "1e999"}, {14, "1e-400"}, {23, "abc"}, {40, "7x"},
+                                                            {41, ""},      {70, "1e999"},  {70, "1.0"}};
+    for (const auto& [code, value] : cases) {
+        const auto [echo, r] = dxfCall(entities(dimension(1) + dxf({{code, value}})), "dxf_dim(FILE)");
+        EXPECT_EQ(echo, "5") << code << " " << value;
+        EXPECT_TRUE(r.logged(std::string("WARNING: Illegal value '") + value + "'in `")) << r.all();
+        EXPECT_EQ(r.log.size(), 2u) << r.all();
+    }
+}
+
 TEST(BcovDxfDim, PlacementMovesPositionsAndScalesThem) {
     // Ordinate dimensions: point 3's x (flag 64) or y, as (v - origin) * scale.
     // Groups 11, 12 and 16 are other points, which must not disturb it.
@@ -628,6 +640,8 @@ TEST(BcovSurface, GridsAreReadAsOpenscadReadsThem) {
         {"1\n2\n3\n", 0, false},                     // one column
         {"1 2\n3 x\n4 5\n", 0, true},
         {"1 2x\n3 4\n", 0, true},
+        {"1 2\n3 1e999\n", 0, true},                 // a number no double holds, too big
+        {"1 2\n3 1e-400\n", 0, true},                // or too small
         {"1 2\n3 # 4\n", 0, true},                   // a comment starts a line or nothing
         {"1 2\n3 4\n5 x", 0, false},                 // silent in an unterminated last line
     };

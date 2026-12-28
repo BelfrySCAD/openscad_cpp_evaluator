@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/dxf_svg_import.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 #include "import_limits.hpp"
+#include "parse_number.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -33,7 +34,8 @@
 // - An entity missing coordinates it needs is not drawn: OpenSCAD warns "Not
 //   enough input values for <the NEXT entity's type>" and keeps collecting
 //   into the same entity, so the next one's values complete it.
-// - A malformed number warns and is skipped. LWPOLYLINE bulges are ignored.
+// - A malformed number, or one a double cannot hold, warns and is skipped.
+// - LWPOLYLINE bulges are ignored.
 //
 // Deliberately not copied: OpenSCAD shifts an ELLIPSE's major-axis vector
 // (11/21, which is relative to the centre) by origin=, and applies scale= to
@@ -195,14 +197,6 @@ bool complete(const Entity& e) {
         return !e.xs.empty() && !e.ys.empty();
     if (e.type == "LWPOLYLINE") return e.xs.size() == e.ys.size();
     return true;
-}
-
-// The whole (trimmed) value must be a number, as strtod reads one.
-bool parseNumber(const std::string& s, double& out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    out = std::strtod(s.c_str(), &end);
-    return *end == '\0';
 }
 
 // Whether an open path turns left at its leftmost point (the first, if
@@ -382,10 +376,8 @@ DxfImport loadDxf(const std::string& path, const DxfOptions& opts) {
             continue;
         }
 
-        const bool numeric = (code >= 10 && code <= 16) || (code >= 20 && code <= 26) || (code >= 40 && code <= 42) ||
-                             code == 50 || code == 51 || code == 70;
         double v = 0;
-        if (numeric && !parseNumber(value, v)) {
+        if (isDxfNumber(code) && !parseDxfNumber(code, value, v)) {
             result.warnings.push_back("Illegal value '" + value + "'in `" + path + "'");
             continue;
         }

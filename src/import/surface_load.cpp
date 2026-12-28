@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/surface_load.hpp"
 #include "import_limits.hpp"
+#include "parse_number.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -71,12 +72,6 @@ void readImage(const std::string& path, const std::string& bytes, bool invert, S
             out.minVal = std::min(out.minVal, z);
         }
     stbi_image_free(px);
-}
-
-bool parseNumber(const std::string& token, double& value) {
-    char* end = nullptr;
-    value = std::strtod(token.c_str(), &end);
-    return !token.empty() && end == token.c_str() + token.size();
 }
 
 // A text grid: whitespace-separated numbers, the first data line at y = 0.

@@ -1481,7 +1481,8 @@ grep for `ponytail:`.
   leftmost point) and agreeing with it on every one of thousands of random networks. One known
   difference: in RC1 a line of a BLOCK's definition that touches, in raw coordinates, an open
   chain's end keeps that end from counting as loose;
-  `origin=`/`scale=`/`layer=` and its warnings ("Illegal value", "Not enough input values",
+  `origin=`/`scale=`/`layer=` and its warnings ("Illegal value" -- for a number out of a double's
+  range too, by `parse_number.hpp`, which `dxf_dim()` and a `surface()` grid share --, "Not enough input values",
   "Unsupported DXF Entity") as OpenSCAD has them. The notes atop `dxf_import.cpp` list the rules,
   the two ellipse bugs deliberately not copied, and the `POLYLINE` extension.
   `loadSvgContours()` pairs a minimal recursive-descent XML tree parser (open/close/self-closing
