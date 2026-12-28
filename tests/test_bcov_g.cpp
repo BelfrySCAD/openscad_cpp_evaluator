@@ -1,6 +1,8 @@
 // The language core: operators, argument binding, calls, children(), imported libraries, the bytecode
 // compiler's and VM's rarer paths, and the scope trails. Expected echoes and warnings are OpenSCAD's.
+#include "../src/builtins/builtins.hpp"
 #include "openscad_cpp_evaluator/bytecode_compiler.hpp"
+#include "openscad_cpp_evaluator/coverage.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
@@ -856,6 +858,53 @@ TEST(BcovApi, IdentifiersReadOutsideACall) {
     EXPECT_TRUE(log.empty());
     ev.evalIdentifier("$nope", &decl.position(), ctx, true);
     EXPECT_EQ(log, Log{"WARNING: Ignoring unknown variable \"$nope\" in file <string>, line 1"});
+}
+
+TEST(BcovBuiltinHelpers, OnlyAnObjectHasFields) {
+    const Value object{std::make_shared<const ValueObject>(ValueObject{{{"points", Value{3.0}}}})};
+    EXPECT_TRUE(isObject(object));
+    ASSERT_NE(objectFieldOrNull(object, "points"), nullptr);
+    EXPECT_EQ(*objectFieldOrNull(object, "points"), Value{3.0});
+    for (const Value& v : {Value{1.0}, Value{ObjectPtr{}}}) {
+        EXPECT_FALSE(isObject(v));
+        EXPECT_EQ(objectFieldOrNull(v, "points"), nullptr);
+    }
+}
+
+TEST(BcovBuiltinHelpers, CombiningNothingDrawnIsAnEmptySolid) {
+    const ColoredBody empty = combineBodies({ColoredBody{}});
+    ASSERT_TRUE(empty.body);
+    EXPECT_TRUE(empty.body->IsEmpty());
+    EXPECT_FALSE(empty.section);
+
+    ColoredBody square;
+    square.section = manifold::CrossSection::Square({2, 3});
+    const ColoredBody one = combineBodies({square, ColoredBody{}});
+    EXPECT_FALSE(one.body);
+    ASSERT_TRUE(one.section);
+    EXPECT_NEAR(one.section->Area(), 6, 1e-9);
+}
+
+TEST(BcovBuiltinHelpers, ACallOfNoBuiltinHasNoArgumentsToCheck) {
+    auto ast = parseSrc("nope(q = 1); cube(q = 1);");
+    Log log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    warnUnexpectedBuiltinArgs(ev, static_cast<const oscad::ModularCall&>(*ast[0]));
+    EXPECT_TRUE(log.empty());
+    warnUnexpectedBuiltinArgs(ev, static_cast<const oscad::ModularCall&>(*ast[1]));
+    EXPECT_EQ(log.size(), 1u);
+}
+
+TEST(BcovApi, AFileWithNothingToCoverIsFullyCovered) {
+    CoverageFileSummary s;
+    EXPECT_EQ(s.percent(), 100);
+    EXPECT_EQ(s.statement_percent(), 100);
+    EXPECT_EQ(s.branch_percent(), 100);
+    EXPECT_EQ(s.body_percent(), 100);
+    s.statements = s.branches = 4;
+    s.statements_hit = 1;
+    EXPECT_EQ(s.statement_percent(), 25);
+    EXPECT_EQ(s.branch_percent(), 0);
 }
 
 TEST(BcovApi, ParentModuleOfANegativeOrMissingLevelIsUndef) {
