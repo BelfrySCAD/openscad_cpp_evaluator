@@ -1212,7 +1212,10 @@ grep for `ponytail:`.
   the *foreground* (role-split) children, falling back to sections only when no child has a body;
   `minkowski()` only ever operates on 3D bodies (a 2D sibling among the foreground children is
   silently ignored, matching the reference exactly — no 2D `minkowski_sum` fallback the way hull
-  has one). All pass background/highlight/show_only bodies through untouched. `fill()`: CLEAN-ROOM, to be described.
+  has one). All pass background/highlight/show_only bodies through untouched.
+  `fill()` keeps only the outlines of the 2D children's union, dropping its holes; nothing special is done where
+  shapes or holes touch at a point, which gives OpenSCAD's areas, its quirk included (a hole that touches the top of
+  its outline stays open). Written from a behaviour specification, not from OpenSCAD's source.
 
   `minkowski_difference()` is erosion, and a deliberate BelfrySCAD extension: OpenSCAD has no such
   module and no way to spell the operation in the language, since `minkowski()` only ever sums.

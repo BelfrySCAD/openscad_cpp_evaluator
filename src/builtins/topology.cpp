@@ -126,12 +126,53 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
     return result;
 }
 
-// fill() -- CLEAN-ROOM: reimplement from the behaviour specification.
-CSGParams resolveFill(Evaluator&, const oscad::ModularCall&, EvalContext&) { return CSGParams{}; }
+CSGParams resolveFill(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
+    auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
+    (void)args;
+    // The child block is its own scope -- see Evaluator::blockScope.
+    EvalContext blockCtx = ev.blockScope(effCtx);
+    ev.evalChildren(node.children, blockCtx);
+    return CSGParams{};
+}
 
-std::vector<ColoredBody> generateFill(Evaluator&, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>&,
-                                       const oscad::ASTNode&) {
-    return {};
+namespace {
+// `shape` without its holes: the contours that run counter-clockwise.
+manifold::CrossSection withoutHoles(const manifold::CrossSection& shape) {
+    manifold::Polygons outlines;
+    for (manifold::SimplePolygon& ring : shape.ToPolygons()) {
+        double area = 0.0;
+        for (size_t i = 0; i < ring.size(); ++i) area += manifold::la::cross(ring[i], ring[(i + 1) % ring.size()]);
+        if (area > 0) outlines.push_back(std::move(ring));
+    }
+    return manifold::CrossSection(outlines, manifold::CrossSection::FillRule::NonZero);
+}
+} // namespace
+
+// fill(): the outlines of the 2D children's union, without its holes, which
+// also covers what stands in them. A bay that is open to the outside stays
+// open, and so does the space between pieces that touch only at points. A hole
+// that touches the top of its outline is left as it is: Clipper2 makes it a
+// part of that outline, and OpenSCAD gives the same. 3D children add nothing
+// but a warning. background/highlight/show_only bodies pass through untouched,
+// as in hull(). Written from a behaviour specification, not from OpenSCAD's
+// source.
+std::vector<ColoredBody> generateFill(Evaluator& ev, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>& children,
+                                       const oscad::ASTNode& node) {
+    const RoleSplit split = splitByRole(flattenCsgTree(children));
+    if (std::any_of(split.foreground.begin(), split.foreground.end(),
+                    [](const ColoredBody& c) { return c.body.has_value(); }))
+        ev.warn("fill() not yet implemented for 3D", &node.position());
+
+    std::vector<ColoredBody> result;
+    if (const auto shape = toCrossSection(split.foreground); shape && !shape->IsEmpty()) {
+        ColoredBody cb;
+        cb.section = withoutHoles(*shape);
+        cb.color = split.foreground.front().color;
+        result.push_back(std::move(cb));
+    }
+    for (const auto* group : {&split.background, &split.highlight, &split.showOnly, &split.displayOnly})
+        result.insert(result.end(), group->begin(), group->end());
+    return result;
 }
 
 CSGParams resolveMinkowski(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
