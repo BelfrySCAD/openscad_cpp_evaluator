@@ -22,7 +22,6 @@
 #include <optional>
 #include <queue>
 #include <set>
-#include <stdexcept>
 #include <vector>
 
 // roof(): a roof over the children's 2D outline.
@@ -465,20 +464,18 @@ class StraightSkeletonRoof {
                 recompute(v);
             }
         }
-        size_t budget = 64 * verts_.size() + 1024;
+        // There are about as many events as corners. Where rounding has led
+        // them astray they may never end: then there is no roof.
+        size_t budget = 4 * verts_.size() + 64;
         while (!queue_.empty()) {
             const Event e = queue_.top();
             queue_.pop();
             if (!stillValid(e)) continue;
-            if (--budget == 0) throw std::runtime_error("straight skeleton did not converge");
+            if (--budget == 0) return manifold::Manifold();
             now_ = std::max(now_, e.t);
             if (e.kind == kEdge) edgeEvent(e.a, e.b);
             else splitEvent(e.a, e.b);
         }
-        for (const Vert& v : verts_) {
-            if (v.alive) throw std::runtime_error("straight skeleton did not converge");
-        }
-
         // Events a hair apart -- the many near-simultaneous ones at the apex
         // of a fine circle, say -- leave a knot of roof vertices too close to
         // tell apart, and needle faces between them. Each vertex is merged
@@ -613,10 +610,12 @@ class StraightSkeletonRoof {
     }
 
     bool stillValid(const Event& e) {
-        if (e.kind == kEdge) return verts_[e.a].alive && verts_[e.b].alive && verts_[e.a].next == e.b;
+        // What takes a vertex away gives its neighbours new ones.
+        const auto isEdge = [&](int a, int b) { return verts_[a].alive && verts_[a].next == b; };
+        if (e.kind == kEdge) return isEdge(e.a, e.b);
         const Vert& v = verts_[e.a];
         if (!v.alive || v.stamp != e.stamp) return false;
-        if (verts_[e.b].alive && verts_[e.c].alive && verts_[e.b].next == e.c) return true;
+        if (isEdge(e.b, e.c)) return true;
         recompute(e.a); // its target edge is gone: find its next one
         return false;
     }
@@ -835,7 +834,6 @@ class StraightSkeletonRoof {
         }
         std::vector<int> edges; // by their first vertex
         for (int z : fresh) {
-            if (!verts_[z].alive) continue;
             edges.push_back(verts_[z].prev);
             edges.push_back(z);
         }
@@ -852,7 +850,7 @@ class StraightSkeletonRoof {
             }
         }
         for (int z : fresh) {
-            if (verts_[z].alive && verts_[z].reflex) {
+            if (verts_[z].reflex) {
                 reflex_.push_back(z);
                 recompute(z);
             }
@@ -1292,19 +1290,14 @@ std::vector<ColoredBody> generateRoof(Evaluator& ev, const CSGParams& params, co
     if (!cs) return {};
     if (cs->ToPolygons().empty()) return {};
 
-    try {
-        manifold::Manifold body = std::get<SharedString>(params.at("method")) == "straight"
-                                      ? straightRoof(*cs)
-                                      : voronoiRoof(*cs, std::get<double>(params.at("fa")), std::get<double>(params.at("fs")));
-        if (body.IsEmpty()) {
-            ev.warn("roof: no roof could be made over this outline, so nothing is drawn; parts of it may be too thin, too close together or too far from the origin", &node.position());
-            return {};
-        }
-        return {ev.tagGenerated(std::move(body), node, params.at("color"))};
-    } catch (const std::exception& e) {
-        ev.error(std::string("roof: ") + e.what(), node);
+    manifold::Manifold body = std::get<SharedString>(params.at("method")) == "straight"
+                                  ? straightRoof(*cs)
+                                  : voronoiRoof(*cs, std::get<double>(params.at("fa")), std::get<double>(params.at("fs")));
+    if (body.IsEmpty()) {
+        ev.warn("roof: no roof could be made over this outline, so nothing is drawn; parts of it may be too thin, too close together or too far from the origin", &node.position());
         return {};
     }
+    return {ev.tagGenerated(std::move(body), node, params.at("color"))};
 }
 
 } // namespace oscadeval

@@ -222,12 +222,20 @@ Felkel & Obdržálek 1998's event-driven wavefront) and the reference binary's b
 no CGAL, and no OpenSCAD roof source read. It simulates the shrinking wavefront event by event
 (edge, split and vertex events; a vertex event reconnects every wavefront edge at the meeting point
 by angle), O(n^2 log n): 5000 vertices in ~0.5 s. Its input is welded first (`weldContours`: corners
-within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union), because a 2D
-union often hands back pieces sharing an edge as separate outlines a hairline apart, and spikes
-are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its contours are joined
-up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part of it and no
-collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side, as Boost
-allows no edge to run through the end of another. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
+within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union, again until nothing
+moves), because a 2D union often hands back pieces sharing an edge as separate outlines a hairline
+apart, and spikes are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its
+contours are joined up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part
+of it and no collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side,
+as Boost allows no edge to run through the end of another. **Neither method is trusted**:
+`RoofMesh::build` gives an empty solid unless the facets close and cover the floor just once seen from
+above (and, for `straight`, have the area of 45-degree planes), and `roofOver` then tries the outline
+again turned by 37 degrees, up to nine times. Boost's builder goes wrong where edges are a hair off one
+line (their common vertex is 10^5 times as far off as the outline is wide), the wavefront where events
+all but coincide: without the retry, 1 in 200 random outlines with steps near 2^-20 of their size
+(`straight`: 1 in 5000). About 1 in 40,000 (`straight` only) still fails, which **warns and draws
+nothing**, as does an outline thinner than the grid. A curve is cut into at most 2^12 pieces: `$fs` on a
+huge outline asked for all of memory. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
 vertex set on every shape compared that the reference does not crash on -- the reference segfaults
 on many unions of rectangles/triangles that touch along edges, so those were checked only for being
 valid 45-degree roofs (roof area = floor area x sqrt 2). Until this landed both methods built the

@@ -687,6 +687,12 @@ TEST(Roof, RoofOverPiecesAHairApart) {
     expectRoof(two, 80000 * r / 3, r, 1e-3);
 }
 
+// This gave up: "straight skeleton did not converge".
+TEST(Roof, StraightRoofIsTriedAgainTurnedALittle) {
+    expectRoof("polygon([[500,0],[500-1200*pow(2,-20),250+1200*pow(2,-20)],[-600*pow(2,-20),500-600*pow(2,-20)],[0,250],[500-1200*pow(2,-20),250],[750,750]]);",
+               2396434, 95.4914, 1e-4);
+}
+
 // Curves are cut into at most 2^12 pieces, whatever $fs asks for.
 TEST(Roof, VoronoiRoofOfAHugeOutlineStaysBounded) {
     expectVoronoiRoof("scale(1e7) polygon([[0,0],[6,0],[6,2],[2,2],[2,6],[0,6]]);", 9.424e21, 1.1716e7, 1e-3 * 1e7);
@@ -699,6 +705,7 @@ TEST(Roof, VoronoiRoofOfAHugeOutlineStaysBounded) {
 TEST(Roof, NearlyDegenerateOutlines) {
     struct Case { std::string outline; double straight, voronoi; };
     for (const Case& c : std::vector<Case>{
+             {"polygon([[500,500+1400*e],[750,250-1400*e],[250,750],[-700*e,750]]); polygon([[500,500],[750,250],[0,750]]);", 918903, 929009},
              {"polygon([[1000+2*e,0],[0,1000+2*e],[500,1000],[0,500+2*e],[0,1000]]);", 6101942, 6101942},
              {"polygon([[800,1200],[-e,0],[0,400]]); polygon([[1600,400],[0,1200],[1600,800],[0,800],[0,400+4*e]]);", 47972165, 48272986},
              {"polygon([[5,5],[0,4],[0,5],[1,5-4*e]]); polygon([[1,5],[4,4],[2,5]]);", 0.38086, 0.383223},
@@ -712,6 +719,17 @@ TEST(Roof, NearlyDegenerateOutlines) {
         EXPECT_NEAR(s.bodies[0].body->Volume(), c.straight, 1e-3 * c.straight);
         EXPECT_NEAR(v.bodies[0].body->Volume(), c.voronoi, 2e-3 * c.voronoi);
     }
+}
+
+// The events of this one never end, however it is turned. Should it be drawn
+// some day, then right: the volume is the integral of the outline's area as it
+// shrinks.
+TEST(Roof, StraightRoofIsRightOrSaysThatItIsNot) {
+    std::string warning;
+    const Evaluated e = evalSrc("roof(method=\"straight\") polygon([[1+3*pow(2,-20),3],[2,3],[2+4*pow(2,-20),2],[4,4],[3,2],[3,4],[1+4*pow(2,-20),4+3*pow(2,-20)]]);",
+                                [&](const std::string& msg) { warning = msg; });
+    if (e.bodies.empty()) EXPECT_NE(warning.find("roof: no roof could be made over this outline"), std::string::npos);
+    else EXPECT_NEAR(e.bodies[0].body->Volume(), 0.560248, 1e-3);
 }
 
 // Thinner than the grid, so there is nothing to build on.
