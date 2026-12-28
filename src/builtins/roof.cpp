@@ -50,7 +50,16 @@ using VoronoiEdge = VoronoiDiagram::edge_type;
 using VoronoiVertex = VoronoiDiagram::vertex_type;
 using VoronoiCell = VoronoiDiagram::cell_type;
 
+constexpr double kPi = 3.14159265358979323846;
+
 double cross2(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
+
+// Above 0 where an outline turns left at p, below where it turns right. Grid
+// coordinates stay below 2^30, so this is exact in 64 bits.
+int64_t turn(Vec2 prev, Vec2 p, Vec2 next) {
+    const auto x = [](double v) { return static_cast<int64_t>(v); };
+    return (x(p.x) - x(prev.x)) * (x(next.y) - x(prev.y)) - (x(p.y) - x(prev.y)) * (x(next.x) - x(prev.x));
+}
 
 struct OutlineEdge {
     Vec2 a, b; // interior on the left of a -> b
@@ -140,10 +149,9 @@ class RoofBuilder {
         : contours_(std::move(contours)), toWorld_(toWorld), fa_(fa), fs_(fs), mesh_(toWorld) {
         for (const auto& c : contours_) {
             for (size_t i = 0; i < c.size(); ++i) {
-                const int id = static_cast<int>(edges_.size());
-                edges_.push_back({c[i], c[(i + 1) % c.size()]});
-                cornerEdges_[{c[i].x, c[i].y}].push_back(id);
-                cornerEdges_[{edges_.back().b.x, edges_.back().b.y}].push_back(id);
+                const Vec2 next = c[(i + 1) % c.size()];
+                edges_.push_back({c[i], next});
+                if (turn(c[(i + c.size() - 1) % c.size()], c[i], next) < 0) reflex_.insert({c[i].x, c[i].y});
             }
         }
     }
@@ -210,7 +218,7 @@ class RoofBuilder {
             const VoronoiEdge* e = v.incident_edge();
             do {
                 const VoronoiCell& cell = *e->cell();
-                if (cell.contains_point() && la::length(p - pointSite(cell)) < kTol) {
+                if (cell.contains_point() && la::length(p - pointSite(cell)) < kTol / 4) {
                     p = pointSite(cell);
                     z = 0;
                     break;
@@ -232,9 +240,11 @@ class RoofBuilder {
             const size_t i0 = indexOf(e.vertex0()), i1 = indexOf(e.vertex1());
             const size_t a = root(i0), b = root(i1);
             if (a == b || la::length(raw[i0].p - raw[i1].p) >= kTol) continue;
-            // Keep a corner if there is one, else the highest point: the
-            // knot under an apex sits just below the true apex.
-            if (raw[a].z == 0 || (raw[b].z != 0 && raw[a].z > raw[b].z)) parent[b] = a;
+            // Corners stay, each by itself: the floor has them all.
+            if (raw[a].z == 0 || raw[b].z == 0) continue;
+            // Keep the highest point: the knot under an apex sits just below
+            // the true apex.
+            if (raw[a].z > raw[b].z) parent[b] = a;
             else parent[a] = b;
         }
         vertices_.resize(vs.size());
@@ -250,7 +260,7 @@ class RoofBuilder {
     // $fa degrees and are at most $fs long, so either setting made smaller
     // refines the cone around the corner. (Twice $fa matches the reference's
     // facet density: its default roofs agree with these in volume to a few
-    // parts per million.)
+    // parts per million.) More than kPieces of them are nothing but memory.
     std::vector<int> edgePath(const VoronoiEdge& e) {
         const bool forward = &e < e.twin();
         const VoronoiEdge& key = forward ? e : *e.twin();
@@ -261,7 +271,7 @@ class RoofBuilder {
             if (const std::optional<Parabola> arc = parabola(key)) {
                 const double byAngle = std::abs(arc->sweep) * 180 / kPi / (2 * fa_);
                 const double byLength = la::length(info(key.vertex1()).p - info(key.vertex0()).p) * toWorld_ / fs_;
-                const int pieces = std::max(1, static_cast<int>(std::ceil(std::max(byAngle, byLength))));
+                const int pieces = static_cast<int>(std::ceil(std::min(kPieces, std::max({1.0, byAngle, byLength}))));
                 for (int i = 1; i < pieces; ++i) {
                     const auto [p, z] = arc->at(i, pieces);
                     path.push_back(mesh_.vertex(p, z));
@@ -305,45 +315,16 @@ class RoofBuilder {
         return Parabola{focus, n, h, std::atan2(a.y, a.x), std::atan2(cross2(a, b), la::dot(a, b))};
     }
 
-    // A point on one of the cell's Voronoi edges, away from its ends (or the
-    // end itself for an edge contracted to a point). It decides whether the
-    // edge is inside the outline, so it is found without edgePath: outside, a
-    // curve can run 10^5 times as far as the outline, in as many pieces.
-    Vec2 sample(const VoronoiEdge& e) const {
-        if (const std::optional<Parabola> arc = parabola(e)) return arc->at(1, 2).p;
-        return (info(e.vertex0()).p + info(e.vertex1()).p) * 0.5;
-    }
-
-    // Is `p`, which lies nearer to the corner `site` than to any edge, inside
-    // the outline? Find the outline edge bounding, clockwise, the angular
-    // sector around the corner that p falls in: the sector is inside exactly
-    // when that edge leaves the corner (interior is on the left of every edge).
-    bool isInsideAtCorner(Vec2 site, Vec2 p) const {
-        const Vec2 w = p - site;
-        double best = std::numeric_limits<double>::infinity();
-        bool inside = false;
-        for (int id : cornerEdges_.at({site.x, site.y})) {
-            const OutlineEdge& edge = edges_[id];
-            const bool leaves = edge.a == site;
-            const Vec2 u = leaves ? edge.b - edge.a : edge.a - edge.b;
-            double ccw = std::atan2(cross2(u, w), la::dot(u, w));
-            if (ccw < 0) ccw += 2 * kPi;
-            if (ccw < best) {
-                best = ccw;
-                inside = leaves;
-            }
-        }
-        return inside;
-    }
-
     // Around a reflex corner: the cone, as a fan from the corner to each
-    // Voronoi edge of the cell inside the outline.
+    // Voronoi edge of the cell. A corner's cell lies where the outline takes up
+    // more than half a turn, so any other corner's is outside.
     void cornerCone(const VoronoiCell& cell) {
         const Vec2 site = pointSite(cell);
         const int apex = mesh_.vertex(site, 0);
+        if (!reflex_.contains({site.x, site.y})) return;
         const VoronoiEdge* e = cell.incident_edge();
         do {
-            if (e->is_finite() && isInsideAtCorner(site, sample(*e))) {
+            if (OSCAD_ALWAYS(e->is_finite())) { // the outline is all around
                 const std::vector<int> path = edgePath(*e);
                 for (size_t i = 0; i + 1 < path.size(); ++i) mesh_.triangle(apex, path[i], path[i + 1]);
             }
@@ -360,10 +341,12 @@ class RoofBuilder {
         const OutlineEdge& edge = edges_[cell.source_index()];
         std::vector<const VoronoiEdge*> ring;
         std::vector<bool> inner;
+        // By the diagram's own vertices, which have not been moved together.
+        const auto side = [&](const VoronoiVertex* v) { return cross2(edge.b - edge.a, Vec2{v->x(), v->y()} - edge.a); };
         const VoronoiEdge* e = cell.incident_edge();
         do {
             ring.push_back(e);
-            inner.push_back(e->is_finite() && cross2(edge.b - edge.a, sample(*e) - edge.a) > 0);
+            inner.push_back(e->is_finite() && side(e->vertex0()) + side(e->vertex1()) > 0);
             e = e->next();
         } while (e != cell.incident_edge());
 
@@ -382,14 +365,14 @@ class RoofBuilder {
         for (const auto& loop : facets) mesh_.fill({loop}, true);
     }
 
+    static constexpr double kPieces = 1 << 12;
     static constexpr double kTol = 1 << 10; // grid units: 2^-20 of the outline's extent
-    static constexpr double kPi = 3.14159265358979323846;
 
     std::vector<std::vector<Vec2>> contours_;
     double toWorld_, fa_, fs_;
     RoofMesh mesh_;
     std::vector<OutlineEdge> edges_;
-    std::map<std::pair<double, double>, std::vector<int>> cornerEdges_;
+    std::set<std::pair<double, double>> reflex_; // the corners where the outline turns right
     const VoronoiVertex* vertexBase_ = nullptr;
     std::vector<VertexInfo> vertices_;
     std::map<const VoronoiEdge*, std::vector<int>> paths_;
@@ -950,8 +933,6 @@ class StraightSkeletonRoof {
         return loops;
     }
 
-    static constexpr double kPi = 3.14159265358979323846;
-
     RoofMesh mesh_;
     std::vector<Line> lines_;
     std::vector<Vert> verts_;
@@ -988,9 +969,7 @@ void dropStraightCorners(std::vector<Vec2>& c, const CornerSet& keep = {}) {
         changed = false;
         for (size_t i = 0; i < c.size() && c.size() >= 3; ++i) {
             const Vec2 prev = c[(i + c.size() - 1) % c.size()], next = c[(i + 1) % c.size()];
-            // Grid coordinates stay below 2^30, so this is exact in 64 bits.
-            const auto x = [](double v) { return static_cast<int64_t>(v); };
-            if ((x(c[i].x) - x(prev.x)) * (x(next.y) - x(prev.y)) == (x(c[i].y) - x(prev.y)) * (x(next.x) - x(prev.x))) {
+            if (turn(prev, c[i], next) == 0) {
                 if (keep.contains({c[i].x, c[i].y}) && la::dot(c[i] - prev, next - c[i]) > 0) continue;
                 c.erase(c.begin() + static_cast<std::ptrdiff_t>(i));
                 changed = true;
