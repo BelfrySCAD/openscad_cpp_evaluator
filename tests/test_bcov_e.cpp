@@ -34,6 +34,12 @@ std::string slurp(const fs::path& path) {
     return text.str();
 }
 
+// The same with "\n" line ends: text formats get Windows' own there.
+std::string text(std::string s) {
+    std::erase(s, '\r');
+    return s;
+}
+
 // What `write` puts in a file with that extension.
 template <typename Write>
 std::string written(const std::string& ext, Write write) {
@@ -269,7 +275,7 @@ TEST(BcovExportStl, AZeroAreaFaceKeepsAZeroNormalWhenSliversAreKept) {
 TEST(BcovExportObj, APathWithNoExtensionGetsMtlAppended) {
     const fs::path path = fs::temp_directory_path() / "oscad_eval_bcov_obj_no_extension";
     writeObj(path.string(), splitBodiesForExport({solid(box(0, 0, 0, 1, 1, 1), kRed)}));
-    const std::string obj = slurp(path), mtl = slurp(path.string() + ".mtl");
+    const std::string obj = text(slurp(path)), mtl = text(slurp(path.string() + ".mtl"));
     fs::remove(path);
     fs::remove(path.string() + ".mtl");
     EXPECT_EQ(obj.substr(0, obj.find('\n')), "mtllib oscad_eval_bcov_obj_no_extension.mtl");
@@ -333,7 +339,7 @@ TEST(BcovExportSplit, ANumPropOfZeroMeansBarePositions) {
     const std::vector<ExportObject> out = splitBodiesForExport({b});
     ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0].verts, b.rawMesh->vertProperties);
-    EXPECT_EQ(exported(".off", {b}), "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n");
+    EXPECT_EQ(text(exported(".off", {b})), "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n");
 }
 
 TEST(BcovExportSplit, InterleavedPartsOfTheSameNameAreGathered) {
@@ -383,7 +389,7 @@ TEST(BcovExportSplit, ALaterBodyCanTakeAwayAWholeColour) {
 TEST(BcovExportFormats, FaceColoursAreToldApartByEachChannel) {
     ExportObject o = object({0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2});
     o.triColors = {{1, 0, 0, 1}, {1, 1, 0, 1}, {1, 1, 1, 1}, {1, 1, 0, 1}};
-    const std::string wrl = written(".wrl", [&](const std::string& p) { writeVrml(p, {o}); });
+    const std::string wrl = text(written(".wrl", [&](const std::string& p) { writeVrml(p, {o}); }));
     EXPECT_NE(wrl.find("color [\n        1 0 0,\n        1 1 0,\n        1 1 1,\n      ]"), std::string::npos) << wrl;
     EXPECT_NE(wrl.find("colorIndex [\n      0,\n      1,\n      2,\n      1,\n    ]"), std::string::npos) << wrl;
     const std::string x3d = written(".x3d", [&](const std::string& p) { writeX3d(p, {o}); });
@@ -489,7 +495,7 @@ TEST(BcovExportPov, NumbersThatAreNotFiniteAreWrittenAsZero) {
     opts.camera->vpt[0] = std::nan("");
     ExportObject tri = object({0, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
     tri.color = {std::nanf(""), 0.5f, 1, 1};
-    const std::string pov = written(".pov", [&](const std::string& p) { writePov(p, {tri}, opts); });
+    const std::string pov = text(written(".pov", [&](const std::string& p) { writePov(p, {tri}, opts); }));
     EXPECT_NE(pov.find(" location <0, 0, 0>\n"), std::string::npos) << pov;
     EXPECT_NE(pov.find("translate <0, 0, 0>\n"), std::string::npos) << pov;
     EXPECT_NE(pov.find("rgbf <0, 0.5, 1, 0>"), std::string::npos) << pov;
