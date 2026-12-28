@@ -545,15 +545,28 @@ private:
         std::vector<size_t> h(2 * pts.size());
         size_t k = 0;
         for (size_t i = 0; i < pts.size(); ++i) {   // Andrew's monotone chain
-            while (k >= 2 && cross(pts[h[k - 2]].first, pts[h[k - 1]].first, pts[i].first) <= tol) --k;
+            while (k >= 2 && cross(pts[h[k - 2]].first, pts[h[k - 1]].first, pts[i].first) <= 0) --k;
             h[k++] = i;
         }
         for (size_t i = pts.size() - 1, t = k + 1; i-- > 0;) {
-            while (k >= t && cross(pts[h[k - 2]].first, pts[h[k - 1]].first, pts[i].first) <= tol) --k;
+            while (k >= t && cross(pts[h[k - 2]].first, pts[h[k - 1]].first, pts[i].first) <= 0) --k;
             h[k++] = i;
         }
+        h.resize(k - 1);
+        // Only now those on a side but for rounding. The walk above cannot drop
+        // them: where a side runs along w its order is up to rounding too, and
+        // a midpoint that came before a corner took the corner out.
+        for (size_t i = 0; i < h.size() && h.size() > 2;) {
+            const size_t n = h.size();
+            if (cross(pts[h[(i + n - 1) % n]].first, pts[h[i]].first, pts[h[(i + 1) % n]].first) > tol) {
+                ++i;
+                continue;
+            }
+            h.erase(h.begin() + long(i));
+            if (i > 0) --i;
+        }
         std::vector<vec3> out;
-        for (size_t i = 0; i + 1 < k; ++i) out.push_back(P[pts[h[i]].second]);
+        for (size_t i : h) out.push_back(P[pts[i].second]);
         return out;
     }
 

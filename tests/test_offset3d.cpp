@@ -155,6 +155,27 @@ TEST(Offset3D, SplitEdgesGiveTheSameOffset) {
     }
 }
 
+// A cube(2) of 3x3x3 points, each side four squares, with every coordinate
+// moved by up to 2e: what a part made with rotate() or trigonometry is like.
+std::string uneven(const std::string& e) {
+    return "D=[[1,0,0],[0,1,0],[0,0,1]]; e=" + e + ";"
+           "function j(q)=let(k=q.x+8*q.y+32*q.z+103)[k%5-2,floor(k/5)%5-2,floor(k/25)%5-2]*e;"
+           "Q=[for(x=[0:1],y=[0:1],z=[0:1],a=[0:2]) let(c=[x,y,z],s=c[a],u=D[(a+1)%3],v=D[(a+2)%3],o=c+s*D[a])"
+           "   s==1?[o,o+v,o+u+v,o+u]:[o,o+u,o+u+v,o+v]];"
+           "module part() polyhedron([for(x=[0:2],y=[0:2],z=[0:2])[x,y,z]+j([x,y,z])],"
+           "                         [for(q=Q)[for(p=q)p.x*9+p.y*3+p.z]]);";
+}
+
+TEST(Offset3D, SidesFlatToRoundingKeepTheirSlabs) {
+    // Points along a side sort by their rounding, and one that came before a
+    // corner took the corner out of the slab: 32.94 at 1e-13.
+    for (const char* e : {"1e-15", "1e-13", "1e-11"}) {
+        const Manifold grown = solid(uneven(e) + "offset(delta=0.75, chamfer=true) part();");
+        EXPECT_NEAR(grown.Volume(), 8 + 18 + 12 * 0.75 * 0.75 + 8 * std::pow(0.75, 3) / 6, 1e-6) << e;
+        EXPECT_NEAR(solid(uneven(e) + "offset(delta=-0.5, chamfer=true) part();").Volume(), 1, 1e-6) << e;
+    }
+}
+
 TEST(Offset3D, FarFromTheOriginIsTheSame) {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.
