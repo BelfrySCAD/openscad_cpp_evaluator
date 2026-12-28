@@ -100,19 +100,8 @@ manifold::CrossSection closeHairlines(const manifold::CrossSection& cs) {
     // Growing and shrinking by so little leaves edges of almost no length,
     // whose direction is rounding noise: a later offset(delta=) drew some of
     // them out into spikes that cut through the model (BelfrySCAD#1280). So
-    // the shape is replaced only if a gap did close, which always changes how
-    // many outlines or holes there are, and then without those edges.
-    const auto outlinesAndHoles = [](const manifold::CrossSection& c) {
-        std::pair<size_t, size_t> n{0, 0};
-        for (const auto& loop : c.ToPolygons()) {
-            double twiceArea = 0;
-            for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
-                twiceArea += loop[j].x * loop[i].y - loop[i].x * loop[j].y;
-            ++(twiceArea > 0 ? n.first : n.second);
-        }
-        return n;
-    };
-    if (outlinesAndHoles(closed) == outlinesAndHoles(cs)) return cs;
+    // those go. Not skippable when the outlines and holes number the same as
+    // before: a crack with a dead end closes without changing either.
     return closed.Simplify(kHairline);
 }
 

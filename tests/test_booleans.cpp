@@ -2279,3 +2279,17 @@ TEST(Union2d, AJoinThatMakesAHoleCounts) {
     EXPECT_EQ(u.bodies[0].section->Decompose().size(), 1u);
     EXPECT_NEAR(u.bodies[0].section->Area(), 300.0, 1e-4);
 }
+
+// A crack with a dead end: closing it changes neither the number of outlines
+// nor of holes, only how long the outline is.
+TEST(Union2d, ADeadEndHairlineIsClosed) {
+    Evaluated u = evalSrc(
+        "union() { square(10); translate([10 + 3e-7, 0]) square(10);"
+        "  translate([9, 0]) square([2, 3]); translate([40, 0]) square(10); }");
+    ASSERT_EQ(u.bodies.size(), 1u);
+    double around = 0;
+    for (const auto& loop : u.bodies[0].section->ToPolygons())
+        for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
+            around += std::hypot(loop[i].x - loop[j].x, loop[i].y - loop[j].y);
+    EXPECT_NEAR(around, 60.0 + 40.0, 1e-3);
+}
