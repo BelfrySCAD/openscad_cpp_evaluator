@@ -538,6 +538,32 @@ double straightRoofVolume(const std::string& shape, double top) {
     return sum * top / kLayers;
 }
 
+// The same for the Voronoi roof, as high as the outline is far away: at height
+// t it is every point further than t from the outline.
+double voronoiRoofVolume(const std::string& shape, double top) {
+    const manifold::CrossSection cs = outlineOf(shape);
+    constexpr int kLayers = 400;
+    double sum = 0;
+    for (int i = 0; i < kLayers; ++i)
+        sum += cs.Offset(-top * (i + 0.5) / kLayers, manifold::CrossSection::JoinType::Round, 2, 180).Area();
+    return sum * top / kLayers;
+}
+
+// `shape` is written with `e`, the grid roof() snaps an outline this size to.
+// A few hundred of those -- less than a thousandth of a unit -- leave corners
+// all but on edges and edges all but on each other, and the roof must still be
+// that of the plain shape, e = 0.
+void expectRoofIgnoresHairlines(const char* method, const std::string& shape) {
+    const Drawn d = draw(std::string("e=pow(2,-20); roof(method=\"") + method + "\", $fa=3) " + shape);
+    ASSERT_EQ(d.solids, 1u) << shape;
+    EXPECT_TRUE(d.log.empty()) << shape;
+    const std::string plain = "e=0; " + shape;
+    const double want = std::string(method) == "straight" ? straightRoofVolume(plain, d.box.max.z)
+                                                          : voronoiRoofVolume(plain, d.box.max.z);
+    EXPECT_GT(want, 0) << shape;
+    EXPECT_NEAR(d.volume, want, 1e-3 * want) << shape;
+}
+
 } // namespace
 
 TEST(BcovRoof, OutlinesThatMeetThemselvesRiseInLayers) {
@@ -563,6 +589,65 @@ TEST(BcovRoof, OutlinesThatMeetThemselvesRiseInLayers) {
         EXPECT_NEAR(outlineOf(shape).Offset(-d.box.max.z - 1e-3, manifold::CrossSection::JoinType::Miter, 1000).Area(), 0,
                     1e-3) << shape;
     }
+}
+
+TEST(BcovRoof, HairlinesInAnOutlineLeaveTheVoronoiRoofAsItWas) {
+    for (const char* shape : {
+             "difference(){ polygon([[800,-1050*e],[0,0],[400,800]]); polygon([[400,1050*e],[800,0],[400,0]]); }",
+             "union(){ polygon([[0,0],[500,250],[250,0],[500,1200*e],[500+600*e,1200*e]]); }",
+             "union(){ polygon([[750,750],[-1200*e,1200*e],[250,750],[500,750],[0,600*e]]); }",
+             "union(){ polygon([[400-2631*e,0],[-2493*e,800],[400,0],[0,800],[0,400]]); }",
+             "union(){ polygon([[600*e,0],[0,750],[250,0],[-1200*e,500],[0,250],[-600*e,500]]); }",
+             "union(){ polygon([[0,750+1200*e],[500+600*e,250+600*e],[500,250+600*e]]); "
+             "polygon([[250+600*e,250],[250,250],[250,750],[250+600*e,750]]); "
+             "polygon([[250,500+600*e],[0,750],[0,500+1200*e],[750,500],[500,750]]); }",
+             "union(){ polygon([[0,800-762*e],[-1950*e,800-1161*e],[0,0],[400,0]]); }",
+             "union(){ polygon([[400-700*e,1050*e],[0,0],[400,800],[400,0]]); }",
+             "polygon([[250-600*e,500],[250,500],[0-1200*e,0+600*e],[500-1200*e,0]]);",
+             "polygon([[500+700*e,500+1400*e],[500-2100*e,0],[500+2800*e,500-700*e],[500+2800*e,0],[400,400]]);",
+             "polygon([[0,0],[0-600*e,750],[0+600*e,0],[500,750+600*e],[750,500]]);",
+             "polygon([[750,0],[250,750-1200*e],[750,0-1200*e],[0,750+600*e],[500+600*e,0-600*e],"
+             "[250,250+1200*e],[0,250]]);",
+             "polygon([[500+700*e,400],[500-2100*e,800],[500-2800*e,500+2800*e],[500,800],[0,500+1400*e]]);",
+         })
+        expectRoofIgnoresHairlines("voronoi", shape);
+}
+
+TEST(BcovRoof, HairlinesInAnOutlineLeaveTheStraightRoofAsItWas) {
+    for (const char* shape : {
+             "union(){ polygon([[0,800-1050*e],[800,800-1050*e],[0,800]]); polygon([[800,800],[400,400],[0,400]]); }",
+             "union(){ polygon([[450+310*e,0],[450,450],[0,600],[900,0],[300,0],[0,750]]); "
+             "polygon([[150,300],[150-513*e,300],[150-208*e,900]]); }",
+             "union(){ polygon([[0,750],[750,250-1200*e],[500,750]]); polygon([[250,500],[750+1200*e,250+600*e],[500,250]]); }",
+             "union(){ polygon([[500,500],[500-700*e,500-2800*e],[500-1400*e,0],[400,500+2800*e]]); "
+             "polygon([[500-1400*e,500-700*e],[500+2800*e,500+2800*e],[0,500+700*e],[500-1400*e,500+1400*e], "
+             "[500+2800*e,500+2100*e],[500,500+2100*e],[500+2100*e,500]]); }",
+             "union(){ polygon([[0+366*e,750],[750,0],[150+422*e,150],[150-204*e,450],[750,900],[450+459*e,300],[0-214*e,0]]); "
+             "polygon([[300-284*e,750],[450,150],[600,900],[450-387*e,300],[600,300]]); }",
+             "union(){polygon([[800,800],[800,500-1400*e],[500-700*e,800],[500+2100*e,500+2100*e],[500+700*e,0],"
+             "[500-1400*e,500+700*e]]); polygon([[800,400],[500-2800*e,500-700*e],[500-1400*e,500+2800*e],"
+             "[500-700*e,500+2800*e],[500-1400*e,500+700*e],[500-2800*e,500+1400*e],[500+2800*e,500]]);}",
+         })
+        expectRoofIgnoresHairlines("straight", shape);
+}
+
+TEST(BcovRoof, ASliverTooThinForTheGridHasNoRoofToSpeakOf) {
+    // 800 long and under 0.002 wide.
+    const Drawn d = draw("e=pow(2,-20); roof() polygon([[-1050*e,0],[350*e,400+1050*e],[700*e,0],[400-700*e,800]]);");
+    EXPECT_LT(d.volume, 1e-3);
+    EXPECT_TRUE(d.log.empty());
+}
+
+TEST(BcovRoof, AnOutlineTooLargeForANumberHasNoRoof) {
+    for (const char* method : {"voronoi", "straight"})
+        for (const char* shape : {
+                 "scale([1e200,1]) scale([1e200,1]) square(1);",   // an infinite corner
+                 // Every coordinate inf - inf.
+                 "multmatrix([[1e200,-2e200,0,0],[-2e200,1e200,0,0]]) scale([1e200,1e200]) translate([1,1]) square(1);",
+             }) {
+            const Drawn d = draw(std::string("roof(method=\"") + method + "\") " + shape);
+            EXPECT_EQ(d.solids, 0u) << method << ' ' << shape;
+        }
 }
 
 TEST(BcovRoof, SquaresTouchingAtACornerEachGetAPyramid) {
