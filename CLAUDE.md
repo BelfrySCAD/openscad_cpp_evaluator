@@ -2349,6 +2349,10 @@ alpha/30. All Normal 3D children are wrapped together into one body taking the f
 **including an open `polyhedron()`'s raw triangles** (`ColoredBody::rawMesh`) -- wrapping geometry
 too broken for Manifold is half the point. 2D children and `%`/`#` bodies pass through (2D with a
 warning). A non-positive or non-numeric `alpha`/`offset` warns and leaves the children as they were.
+Where the offset is larger than the diagonal, alpha is 1/20 of the offset instead: an input of next to no
+size (one point, or several in one place) becomes a ball of the offset. With neither given and no size, a
+warning and nothing drawn. An `alpha`/`offset` too small for the coordinates' precision, or for 5M points,
+warns too.
 
 **`alpha_wrap(alpha, offset, points=[...])`** wraps a point cloud instead (BelfrySCAD #1037;
 `supported_feature("alpha-wrap")` is **2** from this version): a list of `[x, y, z]` points, with no
@@ -2375,8 +2379,24 @@ spacing. A 20,000-point cloud wraps in 0.16 s, all in.
   which MSVC lacks). They are K&R C, so the project enables `C`; `predicates.c` is compiled with
   warnings off and must never see fast-math. `exactinit()` runs once (`std::call_once`).
 - Four far "super" vertices stand in for the infinite vertex; a cell using one is outside and never
-  entered. The loose box's 8 corners are jittered by 1e-9 of the diagonal so no four are
-  cospherical; Steiner points are not jittered, and a tie (`insphere == 0`) counts as no conflict.
+  entered. The loose box's 8 corners are jittered by up to 1e-6 of the diagonal so no four are
+  cospherical, but by no more than a tenth of the box's margin, or a corner cuts off part of the input;
+  Steiner points are not jittered, and a tie (`insphere == 0`) counts as no conflict.
+- **What ends the loop**: every Steiner point is at least min(alpha, offset) from every other vertex (the
+  proof is at the top of the file; measured over 500 clouds, never under 1.00004 of it), so only finitely
+  many fit. That needs circumcentres right to well within the offset, hence the correction step in
+  `setGeometry()`: a cell between specks 2e-5 wide and 50 apart was off by more than that, and most such
+  clouds failed or never ended. Rounding still breaks it from an offset of about 1e-7 of the coordinates down, and coincident
+  points would then be added for ever (or, by luck of rounding, until the 5M guard); `insert()` refuses a
+  point nearer than 1/100 of it, and the wrap stops with a warning. An offset under 1e-11 of the largest
+  coordinate is refused outright: below that the points are placed by rounding alone and it could take 10 s
+  and 500,000 of them to find out. Check such cases with `-ffp-contract=off` too.
+- **All of it works in a unit just above the largest coordinate** (a power of two, so no digit changes):
+  sizes from 1e-150 to 1e150 wrap alike, and `kPrecision` can be a constant.
+- **Slivers**: Ericson's nearest-point formula divides by the squared area, so for a triangle 1e-7 as wide as
+  long, or with its corners in line, it answers with rounding noise. `tidied()` puts the longest side first
+  and turns a triangle in line but for `float` rounding into that side (`{a, b, a}`; `{a, a, b}` divides by
+  zero); `closestOnTri()` measures the place along a sliver afresh.
 - Gates are ordered by the smallest empty sphere through the face (its centre on the dual Voronoi
   edge, nearest the face's circumcentre). Rule 1 finds where the Voronoi edge first meets the offset
   surface by **sphere tracing** -- the distance to the input is 1-Lipschitz, so stepping by
@@ -2387,7 +2407,11 @@ spacing. A 20,000-point cloud wraps in 0.16 s, all in.
 - The finished skin is `Simplify(offset / 100)`ed: its points all lie on the offset surface, so its
   flat sides are many coplanar triangles. Measured 1.05-3.3x fewer triangles (two cubes 7,284 ->
   2,238; bracket at alpha 0.5 11,858 -> 4,134), volume within 0.001%, no measurable time (#941).
-- `checkCancel()` every 256 gates; a 5M-Steiner-point runaway guard warns and returns the children.
+- `checkCancel()` every 256 gates; a 5M-Steiner-point runaway guard warns and returns the children. Where
+  the largest triangle or a ball of the offset alone needs that many faces of radius alpha, it stops at the
+  first point. An open sheet needs about 0.25 area/(alpha*offset) points, a wire 1.2 length/sqrt(alpha*offset).
+- The walk to a new point starts at the cell that asked for it: from the last insertion it crossed the whole
+  model, as gates go widest first.
 - Measured: a 242-triangle bracket wraps in 5 ms at alpha 3 (362 faces) and 137 ms at alpha 0.5
   (11.9k faces); extruded text, 2,468 triangles, 0.7 s at alpha 0.5 and 4 s at alpha 0.2 (102k
   faces). Time follows OUTPUT size. Not done: CGAL's manifold post-pass for very thin features
