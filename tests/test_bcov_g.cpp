@@ -1,6 +1,8 @@
 // The language core: operators, argument binding, calls, children(), imported libraries, the bytecode
 // compiler's and VM's rarer paths, and the scope trails. Expected echoes and warnings are OpenSCAD's.
+#include "openscad_cpp_evaluator/bytecode_compiler.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
+#include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/eval_use.hpp"
 #include "openscad_cpp_evaluator/scope_trail.hpp"
@@ -274,6 +276,92 @@ TEST(BcovCompile, AssertAndStrPrintDefaultsAndLets) {
                  {"ECHO: function(a = 1, b) (a + b), function(x) [for(i = [1]) (let(a = i) a)]"}}});
 }
 
+TEST(BcovCompile, AFunctionEndingInACallOfItsModulesLiteral) {
+    expectLogs({
+        {"module m() { f = function(x) x + 1; function g(n) = n > 5 ? f(n) : g(n + 1); echo(g(1)); } m();", {"ECHO: 7"}},
+        {"module m(k) { f = function(x) x + k; function g(n) = f(n); echo(g(1), g(2)); } m(10);", {"ECHO: 11, 12"}},
+    });
+}
+
+TEST(BcovCompile, AFunctionPrintsEveryKindOfComprehension) {
+    expectLogs({
+        {"echo(function(n) [for (i = 0; i < n; i = i + 1) i]);", {"ECHO: function(n) [for(i = 0;(i < n);i = (i + 1)) i]"}},
+        {"echo(function(n) [for (i = [0:n]) if (i > 1) i else -i]);",
+         {"ECHO: function(n) [for(i = [0 : n]) (if((i > 1)) (i) else (-i))]"}},
+        {"echo(function(n) [for (i = [0:n]) let(a = i) let(b = a) if (b > 1) a]);",
+         {"ECHO: function(n) [for(i = [0 : n]) (let(a = i) (let(b = a) (if((b > 1)) (a))))]"}},
+        // Not OpenSCAD's: printed as written.
+        {"echo(function() function sin);", {"ECHO: function() function sin"}},
+    });
+}
+
+TEST(BcovCompile, ALetVariableIsUnknownToAFunctionCalledBeforeItsAssignment) {
+    // The literal reads b, assigned after x: called for x it is not there yet.
+    for (const char* code : {"echo(let(a = function() b(), x = a(), b = function() 5) x);",
+                             "echo(let(a = function() function() b(), x = a()(), b = function() 5) x);",
+                             "m = let(a = function() module() { echo(b); }, x = a(), b = function() 5) x; m();"}) {
+        const Log log = logOf(code);
+        EXPECT_EQ(log.back(), "ECHO: undef") << code;
+    }
+    EXPECT_TRUE(anyContains(logOf("echo(let(a = function() b(), x = a(), b = function() 5) x);"),
+                            "WARNING: Ignoring unknown function 'b' in file <string>, line 1"));
+    // Of two literals only one reads b, whichever is chosen.
+    expectLogs({{"function f(c) = let(a = c ? function() b() : function() 1, b = function() 5) a(); echo(f(true), f(false));",
+                 {"ECHO: 5, 1"}}});
+}
+
+// An expression of no kind the compiler knows.
+struct UnknownExpression : oscad::Expression {
+    explicit UnknownExpression(const oscad::Position& p) : Expression(oscad::NodeKind::UseStatement, p) {}
+    std::string toString() const override { return "?"; }
+};
+
+TEST(BcovCompile, AnExpressionOfAnUnknownKindIsAnInternalErrorAtItsLine) {
+    const auto errorWith = [](const std::string& code, auto replace) -> std::string {
+        auto ast = parseSrc(code);
+        replace(*ast[0]);
+        auto scope = oscad::buildScopes(ast);
+        Evaluator ev;
+        EvalContext ctx = EvalContext::makeRoot(scope.get());
+        try {
+            ev.evaluate(ast, ctx);
+        } catch (const EvalError& e) {
+            return e.what();
+        }
+        return "<no error>";
+    };
+    const auto put = [](std::unique_ptr<oscad::Expression>& e) { e = std::make_unique<UnknownExpression>(e->position()); };
+    const std::string msg = "ERROR: internal error: this code could not be compiled in file <string>, line 1";
+    using namespace oscad;
+    EXPECT_EQ(errorWith("x = 1;", [&](ASTNode& n) { put(static_cast<Assignment&>(n).expr); }).find(msg), 0u);
+    EXPECT_EQ(errorWith("x = function() 1;", [&](ASTNode& n) {
+                  put(static_cast<FunctionLiteral&>(*static_cast<Assignment&>(n).expr).body);
+              }).find(msg), 0u);
+    EXPECT_EQ(errorWith("function f() = 1;\nx = f();", [&](ASTNode& n) { put(static_cast<FunctionDeclaration&>(n).expr); }).find(msg), 0u);
+    EXPECT_EQ(errorWith("module m() { v = 1; }\nm();", [&](ASTNode& n) {
+                  put(static_cast<Assignment&>(*static_cast<ModuleDeclaration&>(n).children[0]).expr);
+              }).find(msg), 0u);
+    EXPECT_EQ(errorWith("cube(1);", [&](ASTNode& n) {
+                  put(static_cast<PositionalArgument&>(*static_cast<ModularCall&>(n).arguments[0]).expr);
+              }).find(msg), 0u);
+}
+
+TEST(BcovCompile, WithoutAScopeTableALiteralKeepsItsDefiningScope) {
+    // Which names are file globals cannot be told then.
+    auto ast = parseSrc("g = 2; a = function(x) x + g; function h(p) = p;");
+    auto scope = oscad::buildScopes(ast);
+    const oscad::Expression& literal = *static_cast<oscad::Assignment&>(*ast[1]).expr;
+    for (const oscad::ScopeTable* table : {scope->rootTable(), static_cast<const oscad::ScopeTable*>(nullptr)}) {
+        const auto chunk = tryCompileStatementExpr(literal, scope.get(), table);
+        ASSERT_TRUE(chunk.has_value());
+        ASSERT_EQ(chunk->closureSites.size(), 1u);
+        EXPECT_EQ(chunk->closureSites[0].captureDefiningLet, table == nullptr);
+    }
+    const auto h = tryCompileFunction(static_cast<oscad::FunctionDeclaration&>(*ast[2]), nullptr);
+    ASSERT_TRUE(h.has_value());
+    EXPECT_EQ(h->params.size(), 1u);
+}
+
 TEST(BcovCompile, CommentsKeptInTheTreeChangeNothing) {
     const std::string code =
         "f = /* a */ function(n) /* b */ n <= 0 ? 0 : /* c */ n + f(n - 1) /* d */;\n"
@@ -322,6 +410,51 @@ TEST(BcovLimits, RunawayRecursionIsALocatedError) {
     for (int i = 0; i < 100; ++i) nested = "render() { cube(" + nested + "); }.volume";
     EXPECT_EQ(errorOf("\n\nx = " + nested + ";").find("ERROR: Recursion too deep (native call stack) in file <string>, line 3"),
               0u);
+}
+
+TEST(BcovLimits, TooDeepWithNothingToPointAtIsStillAnError) {
+    // Each echo() runs its child on the native stack; the innermost draws
+    // nothing, so there is no instruction to take a line from.
+    std::string code = "*cube(1);";
+    for (int i = 0; i < 60; ++i) code = "echo() " + code;
+    EXPECT_EQ(errorOf(code), "ERROR: Recursion too deep (native call stack)");
+}
+
+TEST(BcovLimits, TooDeepInAStatementListWithNoCodeIsStillAnError) {
+    auto ast = parseSrc("function f() = 1;");
+    auto scope = oscad::buildScopes(ast);
+    Evaluator ev;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.driveVmNativeDepth_ = Evaluator::kMaxDriveVmNativeDepth;
+    try {
+        ev.evalChildren(ast, ctx);
+        ADD_FAILURE() << "no error";
+    } catch (const EvalError& e) {
+        EXPECT_STREQ(e.what(), "ERROR: Recursion too deep (native call stack)");
+    }
+}
+
+TEST(BcovLimits, AModuleOrChildrenPastTheCallLimitIsALocatedError) {
+    // A million functions deep already, with room for `room` frames more. Built
+    // here because making the calls takes seconds; the run only goes down to its own frame.
+    const auto errorWithRoomFor = [](size_t room, const std::string& code) -> std::string {
+        auto ast = parseSrc(code);
+        auto scope = oscad::buildScopes(ast);
+        Evaluator ev;
+        ev.vmCallStack_.resize(Evaluator::kMaxVmCallStackDepth - room);
+        ev.vmCallBrackets_.resize(Evaluator::kMaxVmCallStackDepth - room);
+        EvalContext ctx = EvalContext::makeRoot(scope.get());
+        try {
+            ev.evaluate(ast, ctx);
+        } catch (const EvalError& e) {
+            return e.what();
+        }
+        return "<no error>";
+    };
+    const std::string code = "module m() children();\nm() cube(1);";
+    EXPECT_EQ(errorWithRoomFor(3, code), "<no error>");  // the file, m and its children
+    EXPECT_EQ(errorWithRoomFor(2, code).find("ERROR: Recursion too deep while forwarding children() in file <string>, line 1"), 0u);
+    EXPECT_EQ(errorWithRoomFor(1, code).find("ERROR: Recursion detected calling module 'm' in file <string>, line 1"), 0u);
 }
 
 TEST(BcovLimits, ATooDeepValueIsReportedAtTheCallThatWalkedIt) {
@@ -535,6 +668,30 @@ TEST(BcovLibraries, ABadEscapeBesideACommentStillWarns) {
     EXPECT_EQ(log[0].find("WARNING: Undefined escape sequence"), 0u) << log[0];
 }
 
+TEST(BcovLibraries, AHostWithNoRootScopeStillImports) {
+    // An unset $-variable asks the library's defaults only in the library's own code.
+    const std::string a = writeFile("a.scad", "$q = 7; k = 5;");
+    auto ast = parseSrc("a = import(\"" + a + "\"); x = is_undef($q) ? a.k : 0; echo(x);");
+    auto scope = oscad::buildScopes(ast);
+    Log log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    EvalContext ctx = EvalContext::makeRoot(nullptr, scope->rootTable());
+    ev.evaluate(ast, ctx);
+    EXPECT_EQ(log, Log{"ECHO: 5"});
+}
+
+TEST(BcovLibraries, ScopesAreResolvedWithNoLog) {
+    const std::string path = writeFile("a.scad", "k = 5; k = 6; function f() = k;");
+    const auto ast = oscad::getASTFromFile(path);
+    std::vector<const oscad::ASTNode*> nodes;
+    for (const auto& n : ast) nodes.push_back(n.get());
+    oscad::ScopeTable table;
+    const ResolvedUseScopes r = resolveLibraryScopes(nodes, path, table, {}, {});
+    ASSERT_EQ(r.usedFileGlobals.size(), 1u);
+    EXPECT_EQ(r.usedFileGlobals[0].path, normalUsePath(path));
+    EXPECT_EQ(r.usedFileGlobals[0].assignments.size(), 1u);  // the two are merged
+}
+
 TEST(BcovLibraries, ImportingALibraryNeedsARunningScript) {
     const std::string a = writeFile("a.scad", "k = 5;");
     std::vector<std::unique_ptr<oscad::ASTNode>> ast;
@@ -571,6 +728,15 @@ TEST(BcovNoScopes, BuiltinsAndLiteralsWorkWithoutAScopeTree) {
     EXPECT_NEAR(volume, 9, 1e-9);
     EXPECT_EQ(log, (Log{"ECHO: [1, 3], 1, 8", "ECHO: 5", "WARNING: Ignoring unknown module 'nosuch' in file <string>, line 1",
                         "WARNING: Ignoring unknown function 'nosuch' in file <string>, line 1", "ECHO: undef"}));
+}
+
+TEST(BcovNoScopes, ALiteralReadsAGlobalWhereItWasWritten) {
+    Log log;
+    auto ast = parseSrc("k = 3; f = function(x) x + k; echo(f(1));");
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    EvalContext ctx = EvalContext::makeRoot(nullptr);
+    ev.evaluate(ast, ctx);
+    EXPECT_EQ(log, Log{"ECHO: 4"});
 }
 
 TEST(BcovNoScopes, AnExplicitScopeTableIsUsedAsGiven) {
@@ -617,6 +783,149 @@ TEST(BcovApi, NullListsAndObjectsReadAsEmpty) {
     EXPECT_EQ(std::get<double>(ev.applyMemberAccess(object, "k")), 2);
     EXPECT_EQ(ev.applyMemberAccess(object, "x").index(), undef.index());
 }
+
+TEST(BcovApi, NullFunctionValuesAreNoFunctions) {
+    Evaluator ev;
+    const Value fn{ClosurePtr{}};
+    const Value object{std::make_shared<const ValueObject>(ValueObject{{{"f", fn}, {"val", Value{ObjectPtr{}}}}})};
+    EXPECT_TRUE(std::holds_alternative<ClosurePtr>(ev.applyMemberAccess(object, "f")));
+    EXPECT_TRUE(std::holds_alternative<ClosurePtr>(ev.applyMemberAccess(object, "f", Evaluator::MemberUse::Function)));
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(ev.applyMemberAccess(object, "g")));
+
+    // Handed in by a host, one is called like any other value that is no function.
+    Log log;
+    auto ast = parseSrc("function t() = $f(1); echo($f(1), t()); $f();");
+    auto scope = oscad::buildScopes(ast);
+    Evaluator run([&](const std::string& m) { log.push_back(m.substr(0, m.find("\nTRACE"))); });
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    run.evaluate(ast, ctx, {{"$f", fn}});
+    const std::string unknown = "WARNING: Ignoring unknown function '$f' in file <string>, line 1";
+    EXPECT_EQ(log, (Log{unknown, unknown, "ECHO: undef, undef",
+                        "WARNING: Ignoring unknown module '$f' in file <string>, line 1"}));
+}
+
+TEST(BcovApi, AFunctionFromAnotherRunIsALocatedError) {
+    auto ast = parseSrc("f = function(x) x;");
+    auto scope = oscad::buildScopes(ast);
+    Evaluator first;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    first.evaluate(ast, ctx);
+    const Value* f = ctx.let_->find("f");
+    ASSERT_NE(f, nullptr);
+
+    auto ast2 = parseSrc("echo($f(1));");
+    auto scope2 = oscad::buildScopes(ast2);
+    Evaluator second;
+    EvalContext ctx2 = EvalContext::makeRoot(scope2.get());
+    try {
+        second.evaluate(ast2, ctx2, {{"$f", *f}});
+        ADD_FAILURE() << "no error";
+    } catch (const EvalError& e) {
+        EXPECT_EQ(std::string(e.what()).find("ERROR: internal error: this code could not be compiled in file <string>, line 1"),
+                  0u) << e.what();
+    }
+}
+
+TEST(BcovApi, AProductOfNullListsSaysWhatWasMultiplied) {
+    Log log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    const Value none{ListPtr{}};
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(
+        ev.applyBinaryOp(oscad::NodeKind::MultiplicationOp, none, none, oscad::Position{})));
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_EQ(log[0].find("WARNING: undefined operation (vector * vector)"), 0u) << log[0];
+}
+
+TEST(BcovApi, IdentifiersReadOutsideACall) {
+    auto ast = parseSrc("function f(p) = p;");
+    auto scope = oscad::buildScopes(ast);
+    const auto& decl = static_cast<const oscad::FunctionDeclaration&>(*ast[0]);
+    Log log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    // f's own scope, with f not running: p is known but has no value.
+    EvalContext ctx = EvalContext::makeRoot(scope->rootTable()->get(*decl.expr), scope->rootTable());
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(ev.evalIdentifier("p", &decl.position(), ctx, true)));
+    EXPECT_TRUE(log.empty());
+    // Nor is a variable's scope known without the table: its expression is evaluated.
+    auto file = parseSrc("k = 3;");
+    auto fileScope = oscad::buildScopes(file);
+    EvalContext bare = EvalContext::makeRoot(fileScope.get());
+    bare.scopeTable = nullptr;
+    EXPECT_EQ(ev.evalIdentifier("k", nullptr, bare, true), Value{3.0});
+    ev.evalIdentifier("$nope", &decl.position(), ctx, false);
+    EXPECT_TRUE(log.empty());
+    ev.evalIdentifier("$nope", &decl.position(), ctx, true);
+    EXPECT_EQ(log, Log{"WARNING: Ignoring unknown variable \"$nope\" in file <string>, line 1"});
+}
+
+TEST(BcovApi, ParentModuleOfANegativeOrMissingLevelIsUndef) {
+    const Evaluator ev;
+    for (int i : {-1, 0, 3}) EXPECT_TRUE(std::holds_alternative<std::monostate>(ev.parentModuleName(i))) << i;
+}
+
+TEST(BcovApi, TheChildrenResolverDrawsWhatWasForwarded) {
+    // Compiled code forwards children() itself; a host may call the registered resolver.
+    auto ast = parseSrc("children(0); cube(1);");
+    const auto& call = static_cast<const oscad::ModularCall&>(*ast[0]);
+    Evaluator ev;
+    EvalContext root = EvalContext::makeRoot(nullptr);
+    ev.treeStack_.emplace_back();
+    const ResolveFn resolve = resolveDispatch().at("children");
+    resolve(ev, call, root);
+    EXPECT_TRUE(ev.treeStack_.back().empty());
+    EvalContext in = root.callCtx(nullptr, std::nullopt,
+                                  std::make_shared<const ChildrenNodeList>(ChildrenNodeList{ast[1].get()}), &root);
+    resolve(ev, call, in);
+    ASSERT_EQ(ev.treeStack_.back().size(), 1u);
+    EXPECT_EQ(ev.treeStack_.back()[0]->kind, "cube");
+}
+
+TEST(BcovApi, ACallWithNoPositionHasNoLineInItsWarnings) {
+    const CallStackFrame frame{CallStackFrame::Kind::Function, "f"};
+    EXPECT_EQ(formatWarning("w", nullptr, {frame}), "WARNING: w\nTRACE: called by 'f'");
+
+    // Its geometry carries no call chain either.
+    auto ast = parseSrc("function f() = render() { cube(2); }.volume;");
+    auto scope = oscad::buildScopes(ast);
+    Evaluator ev;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    const auto& decl = static_cast<const oscad::FunctionDeclaration&>(*ast[0]);
+    ev.treeStack_.emplace_back();
+    EXPECT_NEAR(std::get<double>(ev.evalUserFunctionFromBound("f", decl, {}, ctx, nullptr)), 8, 1e-9);
+    EXPECT_TRUE(ev.callChains_.empty());
+    ev.evalUserFunctionFromBound("f", decl, {}, ctx, &decl.position());
+    EXPECT_EQ(ev.callChains_.size(), 1u);
+}
+
+TEST(BcovApi, AGenerateTimeWarningWithNoPositionNamesTheCall) {
+    Log log;
+    Evaluator ev([&](const std::string& m) { log.push_back(m); });
+    oscad::Position entry;
+    entry.origin = "main.scad";
+    entry.line = 4;
+    ev.generateWarnEntry = &entry;
+    ev.warn("w", nullptr);
+    EXPECT_EQ(log, Log{"WARNING: w, from main.scad, line 4"});
+}
+
+#ifndef _WIN32
+TEST(BcovApi, APathTheSystemRefusesIsUsedAsGiven) {
+    const std::string base = std::filesystem::temp_directory_path().generic_string();
+    const std::string tooLong = base + "/" + std::string(5000, 'x') + "/a.scad";
+    EXPECT_EQ(relativeTo(tooLong, base), tooLong);
+
+    // With the current directory gone a relative name cannot be made absolute.
+    const auto was = std::filesystem::current_path();
+    const auto dir = tempPath("gone");
+    std::filesystem::create_directory(dir);
+    std::filesystem::current_path(dir);
+    std::filesystem::remove(dir);
+    const std::string got = normalUsePath("sub/../x.scad");
+    std::filesystem::current_path(was);
+    EXPECT_EQ(got, "x.scad");
+}
+#endif
 
 TEST(BcovApi, CallArgsSettersReplace) {
     CallArgs args;
@@ -704,6 +1013,22 @@ TEST(BcovScopeTrail, CopyVisibleShowsOneLevelWhatAnotherSees) {
     EXPECT_EQ(isolated->at("$a"), 2);
     EXPECT_EQ(isolated->find("$own"), nullptr);
     EXPECT_EQ(root->storage()->lookupById(-1, root->level()), nullptr);
+}
+
+TEST(BcovScopeTrail, AChildContextTakesTheScopeItIsGiven) {
+    auto ast = parseSrc("k = 3;");
+    auto scope = oscad::buildScopes(ast);
+    const EvalContext root = EvalContext::makeRoot(nullptr);
+    EXPECT_EQ(root.childCtx(scope.get()).scope, scope.get());
+    EXPECT_EQ(root.childCtx(scope.get()).childCtx().scope, scope.get());
+}
+
+TEST(BcovScopeTrail, ANameNeverSetIsNotExplicit) {
+    EvalContext ctx = EvalContext::makeRoot(nullptr);
+    EXPECT_FALSE(ctx.dynExplicit->find("$nope"));
+    EXPECT_FALSE(ctx.dynExplicit->find("$fn"));  // only a default
+    ctx.dynExplicit->set("$fn", true);
+    EXPECT_TRUE(ctx.dynExplicit->find("$fn"));
 }
 
 TEST(BcovScopeTrail, DollarItemsListsOnlyVisibleDollarNames) {
