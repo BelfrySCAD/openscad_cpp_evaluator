@@ -387,7 +387,8 @@ expression-level stops.
 stop begins (`Instruction::stopSite`, chained through `CompiledChunk::stopSites` when several
 nested statements begin at one instruction), and `driveVm` calls `checkDebug` there, per frame, only
 when the line differs from that frame's last stop or the pc did not move forward (a loop came
-round). So the stops are the reference's statement-level ones with repeats on one line collapsed;
+round). A call or a ternary on the line its statement has just stopped on is not a stop either.
+So the stops are the reference's statement-level ones with repeats on one line collapsed;
 the only expr-level stops left are module-level if/for branch markers, which both front ends ignore
 except for Pause and forced stops. `DebugHooksParity` in `tests/test_debug_hooks.cpp` keeps the
 reference-captured `(line, expr_level, forced)` sequences the VM still matches; the ones that

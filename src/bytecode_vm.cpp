@@ -205,19 +205,23 @@ static void pushVmFrame(Evaluator& ev, std::unique_ptr<VmFrame> frame) {
 // (Instruction::stopSite). Each fires when its line differs from this
 // frame's last stop, or when the pc did not move forward since the last
 // marked instruction (a loop came back round): stopping at every mark
-// would pause several times on one line. A call passes callSite, so
-// checkDebug drops it on its statement's own line.
+// would pause several times on one line. A call or a ternary passes
+// callSite, so checkDebug drops it on its statement's own line -- unless a
+// loop came round to it, or this is a function's body, which no statement's
+// stop came before.
 static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
-    bool cameRound = f.pc <= f.stopPc;
+    bool cameRound = f.stopLine >= 0 && f.pc <= f.stopPc; // a fresh frame has not been anywhere
     f.stopPc = f.pc;
+    const bool functionBody = f.chunk->selfDecl && !f.chunk->isModule && f.code == f.chunk->bodyCode.data();
     for (int i = ins.stopSite; i >= 0; i = f.chunk->stopSites[static_cast<size_t>(i)].next) {
         const oscad::ASTNode& node = *f.chunk->stopSites[static_cast<size_t>(i)].node;
         const int line = node.position().line;
         if (line == f.stopLine && !cameRound) continue;
+        const bool callSite = !cameRound && !functionBody && (node.kind() == oscad::NodeKind::PrimaryCall ||
+                                                              node.kind() == oscad::NodeKind::TernaryOp);
         f.stopLine = line;
         cameRound = false;
-        ev.checkDebug(node, f.ctxChain.back(), /*forced=*/false, /*exprLevel=*/false,
-                      /*callSite=*/node.kind() == oscad::NodeKind::PrimaryCall);
+        ev.checkDebug(node, f.ctxChain.back(), /*forced=*/false, /*exprLevel=*/false, callSite);
     }
 }
 
@@ -1621,6 +1625,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 case Op::CheckDebugStatement: {
                     const oscad::ASTNode* stmt = f.chunk->nativeStatements[static_cast<size_t>(ins.a)];
+                    // Its expressions' stops start afresh: a loop that came
+                    // round to the statement did not come round within it.
+                    f.stopLine = -1;
+                    f.stopPc = f.pc;
                     ev.checkDebug(*stmt, ctx);
                     ++f.pc;
                     break;

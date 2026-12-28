@@ -825,7 +825,7 @@ public:
     // resolveBreakpoint (a free function). Mirrors
     // Evaluator._check_debug, including its parameter defaults.
     // `callSite` marks the stop fired just before descending into a user
-    // function or function literal. It is a real, steppable stop -- a
+    // function or function literal, or at a ternary. It is a real, steppable stop -- a
     // debugger's Step Over should pause on the call line -- but it is NOT
     // a second execution of the line it sits on. When it lands on the same
     // line and depth as the statement checkpoint immediately before it (as
