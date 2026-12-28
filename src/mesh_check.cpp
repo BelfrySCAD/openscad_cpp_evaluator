@@ -109,20 +109,20 @@ size_t countPinched(const M& m,
     size_t pinched = 0;
     const size_t nVerts = vertTriStart.size() - 1;
 
-    std::vector<Vert> nodes;        // the distinct neighbours of v
-    std::vector<size_t> parent;     // union-find over indices into `nodes`
+    std::vector<size_t> parent;     // union-find over the distinct neighbours of v
     std::vector<std::pair<uint32_t, uint32_t>> edges;
 
-    // Linear search, not a map: a vertex has a handful of neighbours, and at
-    // that size a scan beats hashing outright -- no allocation, no hashing,
-    // and the whole thing stays in cache.
-    const auto indexOf = [&](Vert w) -> uint32_t {
-        for (size_t i = 0; i < nodes.size(); ++i) {
-            if (nodes[i] == w) return static_cast<uint32_t>(i);
+    // Which neighbour of v each vertex is, and the v that was said for. Not a
+    // scan of the neighbours: the tip of a finely divided cone has as many as
+    // the cone has faces, and that took seconds.
+    std::vector<uint32_t> indexAt(nVerts), saidFor(nVerts, UINT32_MAX);
+    const auto indexOf = [&](Vert w, Vert v) -> uint32_t {
+        if (saidFor[w] != v) {
+            saidFor[w] = v;
+            indexAt[w] = static_cast<uint32_t>(parent.size());
+            parent.push_back(parent.size());
         }
-        nodes.push_back(w);
-        parent.push_back(parent.size());
-        return static_cast<uint32_t>(nodes.size() - 1);
+        return indexAt[w];
     };
     const auto find = [&](size_t i) {
         while (parent[i] != i) {
@@ -135,7 +135,6 @@ size_t countPinched(const M& m,
     for (Vert v = 0; v < nVerts; ++v) {
         const size_t begin = vertTriStart[v], end = vertTriStart[v + 1];
         if (end - begin < 2) continue;
-        nodes.clear();
         parent.clear();
         edges.clear();
         for (size_t k = begin; k < end; ++k) {
@@ -147,7 +146,7 @@ size_t countPinched(const M& m,
                 if (w[i] == v) continue;
                 (found++ == 0 ? a : b) = w[i];
             }
-            edges.emplace_back(indexOf(a), indexOf(b));
+            edges.emplace_back(indexOf(a, v), indexOf(b, v));
         }
         // Undirected, so a reversed neighbour still links up -- winding is
         // checked separately and should not show up as a pinch too.
@@ -375,7 +374,6 @@ std::vector<std::vector<Vert>> boundaryLoops(const std::vector<std::array<Vert, 
             loop.push_back(cur);
             cur = nxt;
             if (cur == start) break;
-            if (loop.size() > 100000) break;  // runaway guard
         }
         if (loop.size() >= 3) loops.push_back(std::move(loop));
     }

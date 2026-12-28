@@ -718,6 +718,24 @@ TEST(BcovMeshCheck, AMeshWithNoRoomForAPositionHasNoVertices) {
     EXPECT_EQ(checkMesh(mesh).summary(), "1 face naming a missing vertex");
 }
 
+TEST(BcovMeshRepair, AHoleOfAnySizeIsClosed) {
+    // A cone without its base, whose rim has more than 100,000 edges.
+    const size_t rim = 100002;
+    std::vector<double> points;
+    std::vector<uint64_t> faces;
+    for (size_t i = 0; i < rim; ++i) {
+        const double a = 2 * std::acos(-1.0) * static_cast<double>(i) / rim;
+        points.insert(points.end(), {1000 * std::cos(a), 1000 * std::sin(a), 0});
+        faces.insert(faces.end(), {i, (i + 1) % rim, rim});
+    }
+    points.insert(points.end(), {0, 0, 1000});
+    const manifold::MeshGL64 cone = mesh64(points, faces);
+    ASSERT_EQ(checkMesh(cone).summary(), "100002 boundary edges");
+    MeshRepairReport report;
+    EXPECT_EQ(checkMesh(repairMesh(cone, report)).summary(), "");
+    EXPECT_EQ(report.summary(), "1 hole filled (100000 triangles)");
+}
+
 TEST(BcovMeshRepair, AMeshOfNothingButDegenerateFacesComesOutEmpty) {
     MeshRepairReport report;
     const manifold::MeshGL64 out = repairMesh(mesh64({0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 1, 2}), report, 1e-6);
