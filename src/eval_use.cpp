@@ -374,6 +374,27 @@ bool isDeclaration(const oscad::ASTNode* n) {
     return n->kind() == oscad::NodeKind::ModuleDeclaration || n->kind() == oscad::NodeKind::FunctionDeclaration;
 }
 
+// Parses a used file with its includes spliced in, as oscad::getASTFromFile
+// does, except that an include whose file is missing is left out, with
+// OpenSCAD's warning, rather than losing the whole file. `seen` holds the
+// files read so far: each contributes once.
+void loadUsedFile(const std::string& path, std::unordered_set<std::string>& seen, std::vector<std::string>& warnings,
+                  std::vector<std::unique_ptr<ASTNode>>& out) {
+    if (!seen.insert(normalPath(path)).second) return;
+    for (auto& n : oscad::getASTFromFile(path, /*includeComments=*/false, /*processIncludes=*/false)) {
+        if (n->kind() != NodeKind::IncludeStatement) {
+            out.push_back(std::move(n));
+            continue;
+        }
+        const std::string& name = static_cast<const oscad::IncludeStatement&>(*n).filepath->val;
+        // From this file, as the file it is written in: found paths are absolute.
+        if (const auto found = oscad::findLibraryFile(n->position().origin, name))
+            loadUsedFile(*found, seen, warnings, out);
+        else  // the lexer's own warning: cwd-relative
+            warnings.push_back("WARNING: Can't find include file '" + name + "'." + locSuffix(&n->position(), "."));
+    }
+}
+
 // Two passes. Load walks the use graph from the main file, parsing every file
 // it reaches once (a worklist: a chain of files is not a native recursion,
 // and a cycle is just a file already loaded). Scope then builds every file's
@@ -427,7 +448,11 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
                                             const_cast<oscad::Scope*>((*pre)->root)});
                     byPath.emplace(key, j);
                 } else {
-                    auto ast = oscad::getASTFromFile(*found, /*includeComments=*/false, /*processIncludes=*/true);
+                    std::vector<std::unique_ptr<oscad::ASTNode>> ast;
+                    std::vector<std::string> missing;
+                    std::unordered_set<std::string> seen;
+                    loadUsedFile(*found, seen, missing, ast);
+                    parseWarnings[key].lines = std::move(missing);
                     j = files.size();
                     files.push_back(UseFile{*found, std::move(ast), {}, {}, {}, nullptr, false});
                     byPath.emplace(key, j);

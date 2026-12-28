@@ -98,6 +98,28 @@ TEST(UseStatement, MissingFileSilentlySkipped) {
     std::filesystem::remove(main);
 }
 
+// Only what is missing is left out, as in OpenSCAD -- a file its include
+// includes counts too. (The main file's own missing include stays an error.)
+TEST(UseStatement, MissingIncludeInAUsedFileWarnsAndKeepsTheRest) {
+    auto mid = writeFile("incmid.scad", "include <does_not_exist_b.scad>\nfunction mid() = 2;\n");
+    auto lib = writeFile("inclib.scad", "function first() = 1;\ninclude <does_not_exist_a.scad>\ninclude <" + mid.string() +
+                                            ">\ninclude <" + mid.string() + ">\nmodule zz() cube(mid());\n");
+    auto main = writeFile("incmain.scad", "use <" + lib.string() + ">\nuse <" + lib.string() +
+                                              ">\necho(first(), mid());\nzz();\n");
+    std::vector<std::string> echoed;
+    UseEvaluated e = evalFile(main, [&](const std::string& m) { echoed.push_back(m); });
+    ASSERT_EQ(echoed.size(), 3u);
+    EXPECT_EQ(echoed[0].find("WARNING: Can't find include file 'does_not_exist_a.scad'. in file "), 0u) << echoed[0];
+    EXPECT_NE(echoed[0].find("inclib.scad, line 2"), std::string::npos) << echoed[0];
+    EXPECT_EQ(echoed[1].find("WARNING: Can't find include file 'does_not_exist_b.scad'. in file "), 0u) << echoed[1];
+    EXPECT_NE(echoed[1].find("incmid.scad, line 1"), std::string::npos) << echoed[1];
+    EXPECT_EQ(echoed[2], "ECHO: 1, 2");
+    EXPECT_EQ(e.bodies.size(), 1u);
+    std::filesystem::remove(mid);
+    std::filesystem::remove(lib);
+    std::filesystem::remove(main);
+}
+
 TEST(UseStatement, SyntaxErrorInUsedFileLogsAndContinues) {
     auto bad = writeFile("bad4.scad", "this is not valid scad ((((\n");
     auto main = writeFile("main4.scad", "use <" + bad.string() + ">\n"
