@@ -241,3 +241,17 @@ TEST(AlphaWrap, ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs) {
         EXPECT_GT(skin.Volume(), 0.3 * area * length) << c.call;
     }
 }
+
+TEST(AlphaWrap, FarApartPointsWithASmallOffsetAreBothWrapped) {
+    // The box round them was moved by up to a millionth of their distance,
+    // which left the first point outside it.
+    const Evaluated e = evalSrc("alpha_wrap(1e-4, 1e-4, points=[[0,0,0],[1000,1000,1000]]);");
+    std::vector<manifold::Manifold> specks = soleBody(e).Decompose();
+    ASSERT_EQ(specks.size(), 2u);
+    if (specks[0].BoundingBox().min.x > 1) std::swap(specks[0], specks[1]);
+    for (int i = 0; i < 2; ++i) {
+        const auto [least, most] = distancesFrom(specks[i], manifold::vec3(1000.0 * i), manifold::vec3(1000.0 * i + 1e-9));
+        EXPECT_NEAR(least, 1e-4, 1e-6);
+        EXPECT_NEAR(most, 1e-4, 1e-6);
+    }
+}

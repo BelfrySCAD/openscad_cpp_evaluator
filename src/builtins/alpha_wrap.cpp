@@ -286,10 +286,10 @@ struct Cell {
 class Wrapper {
 public:
     Wrapper(const Oracle& oracle, double alpha, double offset, Evaluator& ev)
-        : oracle_(oracle), alpha2_(alpha * alpha), offset_(offset), ev_(ev) {}
+        : oracle_(oracle), alpha_(alpha), alpha2_(alpha * alpha), offset_(offset), ev_(ev) {}
 
     // False if the runaway guard stopped it; the skin is then incomplete.
-    bool run(V3 lo, V3 hi);
+    bool run();
     manifold::MeshGL64 skin() const;
     size_t steinerCount() const { return steiner_; }
 
@@ -300,7 +300,7 @@ private:
     };
 
     const Oracle& oracle_;
-    double alpha2_, offset_;
+    double alpha_, alpha2_, offset_;
     Evaluator& ev_;
     std::vector<V3> pts_;
     std::vector<Cell> cells_;
@@ -492,7 +492,11 @@ private:
     }
 };
 
-bool Wrapper::run(V3 lo, V3 hi) {
+bool Wrapper::run() {
+    // The box must leave room for the skin, which sits `offset` out, and for
+    // a ball of radius alpha to pass all round it.
+    const double margin = 2 * (alpha_ + offset_);
+    const V3 lo = oracle_.lo() - V3{margin, margin, margin}, hi = oracle_.hi() + V3{margin, margin, margin};
     const V3 ctr = (lo + hi) * 0.5;
     const double R = len(hi - lo) * 1000;
     pts_ = {ctr + V3{R, R, R}, ctr + V3{-R, -R, R}, ctr + V3{-R, R, -R}, ctr + V3{R, -R, -R}};
@@ -502,7 +506,7 @@ bool Wrapper::run(V3 lo, V3 hi) {
     // The loose box's corners, jittered a hair so no four are cospherical.
     unsigned seed = 12345;
     auto jitter = [&] { seed = seed * 1103515245u + 12345u; return ((seed >> 8) % 1000) * 1e-9; };
-    const double diag = len(hi - lo);
+    const double diag = std::min(len(hi - lo), 1e5 * margin);   // so a corner keeps outside the skin
     for (int i = 0; i < 8; ++i) {
         V3 p{i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]};
         insert(p + V3{jitter(), jitter(), jitter()} * diag);
@@ -529,7 +533,8 @@ bool Wrapper::run(V3 lo, V3 hi) {
                 pushGatesOf(c);
                 for (int f = 0; f < 4; ++f) {
                     const int nb = cells_[c].n[f];
-                    if (nb >= 0 && cells_[nb].outside) pushGatesOf(nb);
+                    // Only the box's corners are in the spheres of the outermost cells.
+                    if (OSCAD_ALWAYS(nb >= 0) && cells_[nb].outside) pushGatesOf(nb);
                 }
             }
         } else {
@@ -690,11 +695,8 @@ std::vector<ColoredBody> generateAlphaWrap(Evaluator& ev, const CSGParams& param
     static std::once_flag predicatesReady;
     std::call_once(predicatesReady, [] { exactinit(); });
 
-    // The box must leave room for the skin, which sits `offset` out, and for
-    // a ball of radius alpha to pass all round it.
-    const double margin = 2 * (*alpha + *offset);
     Wrapper wrap(oracle, *alpha, *offset, ev);
-    if (!wrap.run(oracle.lo() - V3{margin, margin, margin}, oracle.hi() + V3{margin, margin, margin})) {
+    if (!wrap.run()) {
         ev.warn("alpha_wrap: stopped after " + std::to_string(kMaxSteinerPoints) +
                     " points; alpha is too small for this model",
                 &node.position());
