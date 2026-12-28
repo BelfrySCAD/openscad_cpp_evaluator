@@ -820,6 +820,29 @@ TEST(ExprEvalFunctionCall, CallingANonFunctionVariableWarnsAndIsUndef) {
     EXPECT_NE(warnings.back().find("Ignoring unknown function 'x'"), std::string::npos);
 }
 
+// Checked against OpenSCAD: a callee that is not a name is described by its type.
+TEST(ExprEvalFunctionCall, CallingAComputedNonFunctionNamesItsType) {
+    std::vector<std::string> out;
+    runScript("echo((5)(4), (undef)(4), (\"a\")(4), (true)(4), ([1])(4), ([0:1])(4), (object(a=1))(4));\n"
+              "function f(q) = q ? 3 : [1, 2][0](1);\n"
+              "echo(f(false), (5)(1)(2));",
+              [&](const std::string& msg) { out.push_back(msg.substr(0, msg.find(" in file "))); });
+    EXPECT_EQ(out, (std::vector<std::string>{
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on undefined",
+                       "WARNING: Can't call function on string",
+                       "WARNING: Can't call function on bool",
+                       "WARNING: Can't call function on vector",
+                       "WARNING: Can't call function on range",
+                       "WARNING: Can't call function on object",
+                       "ECHO: undef, undef, undef, undef, undef, undef, undef",
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on undefined",
+                       "ECHO: undef, undef",
+                   }));
+}
+
 TEST(EchoStatement, RendersItsChildren) {
     // `echo("x") cube();` -- echo used as a statement PREFIX. The reference
     // echoes and then renders the child; we echoed and dropped it, on the

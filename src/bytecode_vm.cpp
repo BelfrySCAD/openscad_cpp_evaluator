@@ -44,6 +44,13 @@ CallArgs& buildCallArgs(const CompiledChunk::CallSite& site, Value* args, size_t
     return callArgs;
 }
 
+// A call whose callee is no function: named if it was written as a name or
+// a member, else described by its type.
+void warnNotAFunction(Evaluator& ev, const CompiledChunk::CallSite& site, const Value& callee, const oscad::Position* pos) {
+    if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", pos);
+    else ev.warn("Can't call function on " + oscTypeName(callee), pos);
+}
+
 // Replays bindArgs' own positional/named matching rule (a positional
 // argument takes the next parameter not already bound, later write for a
 // repeated name wins) against already-evaluated `args`, for a callee whose own parameter
@@ -998,7 +1005,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
                                                 FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
                     } else {
-                        if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
+                        warnNotAFunction(ev, site, callee, ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
                         f.stack.push_back(Value{});
                         ++f.pc;
@@ -1121,7 +1128,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                                                     fnScope, capturedLetTrail(closure), ins.pos);
                         }
                     } else {
-                        if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
+                        warnNotAFunction(ev, site, callee, ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
                         f.stack.push_back(Value{});
                         ++f.pc;
