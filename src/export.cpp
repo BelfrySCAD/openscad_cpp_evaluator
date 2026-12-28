@@ -34,7 +34,8 @@ std::optional<manifold::MeshGL> composeMesh(const std::vector<ColoredBody>& bodi
         if (b.body && !b.body->IsEmpty()) manifolds.push_back(*b.body);
     }
     if (manifolds.empty()) return std::nullopt;
-    return unionWelded(std::move(manifolds)).GetMeshGL();
+    manifold::MeshGL mesh = unionWelded(std::move(manifolds)).GetMeshGL();
+    return mesh.triVerts.empty() ? std::nullopt : std::optional(std::move(mesh));
 }
 
 struct Vec3f {
@@ -2165,6 +2166,7 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
         }
     }
 
+    if (mesh.triVerts.empty()) throw std::runtime_error("No geometry to export");
     // Checked AFTER merging and stripping, because that is what gets
     // written. Checking the parts instead passed a Menger sponge whose
     // 160,000 cubes were each fine and whose file was riddled with
