@@ -1902,6 +1902,18 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
   keep `kMaxVmCallStackDepth` (1e6). `module m() { m(); }` went from 4.2 s / 3.3 GB to stopping
   at once; OpenSCAD 2026.02.01 stops the same script near 14,000.
 
+## Branch coverage of the C++ code (`tools/coverage.py`)
+
+Not to be confused with `Evaluator(coverage=true)` below, which measures *scripts*. Configure a
+build with `-DOSCAD_COVERAGE=ON` (Clang only), build `oscad_eval_tests`, run
+`tools/coverage.py BUILD [PATH_PART...]`: it lists every branch outcome no test takes and exits 1
+if there is one. The aim is 100%, which rests on `OSCAD_ALWAYS(x)`/`OSCAD_NEVER(x)`
+(`always.hpp`), as SQLite's does on its `ALWAYS()`/`NEVER()`: a guard no caller can trip is
+marked with its reason, is a constant in a coverage build, and an `assert` in a build without
+`NDEBUG`. **A mark is a claim, and only the assertion build tests it**: after adding one, run the
+suite in a build configured with `-DCMAKE_CXX_FLAGS_RELEASE=-O1`. Dead checks that guard nothing
+are deleted, not marked, and an outcome that is merely hard to reach gets a test.
+
 ## Coverage
 
 `Evaluator(coverage=true)` records which parts of a run's source actually executed and

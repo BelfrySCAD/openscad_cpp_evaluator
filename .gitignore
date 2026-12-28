@@ -1,4 +1,6 @@
 build/
+build-cov/
+build-dbg/
 compile_commands.json
 dist/
 wheelhouse/
