@@ -22,6 +22,8 @@
 
 #include "openscad_cpp_evaluator/offset3d.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -128,10 +130,10 @@ Planes planesOf(const Manifold& m) {
 
 std::optional<vec3> solve3(const vec3& r0, const vec3& r1, const vec3& r2, double b0, double b1, double b2) {
     const vec3 c12 = la::cross(r1, r2), c20 = la::cross(r2, r0), c01 = la::cross(r0, r1);
-    const double det = la::dot(r0, c12);
-    if (det == 0 || !std::isfinite(det)) return std::nullopt;
-    const vec3 x = (b0 * c12 + b1 * c20 + b2 * c01) / det;
-    if (!std::isfinite(x.x) || !std::isfinite(x.y) || !std::isfinite(x.z)) return std::nullopt;
+    // Planes with no one point in common divide by 0 here, or by NaN, and that
+    // leaves no component finite.
+    const vec3 x = (b0 * c12 + b1 * c20 + b2 * c01) / la::dot(r0, c12);
+    if (!std::isfinite(x.x + x.y + x.z)) return std::nullopt;
     return x;
 }
 
@@ -200,7 +202,6 @@ Manifold whitenedHull(const std::vector<vec3>& U) {
         Y.push_back(y);
     }
     const Manifold h = Manifold::Hull(Y);
-    if (h.IsEmpty()) return h;
     manifold::mat3x4 M;
     for (int j = 0; j < 3; ++j) M[j] = vec3(Q[0][j], Q[1][j], Q[2][j]) * s[j];   // x = c + M y
     M[3] = c;
@@ -216,7 +217,6 @@ Manifold whitenedHull(const std::vector<vec3>& U) {
 // every piece must contain the points it was built from, so check that, and
 // retry with points merged on a coarser grid.
 Manifold hullChecked(const std::vector<vec3>& P) {
-    if (P.size() < 4) return Manifold();
     const double scale = std::max(1.0, maxAbs(P));
     Manifold h;
     for (const double grid : {1e-12, 1e-9, 1e-7}) {
@@ -229,7 +229,6 @@ Manifold hullChecked(const std::vector<vec3>& P) {
         U.reserve(keys.size());
         for (const auto& k : keys) U.push_back(vec3(double(k[0]), double(k[1]), double(k[2])) * q);
         h = whitenedHull(U);
-        if (h.IsEmpty()) return h;
         // Manifold's hull drops points within ~1e-8 of a facet on purpose;
         // only a gross miss (the corner cube was off by whole units) is a
         // failure worth a retry.
@@ -403,10 +402,7 @@ public:
         Jobs out;
         plan(out);
         std::vector<Manifold> made(out.size());
-        parallelFor(out.size(), [&](size_t i) {
-            const Manifold m = out[i]();
-            if (!m.IsEmpty()) made[i] = bare(m);
-        });
+        parallelFor(out.size(), [&](size_t i) { made[i] = bare(out[i]()); });
         std::vector<Manifold> res;
         for (Manifold& m : made)
             if (!m.IsEmpty()) res.push_back(std::move(m));
@@ -464,9 +460,9 @@ private:
     }
 
     int otherVertex(int t, int a, int b) const {
-        for (int v : T_[t])
-            if (v != a && v != b) return v;
-        return T_[t][0];
+        const auto& f = T_[t];
+        const auto other = [&](int v) { return v != a && v != b; };
+        return other(f[0]) ? f[0] : other(f[1]) ? f[1] : f[2];
     }
 
     int across(int t, int a, int b) const {
@@ -742,7 +738,6 @@ private:
     // vanishes); without it delta= stuck out 12*d past the true miter.
     Manifold clipFar(const Manifold& w, const std::vector<vec3>& base, const std::vector<vec3>& pts,
                      const std::vector<char>& mask) const {
-        if (w.IsEmpty()) return w;
         std::vector<vec3> ns;
         std::vector<double> os;
         const double tol = 1e-9 * scale_;
@@ -784,7 +779,8 @@ private:
                         const int o = a == v ? b : a;
                         if (o == from) continue;
                         const Edge& x = edges_[edgeIndex_.at(key(a, b))];
-                        if (x.ts.size() == 2 && pairOf(x) == want) next = o;
+                        // A Manifold's edge has two triangles.
+                        if (OSCAD_ALWAYS(x.ts.size() == 2) && pairOf(x) == want) next = o;
                     }
                 if (next < 0 || next == e.a || next == e.b) return v;
                 from = v;
@@ -859,7 +855,6 @@ private:
     void caps(Jobs& out) {
         for (size_t v = 0; v < V_.size(); ++v) {
             const std::vector<int>& faces = vertFaces_[v];
-            if (faces.empty()) continue;
             std::vector<vec3> fn;
             for (int t : faces) fn.push_back(N_[t]);
             const std::vector<vec3> ns = distinct(fn);
@@ -922,19 +917,17 @@ private:
             // need not hold the ball of radius d round v -- though the corner
             // always does: on a knife (every normal near +-y) the hull was a
             // sliver in x and r= stuck out of delta= above the apex.
-            if (!cap.IsEmpty()) {
-                const Planes pl = planesOf(cap);
-                bool outside = false;
-                for (size_t i = 0; !outside && i < ball_.size(); ++i) {
-                    const vec3 bp = pv + d_ * ball_[i];
-                    for (size_t j = 0; j < pl.n.size(); ++j)
-                        if (la::dot(bp, pl.n[j]) > pl.c[j] + 1e-9 * scale_) { outside = true; break; }
-                }
-                if (outside) {
-                    std::vector<vec3> all = pts;
-                    for (const vec3& b : ball_) all.push_back(pv + d_ * b);
-                    cap = hullChecked(all);
-                }
+            const Planes pl = planesOf(cap);
+            bool outside = false;
+            for (size_t i = 0; !outside && i < ball_.size(); ++i) {
+                const vec3 bp = pv + d_ * ball_[i];
+                for (size_t j = 0; j < pl.n.size(); ++j)
+                    if (la::dot(bp, pl.n[j]) > pl.c[j] + 1e-9 * scale_) { outside = true; break; }
+            }
+            if (outside) {
+                std::vector<vec3> all = pts;
+                for (const vec3& b : ball_) all.push_back(pv + d_ * b);
+                cap = hullChecked(all);
             }
             cap = clipPlanes(cap, fn, pv, d_);
             return clipFar(cap, {pv}, pts, reach(faces));
@@ -1012,7 +1005,8 @@ std::vector<size_t> lostPieces(const std::vector<Manifold>& ps, const Manifold& 
         const vec3 s = box[i].Size();
         cell = std::max(cell, std::max({s.x, s.y, s.z}));
     }
-    if (n == 0 || !(cell > 0)) return {};
+    // build() keeps no empty piece, so each has a size.
+    if (n == 0 || OSCAD_NEVER(!(cell > 0))) return {};
     // Greedy colouring over a grid of cells the size of the biggest piece, so
     // a piece meets only the pieces in its own and neighbouring cells.
     auto key = [&](const vec3& p) {
@@ -1052,7 +1046,7 @@ std::vector<size_t> lostPieces(const std::vector<Manifold>& ps, const Manifold& 
         if (R.IsEmpty()) return;
         for (const Manifold& comp : R.Decompose()) {
             const double v = std::fabs(comp.Volume()), a = comp.SurfaceArea();
-            if (!(a > 0) || 2 * v / a <= 10 * e) continue;
+            if (!(2 * v > 10 * e * a)) continue;
             const manifold::Box cb = comp.BoundingBox();
             for (size_t i : who)
                 if (la::all(la::lequal(box[i].min, cb.max)) && la::all(la::lequal(cb.min, box[i].max)))
@@ -1091,7 +1085,7 @@ vec3 probe(const Manifold& shell) {
         const vec3 n = la::cross(m.V[m.T[i][1]] - a, m.V[m.T[i][2]] - a);
         if (la::length(n) > area) { area = la::length(n); best = i; bn = n; }
     }
-    const vec3 n = area > 0 ? bn / area : vec3(0.0);
+    const vec3 n = bn / area;   // it has a volume, so a triangle with an area
     const manifold::Box bb = shell.BoundingBox();
     const vec3 size = bb.max - bb.min;
     const double step = 1e-3 * (std::min({size.x, size.y, size.z}) + 1e-12);
@@ -1199,7 +1193,7 @@ bool convexSolid(const Mesh& mesh) {
     std::function<int(int)> find = [&](int i) { return root[i] == i ? i : root[i] = find(root[i]); };
     const double tol = 1e-9 * std::max(1.0, maxAbs(mesh.V));
     for (const auto& [k, ts] : edges) {
-        if (ts.size() != 2) return false;
+        if (OSCAD_NEVER(ts.size() != 2)) return false;   // as every Manifold's edge has
         const int a = int(k >> 32), t1 = ts[0], t2 = ts[1];
         root[find(t1)] = find(t2);
         if (la::dot(N[t1], N[t2]) > kFlat) continue;
@@ -1296,8 +1290,7 @@ Manifold offsetCentered(const Manifold& m, double d, Offset3DMode mode, int segs
             // vertex (so every piece, and their union). Otherwise the union
             // runs as for any other input.
             Manifold h = pts.size() >= 4 ? whitenedHull(pts) : Manifold();
-            bool good = !h.IsEmpty() && h.Status() == Manifold::Error::NoError && h.Genus() == 0 &&
-                        h.Decompose().size() == 1;
+            bool good = !h.IsEmpty() && h.Genus() == 0 && h.Decompose().size() == 1;
             if (good) {
                 const Planes pl = planesOf(h);
                 std::atomic<bool> ok{true};
