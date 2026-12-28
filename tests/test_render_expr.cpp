@@ -240,6 +240,14 @@ TEST(RenderExpr, LeavesNoProvenanceEntriesBehind) {
     EXPECT_EQ(with.ev.idToColor.size(), without.ev.idToColor.size());
 }
 
+TEST(RenderExpr, LeavesNoProvenanceEntriesBehindWithACache) {
+    Evaluated without = evalSrcWithCache("sphere(5);", std::make_shared<ManifoldCache>());
+    Evaluated with = evalSrcWithCache("o = render() { color(\"red\") cube(10); sphere(5); };\nsphere(5);",
+                                      std::make_shared<ManifoldCache>());
+    EXPECT_EQ(with.ev.idToNode.size(), without.ev.idToNode.size());
+    EXPECT_EQ(with.ev.idToColor.size(), without.ev.idToColor.size());
+}
+
 TEST(RenderExpr, RestoresItsInternalStateAfterAThrow) {
     // A throw inside the measured children must unwind the pushed
     // treeStack_ frame AND clear measuring_, or every later resolve

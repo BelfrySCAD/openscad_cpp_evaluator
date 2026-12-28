@@ -1419,7 +1419,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         // that is no longer open.
                         //
                         // measuring_ must stay TRUE across measureCsgSubtree
-                        // -- that flag is what suppresses the four
+                        // -- that flag is what suppresses the
                         // provenance writes in csg_generate.cpp -- so it is
                         // restored by a guard scoped AROUND the call, not
                         // before it. Restoring early would leave those

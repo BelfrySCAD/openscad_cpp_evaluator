@@ -11,8 +11,8 @@
 //
 // Nothing here draws. The caller has already popped the subtree off
 // treeStack_, so it never reaches the drawn tree, and Evaluator::measuring_
-// is set for the whole generate below -- see its doc comment for the four
-// provenance writes that suppresses and why the geometry cache stays on.
+// is set for the whole generate below -- see its doc comment for what that
+// suppresses and why the geometry cache stays on.
 
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
@@ -276,7 +276,34 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
     ptrs.reserve(sub.size());
     for (const std::unique_ptr<CSGNode>& n : sub) ptrs.push_back(n.get());
 
-    generateTreeImpl(ptrs);
+    {
+        // What a cache keeps of this has to say what made each part, as if
+        // it were drawn, but the drawing's own tables must not: they are
+        // put back, on a throw too. The tree dies here, and mintLog_ and
+        // the others point into it.
+        struct OwnTables {
+            Evaluator& ev;
+            decltype(idToNode) node{};
+            decltype(idToColor) color{};
+            decltype(idToCallChain) callChain{};
+            decltype(cacheProducer_) producer{};
+            decltype(mintLog_) minted{};
+            decltype(idToMinter_) minter{};
+            decltype(preorderNodes_) preorder{};
+            void swap() {
+                std::swap(ev.idToNode, node);
+                std::swap(ev.idToColor, color);
+                std::swap(ev.idToCallChain, callChain);
+                std::swap(ev.cacheProducer_, producer);
+                std::swap(ev.mintLog_, minted);
+                std::swap(ev.idToMinter_, minter);
+                std::swap(ev.preorderNodes_, preorder);
+            }
+            explicit OwnTables(Evaluator& e) : ev(e) { swap(); }
+            ~OwnTables() { swap(); }
+        } ownTables(*this);
+        generateTreeImpl(ptrs);
+    }
     // Same two lines generateTree() runs over the real top level: a render()
     // block is an implicit union, so it gets the same Group dimension
     // treatment -- which is also what warns about (and drops) mixed 2D/3D.

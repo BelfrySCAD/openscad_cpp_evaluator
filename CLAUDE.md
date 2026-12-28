@@ -2060,15 +2060,15 @@ No stored script path is needed to tell the user's file from a library:
 Exposed to Python as `node.call_sites` (innermost-first `_CallFrame`s, each a
 `_Position` plus `is_module`), with `node.call_site` as the innermost.
 
-`Evaluator::measuring_` is set for the whole generate. It suppresses the four
-writes that exist solely to describe *drawn* geometry — `idToNode`/`idToColor`/`idToCallChain` in
-`tagGenerated`, `tagDisplayOnly` and `tagSections`, the `restampCachedIds` call on a cache hit,
-and `cacheProducer_` — because those tables are cleared once per pass, so a leak
-is permanent and surfaces later as wrong click-to-source. It also suppresses
-`checkDebug`, which would otherwise inject stops at the paused statement's own
-`callStack_` depth. The **geometry cache stays on**: `cacheKey` is
-content-addressed, so an entry a measurement stores is genuinely reusable by the
-real render.
+`Evaluator::measuring_` is set for the whole generate. It suppresses `checkDebug`, which
+would otherwise inject stops at the paused statement's own `callStack_` depth, and, with no
+cache (`measuring()`), what exists solely to describe *drawn* geometry —
+`idToNode`/`idToColor`/`idToCallChain` in `tagGenerated`, `tagDisplayOnly` and `tagSections`,
+and the colours of a merge. The **geometry cache stays on**: `cacheKey` is content-addressed,
+so an entry a measurement stores is genuinely reusable by the real render. Such an entry must
+be as complete as a drawn one (attribution, colours, 2D ids), so with a cache all of that is
+recorded, but in tables `measureCsgSubtree` swaps in and throws away: the drawing's own are
+cleared once per pass, so a leak is permanent and surfaces later as wrong click-to-source.
 
 Two details in the mesh conversion are load-bearing and silent when wrong: the
 winding is **reversed** on the way out (Manifold's `triVerts` is CCW), and

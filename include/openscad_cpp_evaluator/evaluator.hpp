@@ -1252,14 +1252,13 @@ private:
     //
     // It suppresses everything that exists solely to describe DRAWN
     // geometry, and nothing else:
-    //   - idToNode/idToColor writes in tagGenerated/tagDisplayOnly, and the
-    //     restampCachedIds call on a cache hit (which writes them too).
-    //     Those maps are cleared once per pass, at resolveTreeImpl entry, so
-    //     without this a discarded measurement would leave permanent
-    //     provenance entries for triangles no render ever draws.
-    //   - cacheProducer_ writes, which decide click-to-source attribution
-    //     for a LATER cache hit. A discarded node must never become the
-    //     recorded producer of geometry the real render then reuses.
+    //   - provenance (idToNode/idToColor and the rest), when there is no
+    //     cache -- see measuring(). With one, it is recorded, for the cache
+    //     entry, but in tables that measureCsgSubtree throws away: the
+    //     drawing's own are cleared once per pass, at resolveTreeImpl
+    //     entry, so a discarded measurement would leave entries for
+    //     triangles no render ever draws, and a discarded node must never
+    //     become the producer (cacheProducer_) of what is drawn later.
     //   - checkDebug, so resolving a measured subtree does not inject
     //     debug stops at the paused statement's own callStack_ depth and
     //     corrupt lastStmtByDepth_'s duplicate-collapse state.
@@ -1267,7 +1266,8 @@ private:
     // The ManifoldCache itself deliberately stays ON: cacheKey is a pure
     // function of kind/params/children, so an entry stored by a measurement
     // is genuinely reusable by the real render (and vice versa) -- that is
-    // the point. Only the producer attribution above needed suppressing.
+    // the point. So it must be as complete as one that was drawn: an entry
+    // without attribution, colours or 2D ids gives them to no later use.
     //
     // Save/restore rather than a plain set/clear, so nesting is correct for
     // free. The VM stores the saved value in its bracket
@@ -1279,12 +1279,11 @@ public:
     // it), which no RAII guard can span.
     bool measuring_ = false;
 
-    // True while a render() expression is measuring geometry it will then
-    // discard. The provenance tables (idToNode/idToColor) are not written
-    // during that, so anything outside this class applying the same guard
-    // -- color.cpp records run colours the way tagGenerated does -- reads
-    // it here.
-    bool measuring() const { return measuring_; }
+    // True while building geometry nothing will ever draw: a render()
+    // expression's, unless a cache keeps it. The provenance tables
+    // (idToNode/idToColor) are not written during that, nor is colour
+    // worked out (booleans.cpp, color.cpp).
+    bool measuring() const { return measuring_ && !manifoldCache_; }
 
     // Test-only accessors for the invariants above -- a leaked measuring_ or
     // an unbalanced treeStack_ is otherwise silent until something much
