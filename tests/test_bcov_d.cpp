@@ -1339,31 +1339,120 @@ TEST(BcovCli, InfoShowsEveryParameterWithItsDefault) {
     EXPECT_NE(r.out.find("plate(w, h, t=1) at "), std::string::npos) << r.out;
 }
 
+namespace {
+
+// The rows of functions in a profile of a.scad, holding `code`, as name@line, with "lib" before the line for b.scad's.
+std::vector<std::string> functionRows(const std::string& code, const std::string& sort) {
+    const TempFile src("a.scad", code), out("a.stl", ""), report("a.csv", "");
+    const CliRun r = cli({src.path.string(), "-o", out.path.string(), "--profile", report.path.string(),
+                          "--profile-format", "csv", "--profile-sort", sort});
+    EXPECT_EQ(r.status, 0) << r.err;
+    std::vector<std::string> v;
+    std::ifstream in(report.path);
+    for (std::string l; std::getline(in, l);) {
+        if (l.rfind("function,", 0) != 0) continue;
+        std::vector<std::string> cell;
+        std::istringstream ls(l);
+        for (std::string c; std::getline(ls, c, ',');) cell.push_back(c);
+        v.push_back(cell[1] + (cell[3].find("b.scad") != std::string::npos ? "@lib" : "@") + cell[4]);
+    }
+    return v;
+}
+
+using Rows = std::vector<std::string>;
+
+}  // namespace
+
 TEST(BcovCli, ProfileRowsThatTieAreOrderedByPlace) {
     // Every site here is called once. By count they go by file, line and
     // column, not by name; by name, two calls of `same` go by file and line.
     const TempFile lib("b.scad", "function same(x) = x;\nfunction inner(x) = same(x);\n");
-    const TempFile src("a.scad", "use <" + lib.path.filename().generic_string() + ">\n"
-                                 "function zz(x) = x;\nfunction yy(x) = x;\n"
-                                 "a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n");
-    const TempFile out("a.stl", ""), report("a.csv", "");
-    const auto rows = [&](const std::string& sort) {
-        const CliRun r = cli({src.path.string(), "-o", out.path.string(), "--profile", report.path.string(),
-                              "--profile-format", "csv", "--profile-sort", sort});
-        EXPECT_EQ(r.status, 0) << r.err;
-        std::vector<std::string> v;
-        std::ifstream in(report.path);
-        for (std::string l; std::getline(in, l);) {
-            if (l.rfind("function,", 0) != 0) continue;
-            std::vector<std::string> cell;
-            std::istringstream ls(l);
-            for (std::string c; std::getline(ls, c, ',');) cell.push_back(c);
-            const bool inLib = cell[3].find("b.scad") != std::string::npos;
-            v.push_back(cell[1] + (inLib ? "@lib:" : "@main:") + cell[4]);
-        }
-        return v;
-    };
-    using S = std::vector<std::string>;
-    EXPECT_EQ(rows("calls"), (S{"zz@main:4", "yy@main:4", "inner@main:5", "same@main:6", "same@main:7", "same@lib:2"}));
-    EXPECT_EQ(rows("name"), (S{"inner@main:5", "same@main:6", "same@main:7", "same@lib:2", "yy@main:4", "zz@main:4"}));
+    const std::string code = "use <" + lib.path.filename().generic_string() + ">\n"
+                             "function zz(x) = x;\nfunction yy(x) = x;\n"
+                             "a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n";
+    EXPECT_EQ(functionRows(code, "calls"), (Rows{"zz@4", "yy@4", "inner@5", "same@6", "same@7", "same@lib2"}));
+    EXPECT_EQ(functionRows(code, "name"), (Rows{"inner@5", "same@6", "same@7", "same@lib2", "yy@4", "zz@4"}));
 }
+
+TEST(BcovCli, ProfileTimesThatTieAreOrderedByPlace) {
+    // A function called in tail position runs in its caller's time, so zz's and
+    // yy's own is exactly 0.
+    const std::string code = "function xx(x) = zz(x);\nfunction zz(x) = yy(x);\nfunction yy(x) = x;\ncube(xx(1));\n";
+    for (const char* sort : {"self", "cumulative"}) EXPECT_EQ(functionRows(code, sort), (Rows{"xx@4", "zz@1", "yy@2"})) << sort;
+}
+
+TEST(BcovCli, ProfileRowsAtOnePlaceAreOrderedByName) {
+    // Both calls of make(1)(2) start where it does.
+    const std::string code = "function make(a) = function(b) a + b;\ncube(make(1)(2));\n";
+    EXPECT_EQ(functionRows(code, "calls"), (Rows{"<function literal>@2", "make@2"}));
+}
+
+#ifndef _WIN32
+TEST(BcovCli, TheDebuggerAtATerminalRecallsEarlierCommands) {
+    // The program's own input and output become one end of a pseudo-terminal, and a thread types at the other.
+    const TempFile src("a.scad", "cube(1);\ncube(2);\n"), out("a.stl", "");
+    fs::remove(out.path);
+    const int far = posix_openpt(O_RDWR | O_NOCTTY);
+    ASSERT_GE(far, 0);
+    ASSERT_EQ(grantpt(far), 0);
+    ASSERT_EQ(unlockpt(far), 0);
+    const int near = open(ptsname(far), O_RDWR | O_NOCTTY);
+    ASSERT_GE(near, 0);
+    winsize size{};
+    size.ws_row = 24, size.ws_col = 80;
+    ASSERT_EQ(ioctl(near, TIOCSWINSZ, &size), 0);
+
+    std::string seen;
+    std::thread typist([&] {
+        size_t from = 0;
+        const auto read = [&] {
+            pollfd p{far, POLLIN, 0};
+            char buf[512];
+            const ssize_t n = poll(&p, 1, 10000) > 0 ? ::read(far, buf, sizeof buf) : -1;
+            if (n > 0) seen.append(buf, static_cast<size_t>(n));
+            return n > 0;
+        };
+        const auto answer = [&](const std::string& prompt, const std::string& keys) {
+            size_t at;
+            while ((at = seen.find(prompt, from)) == std::string::npos)
+                if (!read()) return;
+            from = at + prompt.size();
+            EXPECT_EQ(write(far, keys.data(), keys.size()), static_cast<ssize_t>(keys.size()));
+        };
+        const std::string prompt = "(scad-dbg) ";
+        answer(prompt, "break 2\r");
+        answer("Breakpoint set at", "");
+        answer(prompt, "\x1b[A\r");  // the up arrow
+        answer("Breakpoint set at", "");
+        answer(prompt, "quit\r");
+        while (read()) {
+        }
+        close(far);  // had an answer not come, this ends the input
+    });
+
+    const char* old = std::getenv("TERM");
+    const std::string term = old ? old : "";
+    setEnv("TERM", "xterm");
+    std::cout.flush();
+    const int in0 = dup(0), out1 = dup(1);
+    dup2(near, 0);
+    dup2(near, 1);
+    close(near);
+    std::cout << std::unitbuf;
+    std::ostringstream err;
+    const int status = runCli({src.path.string(), "-o", out.path.string(), "--debug"}, std::cin, std::cout, err);
+    std::cout << std::nounitbuf;
+    dup2(in0, 0);
+    dup2(out1, 1);
+    close(in0);
+    close(out1);
+    setEnv("TERM", term);
+    typist.join();
+
+    EXPECT_EQ(status, 0) << err.str();
+    const size_t first = seen.find("Breakpoint set at");
+    ASSERT_NE(first, std::string::npos) << seen;
+    EXPECT_NE(seen.find("Breakpoint set at", first + 1), std::string::npos) << seen;
+    EXPECT_FALSE(fs::exists(out.path));
+}
+#endif
