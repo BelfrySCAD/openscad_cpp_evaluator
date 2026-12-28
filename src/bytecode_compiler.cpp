@@ -13,6 +13,7 @@
 #include "openscad_cpp_parser/ast/vector_element.hpp"
 #include "openscad_cpp_parser/scope.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -378,9 +379,13 @@ public:
     // range [startPc, out.size()). Code compiled into a default's own
     // vector has no pc in bodyCode, so it gets none.
     void closeSlotRanges(int firstSlot, size_t startPc, const std::vector<Instruction>& out) {
+        closeSlotRanges(firstSlot, nextSlot_, startPc, out);
+    }
+    void closeSlotRanges(int firstSlot, int endSlot, size_t startPc, const std::vector<Instruction>& out) {
         if (&out != &chunk_.bodyCode) return;
         if (chunk_.slotRanges.size() < chunk_.slotNames.size()) chunk_.slotRanges.resize(chunk_.slotNames.size());
-        for (size_t i = static_cast<size_t>(firstSlot); i < chunk_.slotNames.size(); ++i) {
+        const size_t end = std::min(static_cast<size_t>(endSlot), chunk_.slotNames.size());
+        for (size_t i = static_cast<size_t>(firstSlot); i < end; ++i) {
             if (chunk_.slotNames[i].empty() || chunk_.slotRanges[i].start >= 0) continue;
             // From just after the slot is first stored, so a let variable
             // does not show (as undef) at its own assignment's stop. A
@@ -2116,6 +2121,7 @@ bool compileFunctionLike(CompiledChunk& chunk, const oscad::Scope* staticScope, 
         chunk.params.push_back(CompiledChunk::Param{p->name->name, slot, isDyn});
     }
     chunk.defaultCode.resize(params.size());
+    const int endOfParams = compiler.nextSlot();
 
     try {
         for (size_t i = 0; i < params.size(); ++i) {
@@ -2126,7 +2132,7 @@ bool compileFunctionLike(CompiledChunk& chunk, const oscad::Scope* staticScope, 
         }
         compiler.compileExpr(bodyExpr, chunk.bodyCode, bodyScope, /*tail=*/true);
         if (selfDecl) compiler.markStop(chunk.bodyCode, 0, bodyExpr); // a call's body-entry stop
-        compiler.closeSlotRanges(0, 0, chunk.bodyCode); // the parameters
+        compiler.closeSlotRanges(0, endOfParams, 0, chunk.bodyCode); // not the slots of the defaults, which follow
     } catch (const NotCompilable&) {
         return false;
     }

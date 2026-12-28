@@ -696,6 +696,28 @@ TEST(DebugHooksVm, ShowsCompiledLocalsWhileTheyAreInScope) {
               (std::map<std::string, std::string>{{"a", "1"}, {"b", "2"}, {"c", "3"}, {"i", "0"}}));
 }
 
+// A variable of a parameter's default is gone once the parameter is bound:
+// it used to show as undef for the whole of the function's body.
+TEST(DebugHooksVm, ADefaultsOwnVariableIsNotALocalOfTheFunction) {
+    std::vector<DebugFrame> frames;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                           const DebugFramesFn& getFrame) {
+        if (line == 1) frames = getFrame();
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    auto ast = parseSrc("function g(q) = q;\n"
+                        "function f(b = let(t = 5) t + 1) =\n  let(c = b) g(c) + 1;\ny = f();\n");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_GE(frames.size(), 2u);
+    EXPECT_EQ(fmtValue(frames[1].locals.at("b")), "6");
+    EXPECT_EQ(fmtValue(frames[1].locals.at("c")), "6");
+    EXPECT_FALSE(frames[1].locals.count("t"));
+}
+
 TEST(DebugHooksVm, EditingACompiledLocalWhilePausedChangesTheResult) {
     std::vector<std::string> echoes;
     DebugHooks hooks;
