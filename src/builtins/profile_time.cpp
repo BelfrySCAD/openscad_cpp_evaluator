@@ -39,10 +39,9 @@ CSGParams resolveProfileTime(Evaluator& ev, const oscad::ModularCall& node, Eval
 }
 
 void Evaluator::reportProfile(const CSGNode& node, double geometryMs, bool cached) {
-    if (!echoFn_ || node.node == nullptr) return;
-    auto it = node.params.find("label");
-    const std::string label = profileLabel(it == node.params.end() ? Value{} : it->second, node.node->position());
-    const double scriptMs = node.profileScriptMs < 0 ? 0.0 : node.profileScriptMs;
+    if (!echoFn_) return;
+    const std::string label = profileLabel(node.params.at("label"), node.node->position());
+    const double scriptMs = node.profileScriptMs;
     std::string msg = "PROFILE: " + label + ": ";
     if (geometryMs < 0) {
         msg += "script " + fmtMs(scriptMs) + " (no geometry built)";
@@ -62,7 +61,7 @@ void Evaluator::reportCachedProfiles(const CSGNode& node) {
     while (!stack.empty()) {
         const CSGNode& c = *stack.back();
         stack.pop_back();
-        if (c.isBuiltin && c.kind == "profile_time") reportProfile(c, 0.0, true);
+        if (c.kind == "profile_time") reportProfile(c, 0.0, true);
         for (auto it = c.children.rbegin(); it != c.children.rend(); ++it) stack.push_back(it->get());
     }
 }

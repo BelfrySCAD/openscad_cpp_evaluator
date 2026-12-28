@@ -95,17 +95,12 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies);
 // polyhedron(obj) / polygon(obj): a render()-expression result -- or any
 // object() carrying the same keys -- may stand in for the two separate list
 // arguments, so the round trip is `polyhedron(render() { ... })` rather than
-// `polyhedron(obj.vertices, obj.faces)`. Returns nullptr when `v` is not an
-// object or has no such key.
+// `polyhedron(obj.vertices, obj.faces)`. `v` must be an object (isObject);
+// returns nullptr when it has no such key.
 inline const Value* objectFieldOrNull(const Value& v, const std::string& key) {
-    const ObjectPtr* o = std::get_if<ObjectPtr>(&v);
-    if (!o || !*o) return nullptr;
-    return (*o)->find(key);
+    return std::get<ObjectPtr>(v)->find(key);
 }
-inline bool isObject(const Value& v) {
-    const ObjectPtr* o = std::get_if<ObjectPtr>(&v);
-    return o && *o;
-}
+inline bool isObject(const Value& v) { return std::holds_alternative<ObjectPtr>(v); }
 
 // manifold::ToString(Manifold::Error) only exists under MANIFOLD_DEBUG --
 // not enabled in this build -- so this mirrors it. Shared by import.cpp and
@@ -114,9 +109,8 @@ std::string manifoldErrorName(manifold::Manifold::Error e);
 std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBody>& bodies);
 manifold::CrossSection closeHairlines(const manifold::CrossSection& cs);
 
-// Merges a statement's bodies into one (3D union, else 2D union, else an
-// empty Manifold) -- defined in control.cpp (intersection_for's own
-// per-iteration combine step), reused by projection.cpp. Mirrors _combine.
+// Merges bodies, at least one and all of one dimension, into one (3D union,
+// else 2D union) -- defined in control.cpp. Mirrors _combine.
 ColoredBody combineBodies(const std::vector<ColoredBody>& bodies);
 
 // The 3 tag modifiers -- registered in generateDispatch() only (the

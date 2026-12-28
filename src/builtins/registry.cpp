@@ -1,5 +1,6 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
@@ -202,7 +203,9 @@ const std::vector<std::string>* builtinPositionalParams(const std::string& name)
 }
 
 void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ModularCall& call) {
-    if (const std::vector<std::string>* declared = builtinParamNames(ev.callName(call))) {
+    // Every builtin module has an entry; a new one without it goes unchecked.
+    const std::vector<std::string>* declared = builtinParamNames(ev.callName(call));
+    if (OSCAD_ALWAYS(declared)) {
         warnUnexpectedArgs(ev, *declared, call.arguments, builtinPositionalParams(call.name->name));
     }
 }

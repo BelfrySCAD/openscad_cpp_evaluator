@@ -36,7 +36,7 @@ BuiltinWrapParams computeColorParams(Evaluator& ev, const oscad::ModularCall& no
     if (const SharedString* s = std::get_if<SharedString>(&cArg)) {
         rgba = parseColor(*s);
         if (!rgba) ev.warn("Unable to parse color \"" + *s + "\"", &node.position());
-    } else if (const ListPtr* l = std::get_if<ListPtr>(&cArg); l && *l) {
+    } else if (const ListPtr* l = std::get_if<ListPtr>(&cArg)) {
         const auto& items = (*l)->items;
         std::array<double, 4> c{1.0, 1.0, 1.0, 1.0};
         for (size_t i = 0; i < 4; ++i) {
@@ -76,16 +76,11 @@ CSGParams resolveColor(Evaluator& ev, const oscad::ModularCall& node, EvalContex
 }
 
 namespace {
-
-} // namespace
-
-namespace {
 std::shared_ptr<const std::vector<ColoredBody>> recolorParts(const std::vector<ColoredBody>& parts,
                                                               const std::optional<std::array<float, 4>>& rgba) {
     std::vector<ColoredBody> out;
     for (ColoredBody part : parts) {
         part.color = rgba;
-        if (part.mergedFrom) part.mergedFrom = recolorParts(*part.mergedFrom, rgba);
         out.push_back(std::move(part));
     }
     return std::make_shared<const std::vector<ColoredBody>>(std::move(out));

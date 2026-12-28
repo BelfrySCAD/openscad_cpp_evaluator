@@ -21,6 +21,7 @@
 
 #include <manifold/manifold.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -72,8 +73,8 @@ Value objectOfPairs(std::vector<std::pair<std::string, Value>> items) {
 // someone actually wants prettier output.
 template <typename MeshT>
 void meshToVertsAndFaces(const MeshT& mesh, Value& vertsOut, Value& facesOut) {
-    const size_t numProp = mesh.numProp == 0 ? 3 : static_cast<size_t>(mesh.numProp);
-    const size_t numVert = numProp == 0 ? 0 : mesh.vertProperties.size() / numProp;
+    const size_t numProp = static_cast<size_t>(mesh.numProp);
+    const size_t numVert = mesh.vertProperties.size() / numProp;
 
     std::vector<std::array<double, 3>> raw;
     raw.reserve(numVert);
@@ -126,7 +127,7 @@ void meshToVertsAndFaces(const MeshT& mesh, Value& vertsOut, Value& facesOut) {
         }
         probe.triVerts.reserve(mesh.triVerts.size());
         for (uint32_t t : mesh.triVerts) {
-            probe.triVerts.push_back(t < remap.size() ? remap[t] : 0);
+            probe.triVerts.push_back(remap[t]);
         }
         if (!checkMesh(probe).manifold()) useWelded = false;
     }
@@ -137,17 +138,12 @@ void meshToVertsAndFaces(const MeshT& mesh, Value& vertsOut, Value& facesOut) {
     for (const auto& v : outVerts) verts.push_back(pointOf(v[0], v[1], v[2]));
 
     const auto index = [&](uint32_t v) -> double {
-        const uint32_t i = useWelded ? (v < remap.size() ? remap[v] : 0) : v;
-        return static_cast<double>(i);
+        return static_cast<double>(useWelded ? remap[v] : v);
     };
 
     std::vector<Value> faces;
     faces.reserve(mesh.triVerts.size() / 3);
     for (size_t t = 0; t + 2 < mesh.triVerts.size(); t += 3) {
-        if (mesh.triVerts[t] >= numVert || mesh.triVerts[t + 1] >= numVert ||
-            mesh.triVerts[t + 2] >= numVert) {
-            continue;
-        }
         // a, c, b -- see (1) above.
         faces.push_back(listOf({Value{index(mesh.triVerts[t + 0])},
                                 Value{index(mesh.triVerts[t + 2])},
@@ -220,7 +216,7 @@ Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::strin
     const Value first = args.empty() || args.front().first ? Value{} : args.front().second;
     const SharedString* name = std::get_if<SharedString>(&first);
     const ClosurePtr* closure = std::get_if<ClosurePtr>(&first);
-    const Closure* module = closure && *closure && (*closure)->isModule() ? closure->get() : nullptr;
+    const Closure* module = closure && (*closure)->isModule() ? closure->get() : nullptr;
     if (!name && !module) {
         warn("render_module(): the first argument must be a module or a module's name", where);
         return Value{};
@@ -229,7 +225,7 @@ Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::strin
     if (!lookupScope) lookupScope = ctx.scope;
     const oscad::ASTNode* declNode = module ? module->moduleDecl
                                    : lookupScope ? lookupScope->lookupModule(moduleName) : nullptr;
-    if (!declNode || declNode->kind() != oscad::NodeKind::ModuleDeclaration) {
+    if (!declNode) {
         // Built-in modules are not supported yet: a wrapper module covers them.
         warn("render_module(): no user-defined module named '" + moduleName + "'", where);
         return Value{};
@@ -328,16 +324,12 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
         meshToVertsAndFaces(*cb.rawMesh, verts, faces);
         warn("render(): result is not a closed solid; volume and genus are unavailable", &node.position());
         // Bounding box by hand: there is no Manifold to ask.
-        double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
-        bool any = false;
-        const size_t numProp = cb.rawMesh->numProp == 0 ? 3 : static_cast<size_t>(cb.rawMesh->numProp);
-        for (size_t i = 0; i + numProp <= cb.rawMesh->vertProperties.size(); i += numProp) {
-            for (int k = 0; k < 3; ++k) {
-                const double v = static_cast<double>(cb.rawMesh->vertProperties[i + static_cast<size_t>(k)]);
-                if (!any || v < lo[k]) lo[k] = v;
-                if (!any || v > hi[k]) hi[k] = v;
-            }
-            any = true;
+        // It has a vertex: with none it would have built, as nothing.
+        const std::vector<float>& xyz = cb.rawMesh->vertProperties;
+        double lo[3] = {xyz[0], xyz[1], xyz[2]}, hi[3] = {xyz[0], xyz[1], xyz[2]};
+        for (size_t i = 3; i < xyz.size(); ++i) {
+            lo[i % 3] = std::min<double>(lo[i % 3], xyz[i]);
+            hi[i % 3] = std::max<double>(hi[i % 3], xyz[i]);
         }
         return objectOfPairs({
             {"vertices", verts},
@@ -345,7 +337,7 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
             {"volume", Value{0.0}},
             {"area", Value{0.0}},
             {"genus", Value{}},
-            {"boundingbox", any ? listOf({pointOf(lo[0], lo[1], lo[2]), pointOf(hi[0], hi[1], hi[2])}) : Value{}},
+            {"boundingbox", listOf({pointOf(lo[0], lo[1], lo[2]), pointOf(hi[0], hi[1], hi[2])})},
             {"dim", Value{3.0}},
             {"vnf", listOf({verts, faces})},
         });
@@ -366,9 +358,7 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
         usable.push_back(b);
     }
     if (usable.empty()) {
-        if (firstError != manifold::Manifold::Error::NoError) {
-            warn("render(): " + manifoldErrorName(firstError) + "; nothing to measure", &node.position());
-        }
+        warn("render(): " + manifoldErrorName(firstError) + "; nothing to measure", &node.position());
         return emptyMeasurement();
     }
 
@@ -390,12 +380,11 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
         });
     }
 
-    if (!merged.body || merged.body->IsEmpty()) return emptyMeasurement();
+    if (merged.body->IsEmpty()) return emptyMeasurement();
     // A measurement of the solid, not of its parts: no wall left between two
     // that merely touch (see unionWelded).
     std::vector<manifold::Manifold> solids;
-    for (const ColoredBody& b : usable)
-        if (b.body) solids.push_back(*b.body);
+    for (const ColoredBody& b : usable) solids.push_back(*b.body);
     const manifold::Manifold solid = unionWelded(std::move(solids));
 
     // GetMeshGL64, not GetMeshGL: MeshGL is MeshGLP<float>, so a 100mm cube's

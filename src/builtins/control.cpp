@@ -72,14 +72,7 @@ ColoredBody combineBodies(const std::vector<ColoredBody>& bodies) {
         return cb;
     }
     std::vector<const ColoredBody*> sections;
-    for (const ColoredBody& b : bodies) {
-        if (b.section) sections.push_back(&b);
-    }
-    if (sections.empty()) {
-        ColoredBody cb;
-        cb.body = manifold::Manifold();
-        return cb;
-    }
+    for (const ColoredBody& b : bodies) sections.push_back(&b);
     manifold::CrossSection cs = *sections.front()->section;
     for (size_t i = 1; i < sections.size(); ++i) cs = cs + *sections[i]->section;
     ColoredBody cb;

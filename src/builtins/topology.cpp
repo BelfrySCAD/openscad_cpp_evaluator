@@ -1,5 +1,6 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/mesh_check.hpp"
@@ -39,11 +40,10 @@ CSGParams resolveHull(Evaluator& ev, const oscad::ModularCall& node, EvalContext
 // matching the reference's own `if bodies_3d: ... else: sections...`
 // either/or dispatch). background/highlight/show_only bodies pass through
 // untouched, same as union/difference/intersection.
-// Vertex positions out of a MeshGL, whatever else it carries per vertex.
-// Only the first three properties are the position; numProp may be larger.
+// Vertex positions out of a MeshGL, whatever else it carries per vertex:
+// the first three properties are the position; numProp may be larger.
 static void appendVertices(const manifold::MeshGL& mesh, std::vector<manifold::vec3>& out) {
     const size_t stride = mesh.numProp;
-    if (stride < 3) return;
     for (size_t i = 0; i + 2 < mesh.vertProperties.size(); i += stride)
         out.push_back({mesh.vertProperties[i], mesh.vertProperties[i + 1],
                        mesh.vertProperties[i + 2]});
@@ -73,7 +73,7 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
     // what the reference does not do.
     std::vector<manifold::vec3> loosePoints;
     for (const ColoredBody& c : split.displayOnly) {
-        if (c.rawMesh) appendVertices(*c.rawMesh, loosePoints);
+        appendVertices(*c.rawMesh, loosePoints);
     }
 
     std::optional<ColoredBody> hullResult;
@@ -99,15 +99,11 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
             hullResult = std::move(cb);
         } else {
             std::vector<manifold::CrossSection> sections;
-            for (const ColoredBody& c : split.foreground) {
-                if (c.section) sections.push_back(*c.section);
-            }
-            if (!sections.empty()) {
-                ColoredBody cb;
-                cb.section = manifold::CrossSection::Hull(sections);
-                cb.color = split.foreground.front().color;
-                hullResult = std::move(cb);
-            }
+            for (const ColoredBody& c : split.foreground) sections.push_back(*c.section);
+            ColoredBody cb;
+            cb.section = manifold::CrossSection::Hull(sections);
+            cb.color = split.foreground.front().color;
+            hullResult = std::move(cb);
         }
     }
 
@@ -243,10 +239,6 @@ std::vector<manifold::SimplePolygon> convexPieces(const manifold::CrossSection& 
         std::vector<manifold::vec2> flat;
         for (const manifold::SimplePolygon& ring : polys)
             flat.insert(flat.end(), ring.begin(), ring.end());
-        if (static_cast<size_t>(tri.x) >= flat.size() || static_cast<size_t>(tri.y) >= flat.size() ||
-            static_cast<size_t>(tri.z) >= flat.size()) {
-            continue;
-        }
         out.push_back({flat[tri.x], flat[tri.y], flat[tri.z]});
     }
     return out;
@@ -278,7 +270,6 @@ manifold::CrossSection minkowski2d(const manifold::CrossSection& a, const manifo
     std::vector<manifold::CrossSection> parts;
 
     for (const manifold::SimplePolygon& piece : convexPieces(b)) {
-        if (piece.size() < 3) continue;
         // Bring the piece onto the origin; the sum is shifted back after.
         manifold::vec2 shift = piece[0];
         manifold::SimplePolygon centred;
@@ -347,7 +338,7 @@ std::vector<ColoredBody> generateMinkowski(Evaluator& ev, const CSGParams&, cons
     std::vector<const ColoredBody*> sections2d;
     for (const ColoredBody& c : split.foreground) {
         if (c.body) bodies3d.push_back(&c);
-        else if (c.section) sections2d.push_back(&c);
+        else sections2d.push_back(&c);
     }
 
     std::vector<ColoredBody> passthrough;
@@ -524,7 +515,7 @@ std::vector<ColoredBody> generateSimplify(Evaluator& ev, const CSGParams& params
                 // array, which is an IndexError, not a wrong colour.
                 cb.triColors.reset();
             }
-        } else if (b.section) {
+        } else {
             double tol = explicitValue;
             if (!explicitTol) {
                 const manifold::Rect r = b.section->Bounds();
@@ -588,7 +579,7 @@ std::vector<ColoredBody> generateMeshRepair(Evaluator& ev, const CSGParams& para
         // Background/highlight geometry is a debugging aid, not part of the
         // model; repairing it would spend the pass and say nothing useful.
         // A 2D section has no mesh to repair either.
-        if (b.role != BodyRole::Normal || (!b.body && !b.rawMesh)) {
+        if (b.role != BodyRole::Normal || !b.body) {
             out.push_back(b);
             continue;
         }
@@ -635,7 +626,8 @@ std::vector<ColoredBody> generateMeshRepair(Evaluator& ev, const CSGParams& para
                         &node.position());
             }
         }
-        if (report.unfilledHoles) {
+        // repairMesh() walks no boundary loop of fewer than three edges.
+        if (OSCAD_NEVER(report.unfilledHoles)) {
             // The sub-3-edge boundary loop: a crack between two nearly
             // coincident vertices, with no fan to build. Only a coarser
             // weld closes it, so name the knob rather than just the count.
@@ -707,7 +699,7 @@ boundsFromEdge(const Value& field, const Value& edge) {
     std::vector<size_t> dims;
     for (const Value* cur = &field; dims.size() < 3;) {
         const ListPtr* l = std::get_if<ListPtr>(cur);
-        if (!l || !*l || (*l)->items.empty()) break;
+        if (!l || (*l)->items.empty()) break;
         dims.push_back((*l)->items.size());
         cur = &(*l)->items[0];
     }
@@ -715,7 +707,7 @@ boundsFromEdge(const Value& field, const Value& edge) {
     std::vector<double> step;
     if (const double* e = std::get_if<double>(&edge)) {
         step.assign(dims.size(), *e);
-    } else if (const ListPtr* l = std::get_if<ListPtr>(&edge); l && *l && (*l)->items.size() == dims.size()) {
+    } else if (const ListPtr* l = std::get_if<ListPtr>(&edge); l && (*l)->items.size() == dims.size()) {
         for (const Value& item : (*l)->items) {
             const double* d = std::get_if<double>(&item);
             if (!d) return std::nullopt;
@@ -743,17 +735,17 @@ struct ScalarField {
 // field[i][j][k] -> flat, checking it is a full rectangular block.
 std::optional<ScalarField> readField(const Value& val) {
     const ListPtr* xs = std::get_if<ListPtr>(&val);
-    if (!xs || !*xs || (*xs)->items.empty()) return std::nullopt;
+    if (!xs || (*xs)->items.empty()) return std::nullopt;
     ScalarField f;
     f.nx = (*xs)->items.size();
     for (size_t i = 0; i < f.nx; ++i) {
         const ListPtr* ys = std::get_if<ListPtr>(&(*xs)->items[i]);
-        if (!ys || !*ys || (*ys)->items.empty()) return std::nullopt;
+        if (!ys || (*ys)->items.empty()) return std::nullopt;
         if (i == 0) f.ny = (*ys)->items.size();
         else if ((*ys)->items.size() != f.ny) return std::nullopt;
         for (size_t j = 0; j < f.ny; ++j) {
             const ListPtr* zs = std::get_if<ListPtr>(&(*ys)->items[j]);
-            if (!zs || !*zs || (*zs)->items.empty()) return std::nullopt;
+            if (!zs || (*zs)->items.empty()) return std::nullopt;
             if (i == 0 && j == 0) {
                 f.nz = (*zs)->items.size();
                 // Shared rows make a huge field cheap to build.
@@ -775,13 +767,13 @@ std::optional<ScalarField> readField(const Value& val) {
 // field[i][j] -> rows of equal length. The 2D twin of readField.
 std::optional<std::vector<std::vector<double>>> readPlane(const Value& val) {
     const ListPtr* xs = std::get_if<ListPtr>(&val);
-    if (!xs || !*xs || (*xs)->items.empty()) return std::nullopt;
+    if (!xs || (*xs)->items.empty()) return std::nullopt;
     std::vector<std::vector<double>> out;
     out.reserve((*xs)->items.size());
     size_t ny = 0;
     for (size_t i = 0; i < (*xs)->items.size(); ++i) {
         const ListPtr* ys = std::get_if<ListPtr>(&(*xs)->items[i]);
-        if (!ys || !*ys || (*ys)->items.empty()) return std::nullopt;
+        if (!ys || (*ys)->items.empty()) return std::nullopt;
         if (i == 0) ny = (*ys)->items.size();
         else if ((*ys)->items.size() != ny) return std::nullopt;
         std::vector<double> row;
@@ -800,7 +792,7 @@ std::optional<std::vector<std::vector<double>>> readPlane(const Value& val) {
 // open-ended ranges as [isovalue, INF].
 std::optional<std::vector<double>> numbersOrInf(const Value& v) {
     const ListPtr* l = std::get_if<ListPtr>(&v);
-    if (!l || !*l) return std::nullopt;
+    if (!l) return std::nullopt;
     std::vector<double> out;
     out.reserve((*l)->items.size());
     for (const Value& item : (*l)->items) {
@@ -882,7 +874,7 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
     const auto lerpEdge = [&](size_t i0, size_t j0, size_t i1, size_t j1, size_t id) {
         if (pts.count(id)) return;
         const double a = g.at(i0, j0), b = g.at(i1, j1);
-        const double t = (a == b) ? 0.5 : a / (a - b);
+        const double t = a / (a - b);   // one is above 0 and the other is not
         pts[id] = manifold::vec2(g.ox + (static_cast<double>(i0) + t * (static_cast<double>(i1) - static_cast<double>(i0))) * g.dx,
                                   g.oy + (static_cast<double>(j0) + t * (static_cast<double>(j1) - static_cast<double>(j0))) * g.dy);
     };
@@ -908,7 +900,7 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
                 case 4:  case 11: mkR(); mkT(); add(eR, eT); break;
                 case 6:  case 9:  mkB(); mkT(); add(eB, eT); break;
                 case 8:  case 7:  mkT(); mkL(); add(eT, eL); break;
-                case 5: case 10: {
+                default: {   // 5 and 10
                     // Saddle: the centre decides which way the two contours
                     // pass. Without this the topology is a coin flip.
                     mkL(); mkB(); mkR(); mkT();
@@ -916,9 +908,7 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
                     const bool joinLB = (mask == 5) == (centre > 0);
                     if (joinLB) { add(eL, eB); add(eR, eT); }
                     else        { add(eL, eT); add(eB, eR); }
-                    break;
                 }
-                default: break;
             }
         }
     }
@@ -938,7 +928,6 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
         manifold::SimplePolygon loop;
         size_t cur = start, prev = SIZE_MAX;
         while (true) {
-            if (used.count(cur)) break;
             used.insert(cur);
             loop.push_back(pts[cur]);
             size_t next = SIZE_MAX;
@@ -949,7 +938,7 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
             prev = cur;
             cur = next;
         }
-        if (loop.size() >= 3) out.push_back(std::move(loop));
+        out.push_back(std::move(loop));
     }
     return out;
 }
@@ -1068,7 +1057,7 @@ manifold::MeshGL64 marchingCubes(const std::vector<double>& d, const size_t n[3]
                     if (used[s0]) continue;
                     int64_t loop[12];
                     int len = 0;
-                    for (int s = s0; s >= 0 && !used[s];) {
+                    for (int s = s0; s >= 0;) {
                         used[s] = true;
                         loop[len++] = segFrom[s];
                         const int64_t want = segTo[s];
@@ -1099,7 +1088,7 @@ manifold::MeshGL64 marchingCubes(const std::vector<double>& d, const size_t n[3]
                             tri(loop[1], loop[2], loop[3]);
                             tri(loop[1], loop[3], loop[0]);
                         }
-                    } else if (len > 4) {
+                    } else {
                         // A fan from one corner of a 5-7 sided, non-planar
                         // loop can fold; a fan from its centroid cannot.
                         double cx = 0, cy = 0, cz = 0;
@@ -1147,7 +1136,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     // field[i][j][k] depends on `bounds`, which is read below. Parsing it as
     // 3D here rejected every 2D grid before the 2D path ever ran.
     std::optional<ScalarField> field;
-    if (fieldFn && (!*fieldFn || (*fieldFn)->node == nullptr || (*fieldFn)->node->parameters.size() < 2)) {
+    if (fieldFn && ((*fieldFn)->node == nullptr || (*fieldFn)->node->parameters.size() < 2)) {
         ev.warn("levelset(): the field function needs function(x,y) for 2D or function(x,y,z) for 3D",
                 &node.position());
         return {};
@@ -1159,7 +1148,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     const ListPtr* bb = std::get_if<ListPtr>(&params.at("bounds"));
     std::optional<std::vector<double>> bLo, bHi;
     const bool noBounds = std::holds_alternative<std::monostate>(params.at("bounds"));
-    if (bb && *bb && (*bb)->items.size() == 2) {
+    if (bb && (*bb)->items.size() == 2) {
         bLo = numbersOrInf((*bb)->items[0]);
         bHi = numbersOrInf((*bb)->items[1]);
     } else if (noBounds && !fieldFn) {
@@ -1197,26 +1186,22 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     // own isovalue argument therefore gets BOSL2's own semantics with no
     // translation and no invert.
     //
-    // Same rule as linear_solve's b: an explicitly-undef argument is ABSENT,
-    // so a fixed-signature wrapper forwarding every parameter still works.
+    // Never undef: getArg() reads an explicitly-undef argument as absent.
     const Value& isoVal = params.at("isovalue");
     double isoLo = -std::numeric_limits<double>::infinity();
     double isoHi = 0.0;
-    if (!std::holds_alternative<std::monostate>(isoVal)) {
-        if (const double* isoArg = std::get_if<double>(&isoVal)) {
-            isoHi = *isoArg;
-        } else if (const std::optional<std::vector<double>> pair = numbersOrInf(isoVal);
-                    pair && pair->size() == 2) {
-            isoLo = (*pair)[0];
-            isoHi = (*pair)[1];
-            if (!(isoHi > isoLo)) {
-                ev.warn("levelset(): isovalue range must be increasing", &node.position());
-                return {};
-            }
-        } else {
-            ev.warn("levelset(): isovalue must be a number or a [low, high] range", &node.position());
+    if (const double* isoArg = std::get_if<double>(&isoVal)) {
+        isoHi = *isoArg;
+    } else if (const std::optional<std::vector<double>> pair = numbersOrInf(isoVal); pair && pair->size() == 2) {
+        isoLo = (*pair)[0];
+        isoHi = (*pair)[1];
+        if (!(isoHi > isoLo)) {
+            ev.warn("levelset(): isovalue range must be increasing", &node.position());
             return {};
         }
+    } else {
+        ev.warn("levelset(): isovalue must be a number or a [low, high] range", &node.position());
+        return {};
     }
     const bool invert = truthy(params.at("invert"));
 
@@ -1269,11 +1254,6 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
 
     // ---- 2D: sample onto a padded grid, contour it, hand to CrossSection.
     if (is2d) {
-        if (field) {
-            ev.warn("levelset(): a 2D field must be field[i][j]; a 3D array was given",
-                    &node.position());
-            return {};
-        }
         const double x0 = (*bLo)[0], y0 = (*bLo)[1];
         const double wx = (*bHi)[0] - x0, wy = (*bHi)[1] - y0;
         double ex = edgeVec ? edgeV[0] : edge, ey = edgeVec ? edgeV[1] : edge;
@@ -1425,15 +1405,15 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         const size_t n[3] = {f.nx, f.ny, f.nz};
         for (int a = 0; a < 3; ++a) {
             g[a] = (pos[a] - origin[a]) / spacing[a];
-            if (g[a] < 0.0) g[a] = 0.0;
             const double maxg = static_cast<double>(n[a] - 1);
             if (g[a] > maxg) g[a] = maxg;
             i0[a] = static_cast<size_t>(g[a]);
             if (i0[a] > n[a] - 2) i0[a] = n[a] - 2;
             t[a] = g[a] - static_cast<double>(i0[a]);
         }
-        // Clamped, though every grid node lies inside the block: the
-        // floating-point position of the last node can land a hair past it.
+        // Clamped at the far end, though every grid node lies inside the
+        // block: the floating-point position of the last node can land a hair
+        // past it. None lands before origin, which each is counted from.
 
         double acc = 0.0;
         for (int c = 0; c < 8; ++c) {

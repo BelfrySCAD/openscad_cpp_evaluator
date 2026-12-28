@@ -977,7 +977,7 @@ grep for `ponytail:`.
   boolean ops — `splitByRole`/`RoleSplit` (background/highlight/show_only splitting, declared in
   `builtins.hpp`, used by `topology.cpp`'s hull/minkowski too) and `toCrossSection` (unions every 2D
   child into one `CrossSection`, used by `extrude.cpp`/`roof.cpp`); `control.cpp` hosts
-  `combineBodies` (3D-union-else-2D-union-else-empty, `intersection_for`'s own per-iteration combine
+  `combineBodies` (3D-union-else-2D-union, `intersection_for`'s own per-iteration combine
   step, reused by `extrude.cpp`'s `projection()`). `booleans.cpp`'s `generateCsg` also calls
   `attachTriColors` (a local helper, same file) on a real 3D boolean-merge result before returning:
   recovers each triangle's real originating color from `Evaluator::idToColor` (populated by

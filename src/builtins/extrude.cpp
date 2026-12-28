@@ -152,7 +152,7 @@ BuiltinWrapParams computeLinearExtrudeParams(Evaluator& ev, const oscad::Modular
     // A list of exactly `size` finite numbers.
     const auto finiteNumbers = [&](const Value& v, size_t size) -> std::optional<std::vector<double>> {
         const ListPtr* list = std::get_if<ListPtr>(&v);
-        if (!list || !*list || (*list)->items.size() != size) return std::nullopt;
+        if (!list || (*list)->items.size() != size) return std::nullopt;
         std::vector<double> out;
         for (size_t i = 0; i < size; ++i) {
             const std::optional<double> d = finiteNumber((*list)->items[i]);

@@ -196,15 +196,14 @@ Mat4 multmatrixMatrix(const CallArgs& args) {
 }
 
 // The row-major 4x4 matrix translate/rotate/scale/mirror/multmatrix
-// applies (`name` is the module), with its argument warnings. Identity for
-// any other name.
+// applies (`name` is the module, one of those five), with its argument
+// warnings.
 Mat4 transformMatrix(Evaluator& ev, const std::string& name, const CallArgs& args, const oscad::Position* where) {
     if (name == "translate") return translateMatrix(ev, args, where);
     if (name == "scale") return scaleMatrix(ev, args, where);
     if (name == "mirror") return mirrorMatrix(ev, args, where);
     if (name == "rotate") return rotateMatrix(ev, args, where);
-    if (name == "multmatrix") return multmatrixMatrix(args);
-    return identity4();
+    return multmatrixMatrix(args);
 }
 
 // The affine part of a row-major 4x4, as Manifold's column-major 3x4.
@@ -249,13 +248,10 @@ bool preservesXYPlane(const manifold::mat3x4& m) {
            m[2].x == 0.0 && m[2].y == 0.0;
 }
 
-// Applies `m` to a raw mesh's vertex POSITIONS in place. Any further
-// per-vertex properties (normals and the like) are left alone: nothing
-// reads them off a display-only body, which is drawn from its triangles.
+// Applies `m` to a raw mesh's vertices in place. They are bare positions,
+// three numbers each (see Evaluator::tagDisplayOnly's callers).
 void transformMeshInPlace(manifold::MeshGL& mesh, const manifold::mat3x4& m) {
-    const uint32_t stride = mesh.numProp;
-    if (stride < 3) return;
-    for (size_t i = 0; i + 2 < mesh.vertProperties.size(); i += stride) {
+    for (size_t i = 0; i < mesh.vertProperties.size(); i += 3) {
         const double x = mesh.vertProperties[i];
         const double y = mesh.vertProperties[i + 1];
         const double z = mesh.vertProperties[i + 2];
@@ -377,8 +373,7 @@ std::shared_ptr<const std::vector<ColoredBody>> transformParts(const std::vector
                                                                 const manifold::mat3x4& m) {
     std::vector<ColoredBody> out;
     for (ColoredBody part : parts) {
-        if (part.body) part.body = part.body->Transform(m);
-        if (part.mergedFrom) part.mergedFrom = transformParts(*part.mergedFrom, m);
+        part.body = part.body->Transform(m);
         out.push_back(std::move(part));
     }
     return std::make_shared<const std::vector<ColoredBody>>(std::move(out));
@@ -402,7 +397,7 @@ std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& param
                 if (!projectSectionXform(b)) ev.warn(kZeroScale2dWarning, nullptr);
                 const manifold::vec2 k = resizeScale2d(b.section->Bounds(), ns, autoAxes);
                 b.section = b.section->Scale(k);
-            } else if (b.body) {
+            } else {
                 const manifold::vec3 k = resizeScale3d(b.body->BoundingBox(), ns, autoAxes);
                 b.body = b.body->Scale(k);
                 if (b.mergedFrom) {
@@ -446,7 +441,7 @@ std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& param
             } else {
                 b.sectionXform = compose3x4(m, b.sectionXform);
             }
-        } else if (b.body) {
+        } else {
             b.body = b.body->Transform(m);
             // A display-only body's real geometry is its raw triangles --
             // the Manifold above is empty and moving it moves nothing.
