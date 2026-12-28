@@ -14,6 +14,7 @@
 // is set for the whole generate below -- see its doc comment for what that
 // suppresses and why the geometry cache stays on.
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include "builtins/builtins.hpp"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -127,7 +129,7 @@ void meshToVertsAndFaces(const MeshT& mesh, Value& vertsOut, Value& facesOut) {
         }
         probe.triVerts.reserve(mesh.triVerts.size());
         for (uint32_t t : mesh.triVerts) {
-            probe.triVerts.push_back(remap[t]);
+            probe.triVerts.push_back(OSCAD_ALWAYS(t < remap.size()) ? remap[t] : 0);   // a mesh names its own vertices
         }
         if (!checkMesh(probe).manifold()) useWelded = false;
     }
@@ -144,6 +146,9 @@ void meshToVertsAndFaces(const MeshT& mesh, Value& vertsOut, Value& facesOut) {
     std::vector<Value> faces;
     faces.reserve(mesh.triVerts.size() / 3);
     for (size_t t = 0; t + 2 < mesh.triVerts.size(); t += 3) {
+        if (OSCAD_NEVER(mesh.triVerts[t] >= numVert || mesh.triVerts[t + 1] >= numVert ||
+                        mesh.triVerts[t + 2] >= numVert))
+            continue;   // as above
         // a, c, b -- see (1) above.
         faces.push_back(listOf({Value{index(mesh.triVerts[t + 0])},
                                 Value{index(mesh.triVerts[t + 2])},
@@ -225,7 +230,8 @@ Value Evaluator::evalRenderModule(std::vector<std::pair<std::optional<std::strin
     if (!lookupScope) lookupScope = ctx.scope;
     const oscad::ASTNode* declNode = module ? module->moduleDecl
                                    : lookupScope ? lookupScope->lookupModule(moduleName) : nullptr;
-    if (!declNode) {
+    // A module scope holds nothing but declarations of modules.
+    if (!declNode || OSCAD_NEVER(declNode->kind() != oscad::NodeKind::ModuleDeclaration)) {
         // Built-in modules are not supported yet: a wrapper module covers them.
         warn("render_module(): no user-defined module named '" + moduleName + "'", where);
         return Value{};
@@ -324,10 +330,10 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
         meshToVertsAndFaces(*cb.rawMesh, verts, faces);
         warn("render(): result is not a closed solid; volume and genus are unavailable", &node.position());
         // Bounding box by hand: there is no Manifold to ask.
-        // It has a vertex: with none it would have built, as nothing.
         const std::vector<float>& xyz = cb.rawMesh->vertProperties;
-        double lo[3] = {xyz[0], xyz[1], xyz[2]}, hi[3] = {xyz[0], xyz[1], xyz[2]};
-        for (size_t i = 3; i < xyz.size(); ++i) {
+        constexpr double kInf = std::numeric_limits<double>::infinity();
+        double lo[3] = {kInf, kInf, kInf}, hi[3] = {-kInf, -kInf, -kInf};
+        for (size_t i = 0; i < xyz.size(); ++i) {
             lo[i % 3] = std::min<double>(lo[i % 3], xyz[i]);
             hi[i % 3] = std::max<double>(hi[i % 3], xyz[i]);
         }
@@ -380,11 +386,13 @@ Value Evaluator::measureCsgSubtree(std::vector<std::unique_ptr<CSGNode>> sub, co
         });
     }
 
-    if (merged.body->IsEmpty()) return emptyMeasurement();
+    // Neither a section nor a body is a merge of nothing; `usable` is not empty.
+    if (OSCAD_NEVER(!merged.body) || merged.body->IsEmpty()) return emptyMeasurement();
     // A measurement of the solid, not of its parts: no wall left between two
     // that merely touch (see unionWelded).
     std::vector<manifold::Manifold> solids;
-    for (const ColoredBody& b : usable) solids.push_back(*b.body);
+    for (const ColoredBody& b : usable)
+        if (OSCAD_ALWAYS(b.body)) solids.push_back(*b.body);   // resolved to one dimension
     const manifold::Manifold solid = unionWelded(std::move(solids));
 
     // GetMeshGL64, not GetMeshGL: MeshGL is MeshGLP<float>, so a 100mm cube's

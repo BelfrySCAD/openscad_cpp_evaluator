@@ -219,6 +219,7 @@ namespace {
 // live color-theme changes for uncolored geometry, same as before this
 // existed. Mirrors _attach_tri_colors.
 void attachTriColors(Evaluator& ev, ColoredBody& cb) {
+    if (OSCAD_NEVER(!cb.body)) return;   // only asked of a 3D result
     const manifold::MeshGL mesh = cb.body->GetMeshGL();
     const std::vector<uint32_t>& runIds = mesh.runOriginalID;
     const std::vector<uint32_t>& runIdx = mesh.runIndex;
@@ -282,6 +283,7 @@ std::vector<uint32_t> runIdsOf(const ColoredBody& b) {
 manifold::Manifold finishKeepMinuend(Evaluator& ev, std::vector<KeepPart>& parts) {
     std::optional<manifold::Manifold> out;
     for (KeepPart& part : parts) {
+        if (OSCAD_NEVER(!part.body.body)) continue;   // made from 3D operands only
         // MeshGL64: rebuilt below, and float32 would move every vertex.
         manifold::MeshGL64 mesh = part.body.body->GetMeshGL64();
         if (mesh.triVerts.empty()) continue;
@@ -360,7 +362,7 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
                                       const oscad::ASTNode&) {
     const SharedString& op = std::get<SharedString>(params.at("op"));
     const auto& groupSizes = std::get<ListPtr>(params.at("group_sizes"))->items;
-    // One bool per entry of groupSizes, each.
+    // One bool per entry of groupSizes, each: resolveCsg() fills all three together.
     const ListItems& emptyIsAGroup = std::get<ListPtr>(params.at("empty_is_a_group"))->items;
     const ListItems& backgroundStmt = std::get<ListPtr>(params.at("background_stmt"))->items;
 
@@ -411,7 +413,8 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
         // the group node the reference builds for it regardless. Without
         // this, `intersection(){ X; if (crop) Y; }` -- BOSL2's hirth()
         // among others -- came out empty whenever the condition was false.
-        if (size == 0 && !std::get<bool>(emptyIsAGroup[thisStmt])) continue;
+        if (size == 0 && !(OSCAD_ALWAYS(thisStmt < emptyIsAGroup.size()) && std::get<bool>(emptyIsAGroup[thisStmt])))
+            continue;
 
         RoleSplit split = splitByRole(stmtBodies);
         // A `%` statement is scenery, not an operand: OpenSCAD leaves it out
@@ -422,7 +425,7 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
         // module or union() holding nothing but `%` is still an (empty)
         // operand there.
         allBg.insert(allBg.end(), split.background.begin(), split.background.end());
-        if (std::get<bool>(backgroundStmt[thisStmt])) continue;
+        if (OSCAD_ALWAYS(thisStmt < backgroundStmt.size()) && std::get<bool>(backgroundStmt[thisStmt])) continue;
         allHi.insert(allHi.end(), split.highlight.begin(), split.highlight.end());
         allSo.insert(allSo.end(), split.showOnly.begin(), split.showOnly.end());
         allDo.insert(allDo.end(), split.displayOnly.begin(), split.displayOnly.end());

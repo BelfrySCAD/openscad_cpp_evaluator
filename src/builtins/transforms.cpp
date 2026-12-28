@@ -1,5 +1,7 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
+
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
@@ -251,7 +253,7 @@ bool preservesXYPlane(const manifold::mat3x4& m) {
 // Applies `m` to a raw mesh's vertices in place. They are bare positions,
 // three numbers each (see Evaluator::tagDisplayOnly's callers).
 void transformMeshInPlace(manifold::MeshGL& mesh, const manifold::mat3x4& m) {
-    for (size_t i = 0; i < mesh.vertProperties.size(); i += 3) {
+    for (size_t i = 0; i + 2 < mesh.vertProperties.size(); i += 3) {
         const double x = mesh.vertProperties[i];
         const double y = mesh.vertProperties[i + 1];
         const double z = mesh.vertProperties[i + 2];
@@ -373,7 +375,7 @@ std::shared_ptr<const std::vector<ColoredBody>> transformParts(const std::vector
                                                                 const manifold::mat3x4& m) {
     std::vector<ColoredBody> out;
     for (ColoredBody part : parts) {
-        part.body = part.body->Transform(m);
+        if (OSCAD_ALWAYS(part.body)) part.body = part.body->Transform(m);   // see unionParts: 3D only
         out.push_back(std::move(part));
     }
     return std::make_shared<const std::vector<ColoredBody>>(std::move(out));
@@ -397,7 +399,7 @@ std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& param
                 if (!projectSectionXform(b)) ev.warn(kZeroScale2dWarning, nullptr);
                 const manifold::vec2 k = resizeScale2d(b.section->Bounds(), ns, autoAxes);
                 b.section = b.section->Scale(k);
-            } else {
+            } else if (OSCAD_ALWAYS(b.body)) {   // every body has one of the two
                 const manifold::vec3 k = resizeScale3d(b.body->BoundingBox(), ns, autoAxes);
                 b.body = b.body->Scale(k);
                 if (b.mergedFrom) {
@@ -441,7 +443,7 @@ std::vector<ColoredBody> generateTransform(Evaluator& ev, const CSGParams& param
             } else {
                 b.sectionXform = compose3x4(m, b.sectionXform);
             }
-        } else {
+        } else if (OSCAD_ALWAYS(b.body)) {   // every body has one of the two
             b.body = b.body->Transform(m);
             // A display-only body's real geometry is its raw triangles --
             // the Manifold above is empty and moving it moves nothing.

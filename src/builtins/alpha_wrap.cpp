@@ -391,7 +391,7 @@ private:
                 }
             }
         }
-        hint_ = made[0];
+        if (OSCAD_ALWAYS(!made.empty())) hint_ = made[0];   // a cavity has a boundary
         return made;
     }
 
@@ -408,6 +408,7 @@ private:
         const V3 fc = a + o;
         const double fr2 = dot(o, o);
         const int nb = C.n[f];
+        if (OSCAD_NEVER(nb < 0)) return fr2;   // pushGatesOf() has looked
         V3 c1 = C.cc, dir = cells_[nb].cc - c1;
         const double s = dot(fc - c1, dir) / std::max(dot(dir, dir), 1e-300);
         if (s >= 0 && s <= 1) return fr2;
@@ -490,7 +491,8 @@ bool Wrapper::run(V3 lo, V3 hi) {
         const Cell& C = cells_[g.cell];
         if (!C.alive || C.gen != g.gen) continue;
         const int into = C.n[g.face];
-        if (cells_[into].outside) continue;
+        // A gate is queued only onto a neighbour, and a new one is a new gen.
+        if (OSCAD_NEVER(into < 0) || cells_[into].outside) continue;
         V3 sp;
         if (steinerPoint(g.cell, into, sp)) {
             if (++steiner_ > kMaxSteinerPoints) return false;

@@ -44,6 +44,7 @@ CSGParams resolveHull(Evaluator& ev, const oscad::ModularCall& node, EvalContext
 // the first three properties are the position; numProp may be larger.
 static void appendVertices(const manifold::MeshGL& mesh, std::vector<manifold::vec3>& out) {
     const size_t stride = mesh.numProp;
+    if (OSCAD_NEVER(stride < 3)) return;   // Manifold's own meshes, and tagDisplayOnly()'s
     for (size_t i = 0; i + 2 < mesh.vertProperties.size(); i += stride)
         out.push_back({mesh.vertProperties[i], mesh.vertProperties[i + 1],
                        mesh.vertProperties[i + 2]});
@@ -73,7 +74,7 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
     // what the reference does not do.
     std::vector<manifold::vec3> loosePoints;
     for (const ColoredBody& c : split.displayOnly) {
-        appendVertices(*c.rawMesh, loosePoints);
+        if (OSCAD_ALWAYS(c.rawMesh)) appendVertices(*c.rawMesh, loosePoints);   // what makes it display-only
     }
 
     std::optional<ColoredBody> hullResult;
@@ -99,7 +100,8 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
             hullResult = std::move(cb);
         } else {
             std::vector<manifold::CrossSection> sections;
-            for (const ColoredBody& c : split.foreground) sections.push_back(*c.section);
+            for (const ColoredBody& c : split.foreground)
+                if (OSCAD_ALWAYS(c.section)) sections.push_back(*c.section);   // no body, so a section
             ColoredBody cb;
             cb.section = manifold::CrossSection::Hull(sections);
             cb.color = split.foreground.front().color;
@@ -239,6 +241,10 @@ std::vector<manifold::SimplePolygon> convexPieces(const manifold::CrossSection& 
         std::vector<manifold::vec2> flat;
         for (const manifold::SimplePolygon& ring : polys)
             flat.insert(flat.end(), ring.begin(), ring.end());
+        // Triangulate() indexes the points it was given.
+        if (OSCAD_NEVER(static_cast<size_t>(tri.x) >= flat.size() || static_cast<size_t>(tri.y) >= flat.size() ||
+                        static_cast<size_t>(tri.z) >= flat.size()))
+            continue;
         out.push_back({flat[tri.x], flat[tri.y], flat[tri.z]});
     }
     return out;
@@ -270,6 +276,7 @@ manifold::CrossSection minkowski2d(const manifold::CrossSection& a, const manifo
     std::vector<manifold::CrossSection> parts;
 
     for (const manifold::SimplePolygon& piece : convexPieces(b)) {
+        if (OSCAD_NEVER(piece.empty())) continue;   // triangles, or one whole ring
         // Bring the piece onto the origin; the sum is shifted back after.
         manifold::vec2 shift = piece[0];
         manifold::SimplePolygon centred;
@@ -338,7 +345,7 @@ std::vector<ColoredBody> generateMinkowski(Evaluator& ev, const CSGParams&, cons
     std::vector<const ColoredBody*> sections2d;
     for (const ColoredBody& c : split.foreground) {
         if (c.body) bodies3d.push_back(&c);
-        else sections2d.push_back(&c);
+        else if (OSCAD_ALWAYS(c.section)) sections2d.push_back(&c);   // every body has one of the two
     }
 
     std::vector<ColoredBody> passthrough;
@@ -515,7 +522,7 @@ std::vector<ColoredBody> generateSimplify(Evaluator& ev, const CSGParams& params
                 // array, which is an IndexError, not a wrong colour.
                 cb.triColors.reset();
             }
-        } else {
+        } else if (OSCAD_ALWAYS(b.section)) {   // every body has one of the two
             double tol = explicitValue;
             if (!explicitTol) {
                 const manifold::Rect r = b.section->Bounds();
@@ -927,7 +934,7 @@ manifold::Polygons marchingSquares(const Contours2d& g) {
         if (used.count(start)) continue;
         manifold::SimplePolygon loop;
         size_t cur = start, prev = SIZE_MAX;
-        while (true) {
+        while (OSCAD_ALWAYS(!used.count(cur))) {   // `next` is picked from the unused
             used.insert(cur);
             loop.push_back(pts[cur]);
             size_t next = SIZE_MAX;
@@ -1057,7 +1064,8 @@ manifold::MeshGL64 marchingCubes(const std::vector<double>& d, const size_t n[3]
                     if (used[s0]) continue;
                     int64_t loop[12];
                     int len = 0;
-                    for (int s = s0; s >= 0;) {
+                    // The next segment is looked for among the unused.
+                    for (int s = s0; s >= 0 && OSCAD_ALWAYS(!used[s]);) {
                         used[s] = true;
                         loop[len++] = segFrom[s];
                         const int64_t want = segTo[s];
@@ -1405,15 +1413,15 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         const size_t n[3] = {f.nx, f.ny, f.nz};
         for (int a = 0; a < 3; ++a) {
             g[a] = (pos[a] - origin[a]) / spacing[a];
+            if (OSCAD_NEVER(g[a] < 0.0)) g[a] = 0.0;   // every node is counted from origin
             const double maxg = static_cast<double>(n[a] - 1);
             if (g[a] > maxg) g[a] = maxg;
             i0[a] = static_cast<size_t>(g[a]);
             if (i0[a] > n[a] - 2) i0[a] = n[a] - 2;
             t[a] = g[a] - static_cast<double>(i0[a]);
         }
-        // Clamped at the far end, though every grid node lies inside the
-        // block: the floating-point position of the last node can land a hair
-        // past it. None lands before origin, which each is counted from.
+        // Clamped, though every grid node lies inside the block: the
+        // floating-point position of the last node can land a hair past it.
 
         double acc = 0.0;
         for (int c = 0; c < 8; ++c) {

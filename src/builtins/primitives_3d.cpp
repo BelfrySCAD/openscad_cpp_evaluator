@@ -110,6 +110,8 @@ template <typename M>
 std::string describeEdge(const M& mesh, std::pair<uint32_t, uint32_t> edge) {
     auto point = [&](uint32_t v) {
         const size_t base = static_cast<size_t>(v) * 3;
+        // resolvePolyhedron() has dropped every face naming a vertex there is not.
+        if (OSCAD_NEVER(base + 2 >= mesh.vertProperties.size())) return std::string("?");
         return "[" + formatNumber(static_cast<double>(mesh.vertProperties[base])) + ", " +
                formatNumber(static_cast<double>(mesh.vertProperties[base + 1])) + ", " +
                formatNumber(static_cast<double>(mesh.vertProperties[base + 2])) + "]";

@@ -1,5 +1,7 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
+
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
@@ -72,7 +74,14 @@ ColoredBody combineBodies(const std::vector<ColoredBody>& bodies) {
         return cb;
     }
     std::vector<const ColoredBody*> sections;
-    for (const ColoredBody& b : bodies) sections.push_back(&b);
+    // Every body has one of the two, and no caller passes none at all.
+    for (const ColoredBody& b : bodies)
+        if (OSCAD_ALWAYS(b.section)) sections.push_back(&b);
+    if (OSCAD_NEVER(sections.empty())) {
+        ColoredBody cb;
+        cb.body = manifold::Manifold();
+        return cb;
+    }
     manifold::CrossSection cs = *sections.front()->section;
     for (size_t i = 1; i < sections.size(); ++i) cs = cs + *sections[i]->section;
     ColoredBody cb;
