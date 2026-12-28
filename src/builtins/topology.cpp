@@ -633,14 +633,11 @@ std::vector<ColoredBody> generateMeshRepair(Evaluator& ev, const CSGParams& para
                         &node.position());
             }
         }
-        // repairMesh() walks no boundary loop of fewer than three edges.
-        if (OSCAD_NEVER(report.unfilledHoles)) {
-            // The sub-3-edge boundary loop: a crack between two nearly
-            // coincident vertices, with no fan to build. Only a coarser
-            // weld closes it, so name the knob rather than just the count.
+        // No tolerance closes these, so say what is in the way instead.
+        if (report.unfilledHoles) {
             ev.warn("mesh_repair: " + std::to_string(report.unfilledHoles) +
-                        " hole(s) left open -- a crack too narrow to fill needs a"
-                        " larger tolerance to weld shut instead",
+                        " hole(s) left open -- its rim runs into an edge with three or more faces, "
+                        "or the faces cannot be wound one way",
                     &node.position());
         }
         out.push_back(std::move(cb));

@@ -55,7 +55,7 @@ for f in json.loads(out)["data"][0]["files"]:
     for (l, c, l2, c2), (t, fl) in sorted(seen.items()):
         cond = (src[l - 1][c - 1 : c2 - 1] if l == l2 else src[l - 1][c - 1 :] + " ...").strip()
         # Constants have one outcome. (Marks are in always.hpp's expansions, except a negated one.)
-        if cond in ("true", "false") or cond.startswith(("!OSCAD_ALWAYS(", "!OSCAD_NEVER(")):
+        if cond.strip("()") in ("true", "false") or cond.startswith(("!OSCAD_ALWAYS(", "!OSCAD_NEVER(")):
             continue
         count += 2
         if not (t and fl):

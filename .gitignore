@@ -9,3 +9,4 @@ __pycache__/
 build-tbb/
 build-wasm/
 .DS_Store
+*.profraw
