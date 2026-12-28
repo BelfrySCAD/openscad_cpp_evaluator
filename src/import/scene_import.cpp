@@ -28,6 +28,7 @@
 #include "openscad_cpp_evaluator/mesh_import.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 #include "import_limits.hpp"
 
@@ -426,7 +427,7 @@ using VNodePtr = std::shared_ptr<VNode>;
 
 struct VField {
     std::vector<std::string> scalars;
-    std::vector<VNodePtr> nodes;
+    std::vector<VNodePtr> nodes;  // none null: the parser drops a NULL, and a USE of one
 };
 
 struct VNode {
@@ -526,7 +527,6 @@ private:
     }
 
     static bool isValueToken(const std::string& t) {
-        if (t.empty()) return false;
         const char c = t[0];
         return std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.' || c == '"' ||
                t == "TRUE" || t == "FALSE";
@@ -597,7 +597,7 @@ public:
     // USE shares a node, so the scene is a DAG that can repeat a subtree at
     // every level, and run deeper than the file nests.
     void walk(const VNodePtr& n, const Mat& m, int depth = 0) {
-        if (!n) return;
+        if (OSCAD_NEVER(!n)) return;  // see VField::nodes
         if (depth > kMaxImportDepth) throwImportTooDeep("VRML");
         if (++visits_ > kMaxImportElements || out.tris.size() > kMaxImportElements) throwImportTooLarge("VRML");
         if (protos.count(n->type)) {
@@ -649,7 +649,7 @@ private:
         if (g.type == "IndexedFaceSet") {
             std::vector<double> pts;
             for (const auto& c : kids(g, "coord")) {
-                if (c) pts = nums(*c, "point");
+                if (OSCAD_ALWAYS(c)) pts = nums(*c, "point");  // see VField::nodes
             }
             bool ccw = true;
             if (auto it = g.fields.find("ccw"); it != g.fields.end() && !it->second.scalars.empty())
