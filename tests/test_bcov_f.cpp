@@ -4,6 +4,7 @@
 #include "test_helpers.hpp"
 
 #include "../src/builtins/builtins.hpp"
+#include "openscad_cpp_evaluator/offset3d.hpp"
 #include "openscad_cpp_evaluator/segments.hpp"
 
 #include <cmath>
@@ -770,6 +771,133 @@ TEST(BcovOffset3D, ARoundedCavityGrowsByTheFacetedBall) {
     const double cavity = 64 + 16 * 3 * 2 + 4 * 3 * oct + ball;
     EXPECT_NEAR(draw("offset(r=-1, $fn=8) difference() { cube(20, center=true); cube(4, center=true); }").volume,
                 18 * 18 * 18 - cavity, 1e-3);
+}
+
+namespace {
+
+using manifold::Manifold;
+using manifold::vec3;
+
+Manifold slab(vec3 lo, vec3 hi) { return Manifold::Cube(hi - lo).Translate(lo); }
+
+Manifold tetra(vec3 a, vec3 b, vec3 c, vec3 d) {
+    manifold::MeshGL64 g;
+    g.numProp = 3;
+    for (const vec3& p : {a, b, c, d}) g.vertProperties.insert(g.vertProperties.end(), {p.x, p.y, p.z});
+    g.triVerts = {0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3};
+    return Manifold(g);
+}
+
+// Each vertex moved by up to 2e along each axis, no two neighbours alike.
+Manifold shaken(const Manifold& m, double e, int step) {
+    return m.Warp([=](vec3& v) {
+        const long q = std::lround(12 * v.x) * step + std::lround(12 * v.y) * (step + 7) +
+                       std::lround(12 * v.z) * (step + 31) + 1000003;
+        v += vec3(double(q % 5 - 2), double(q / 5 % 5 - 2), double(q / 25 % 5 - 2)) * e;
+    });
+}
+
+} // namespace
+
+TEST(BcovOffset3D, ASliverBesideACubeIsGoneWhenBothShrink) {
+    // A tetrahedron from a hair to 0.002 thick beside a cube of side 2, which
+    // is all that can be left.
+    const Manifold cube = slab({3, 0, -1}, {5, 2, 1});
+    for (const auto& [mode, d] : {std::pair{Offset3DMode::Delta, 0.5}, {Offset3DMode::Delta, 1.0},
+                                  {Offset3DMode::Delta, 1.5}, {Offset3DMode::Chamfer, 1.0}})
+        for (const double g : {-4e-9, -5e-4, -4e-5, -4e-11, -2e-3, -1e-8, 3e-7}) {
+            const Manifold both = cube + tetra({0, 0, 0}, {4, 0, 0}, {2, g, 0}, {1, 1, 3});
+            EXPECT_NEAR(offset3d(both, -d, mode, 6).Volume(), std::pow(std::max(0.0, 2 - 2 * d), 3), 1e-3)
+                << g << " by " << d;
+        }
+    // And one lying flat, whose corner is 1e-11 over the opposite face.
+    const Manifold flat = cube + tetra({0, 0, 0}, {4, 0, 0}, {0, 4, 0}, {1, 1, 1e-11});
+    EXPECT_NEAR(offset3d(flat, -0.1, Offset3DMode::Delta, 5).Volume(), 1.8 * 1.8 * 1.8, 1e-3);
+}
+
+TEST(BcovOffset3D, ASheetGrowsToASlabCutOffAtItsEdges) {
+    // A triangle of area 8 and next to no thickness, its rim cut flat.
+    for (const double g : {1e-7, 1e-8, 1e-9}) {
+        const Manifold sheet = tetra({0, 0, 0}, {4, 0, 0}, {0, 4, 0}, {1, 1, g});
+        EXPECT_NEAR(offset3d(sheet, 0.75, Offset3DMode::Chamfer, 3).Volume(), 8 * 1.5, 1e-4) << g;
+    }
+}
+
+TEST(BcovOffset3D, FacesShakenByAHairOffsetAsFlatOnes) {
+    // A regular tetrahedron, of inradius 1/sqrt(3): its miter is itself scaled.
+    const double r = 1 / std::sqrt(3.0);
+    EXPECT_NEAR(offset3d(shaken(Manifold::Tetrahedron().Refine(3), 1e-7, 7), 0.75, Offset3DMode::Delta, 4).Volume(),
+                8.0 / 3 * std::pow((r + 0.75) / r, 3), 1e-3);
+    // Walls 1 thick, with a window through them, are gone at 1.5.
+    const Manifold window = slab({0, 0, 0}, {4, 4, 4}) - slab({1, -1, 1}, {3, 5, 3});
+    EXPECT_TRUE(offset3d(shaken(window.Refine(3), 1e-7, 6), -1.5, Offset3DMode::Delta, 6).IsEmpty());
+}
+
+TEST(BcovOffset3D, OnlyThePillarsRootIsLeftOfAPlateAsThickAsTheBall) {
+    // $fn=4 makes the ball an octahedron of radius 0.5. Its middle fits a plate
+    // 1 thick in one plane only, and a 1 by 1 pillar on one line; where they
+    // join it has a pyramid of base 1 by 1 and height 0.5 to move in.
+    const Manifold m = slab({0, 0, 0}, {4, 4, 1}) + slab({1, 1, 0}, {2, 2, 3});
+    for (const Manifold& s : {m, shaken(m.Refine(2), 1e-8, 8), shaken(m.Refine(4), 1e-8, 4)})
+        EXPECT_NEAR(offset3d(s, -0.5, Offset3DMode::Round, 4).Volume(), 1.0 / 6, 1e-5);
+}
+
+TEST(BcovOffset3D, AConeCutAHairOffItsAxisIsGoneWhenItShrinksPastItsMiddle) {
+    // A six-sided cone, with two pieces cut out along planes 3e-11 off its middle.
+    const Manifold cut = slab({-5, -5, 0}, {5, 0, 6}).Rotate(0, 0, -45);
+    const double w = 3e-11 / std::sqrt(2.0);
+    const Manifold cone = Manifold::Cylinder(3, 2, 0, 6) - cut.Translate({w, 0, 2}) -
+                          cut.Translate({w, 0, 0}).Rotate(0, 270, 0);
+    EXPECT_TRUE(offset3d(cone, -2, Offset3DMode::Delta, 5).IsEmpty());
+}
+
+TEST(BcovOffset3D, BoxesThatNearlyMeetLeaveNothingThinnerThanTheOffset) {
+    // No part of it is 2 thick; its boxes miss each other's faces by 1e-10 to 1e-6.
+    const Manifold m = slab({3, 1, 3}, {6, 3, 7}) + slab({3, 3, 0}, {4, 6, 4 - 1e-10}) -
+                       slab({3 + 2e-9, 3, 3}, {6 + 2e-9, 6, 6 + 2e-8}) - slab({4, 1, 4}, {7, 5 + 1e-6, 8});
+    EXPECT_NEAR(offset3d(m, -1 + 2e-9, Offset3DMode::Chamfer, 8).Volume(), 0, 1e-6);
+}
+
+TEST(BcovOffset3D, ACavityInTheNotchOfAnotherIsNotInsideIt) {
+    // An L-shaped cavity, a second one in the L's notch and a loose block in the L.
+    const Manifold m = slab({0, 0, 0}, {12, 12, 8}) - slab({1.5, 1.5, 1.5}, {10.5, 4, 6.5}) -
+                       slab({1.5, 1.5, 1.5}, {4, 10.5, 6.5}) - slab({7.5, 7.5, 2.5}, {9.5, 9.5, 5.5});
+    EXPECT_NEAR(offset3d(m, 0.5, Offset3DMode::Delta, 8).Volume(), 13 * 13 * 9 - 21.75 * 4 - 2, 1e-4);
+    const Manifold loose = m + slab({2.2, 2.2, 2.2}, {3.2, 3.2, 5});
+    EXPECT_NEAR(offset3d(loose, -0.25, Offset3DMode::Delta, 8).Volume(),
+                11.5 * 11.5 * 7.5 - 48 * 5.5 - 2.5 * 2.5 * 3.5 + 0.5 * 0.5 * 2.3, 1e-4);
+}
+
+TEST(BcovOffset3D, ASolidOfNoVolumeHasNoOffset) {
+    const Manifold flat = Manifold::Hull({{2, 6, 0}, {2, 0, 0}, {4, 6, 4}, {2, 2, 0}});
+    const Manifold thin = Manifold::Hull({{6, 0, 4}, {4e-15, 0, 0}, {0, 0, 0}, {2, 6, -4e-15}});
+    for (const Offset3DMode mode : {Offset3DMode::Round, Offset3DMode::Delta, Offset3DMode::Chamfer}) {
+        EXPECT_TRUE(offset3d(flat, -3, mode, 3).IsEmpty());
+        EXPECT_TRUE(offset3d(thin, -1, mode, 8).IsEmpty());
+        if (mode != Offset3DMode::Round) EXPECT_TRUE(offset3d(thin, 1, mode, 8).IsEmpty());
+        EXPECT_TRUE(offset3d(Manifold(), 1, mode, 8).IsEmpty());
+    }
+}
+
+TEST(BcovOffset3D, ASpeckHasNothingLeftWhenItShrinks) {
+    // The squares of its edges' lengths are below the smallest number.
+    for (const double a : {1e-12, 1e-150}) {
+        const Manifold cube = Manifold::Cube(vec3(a));
+        const Manifold notched = cube - Manifold::Cube(vec3(a / 2));
+        for (const Offset3DMode mode : {Offset3DMode::Round, Offset3DMode::Delta, Offset3DMode::Chamfer}) {
+            EXPECT_TRUE(offset3d(cube, -1, mode, 6).IsEmpty()) << a;
+            EXPECT_TRUE(offset3d(notched, -1, mode, 6).IsEmpty()) << a;
+        }
+    }
+}
+
+TEST(BcovOffset3D, ASliversLongMiterLeavesTheCubeBesideItWhole) {
+    // The sliver's edges are 1e-8 sharp and run out hundreds of thousands of
+    // units; the cube's own offset must still be in the result.
+    const Manifold cube = slab({3, 0, -1}, {5, 2, 1});
+    const Manifold got = offset3d(cube + tetra({0, 0, 0}, {2e-8, 0, 0}, {0, 4, 0}, {1, 1, 3}), 1.5, Offset3DMode::Delta, 3);
+    EXPECT_EQ(got.Status(), Manifold::Error::NoError);
+    EXPECT_LT((slab({1.5, -1.5, -2.5}, {6.5, 3.5, 2.5}) - got).Volume(), 0.01);
 }
 
 TEST(BcovOffset3D, ASolidThinnerThanTheOffsetIsGone) {
