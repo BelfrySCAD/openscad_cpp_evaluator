@@ -201,22 +201,15 @@ suite on the Python side) — basic operations, all four precedence orderings, n
 fraction-truncation cases, the `1 << 32 << 32 == 0` overflow-wraparound case, and every undef/warning
 case (out-of-range shift, non-numeric operand). All pass on both ports.
 
-**`roof()`'s real algorithm, corrected mid-Phase-6**: this was originally ported from the Python
-reference's own simplified approach (a self-rolled single-contour straight-skeleton "Tier 1" +
-an SDF/`Manifold::LevelSet` approximation "Tier 2" fallback for anything else), which itself
-deliberately avoids CGAL. Prompted by the user pointing at real OpenSCAD's own source
-(`openscad/src/geometry/roof_ss.cc`/`roof_vd.cc`), it turned out real OpenSCAD's **default**
-`method="voronoi"` isn't a straight skeleton at all — it's a `boost::polygon::voronoi_diagram`
-(Fortune's sweep line) segment-Voronoi-diagram construction, which handles holes/multi-contour input
-natively and exactly; only the *non-default* `method="straight"` uses CGAL. Given the user wanted to
-avoid CGAL, and research confirmed hand-rolling a general straight skeleton is a well-documented hard
-problem (the original Felkel & Obdržálek paper CGAL's own implementation is based on was itself
-flawed and needed years of fixes — see the SoCG 2020 paper "On Implementing Straight Skeletons:
-Challenges and Experiences"), `roof.cpp` was rewritten from scratch as a close port of
-`roof_vd.cc`'s `voronoi_diagram_roof`/`vd_inner_faces`/`discretize_arc` (CGAL/Eigen/Clipper2Lib
-swapped for `manifold::vec2` arithmetic and `manifold::Triangulate`), on top of Boost.Polygon's
-Voronoi builder (fetched as just `boostorg/polygon` + `boostorg/config`, confirmed to need nothing
-else from Boost). **`method="straight"` is its own construction** (`StraightSkeletonRoof` in
+**`roof()` is written from a behaviour specification, not from OpenSCAD's source.** The first version
+followed OpenSCAD's `roof_vd.cc` closely; OpenSCAD is GPL and this project MIT, so that code was removed
+(`a433a18`, 2026-10-07) and the roof rewritten clean-room (`c442df5`). **Do not read OpenSCAD's roof source
+to work on it**: compare with the program's output. The default `method="voronoi"` (`RoofBuilder` in
+`roof.cpp`) is the surface whose height is the distance to the outline's nearest boundary point, built from
+Boost.Polygon's Voronoi diagram of the outline's edges (fetched as just `boostorg/polygon` +
+`boostorg/config`; nothing else of Boost is needed): one planar 45-degree facet per edge's cell, a fan of
+triangles per reflex corner's cone, its parabolic edges split by `$fa`/`$fs`. Holes and separate pieces need
+no special case. **`method="straight"` is its own construction** (`StraightSkeletonRoof` in
 `roof.cpp`), a true straight-skeleton roof written from the literature (Aichholzer et al. 1995;
 Felkel & Obdržálek 1998's event-driven wavefront) and the reference binary's black-box output --
 no CGAL, and no OpenSCAD roof source read. It simulates the shrinking wavefront event by event
@@ -247,7 +240,7 @@ that the warning followed the children). **Verified independently**, not just "i
 distance-transform grid search over a square-frame-with-a-hole test case found the same ridge height
 (≈1.756) this implementation produces — the Python reference's own SDF fallback gets this case
 measurably wrong (≈1.5, ~15% low) since it was never more than a documented approximation for
-exactly this shape of input. See `roof.cpp`'s own file header comment for the full rationale.
+exactly this shape of input.
 
 **Known gap closed in Phase 6, worth remembering going forward**: the CLI (`tools/cli/main.cpp`) had
 silently written STL bytes to *any* output path regardless of its extension since Phase 2 — passing
@@ -1244,21 +1237,13 @@ grep for `ponytail:`.
   since `offset`'s own radius argument is already known at resolve time). A 3D child takes
   `offset3d()` instead (`## offset() in 3D`): the foreground solids are unioned and offset as one,
   `join` round/miter/square selecting r/delta/chamfer, and the result tagged as generated.
-- `src/builtins/roof.cpp` — `roof()`: the default `method="voronoi"` built on Boost.Polygon's
-  segment Voronoi diagram (see the `roof()` note above for the full story of why this replaced an
-  earlier straight-skeleton approximation mid-Phase-6), and `method="straight"`'s straight-skeleton
-  wavefront simulation (`StraightSkeletonRoof`, same note). `voronoiRoof` scales the merged cross-section's polygons into signed
-  32-bit integer coordinates (`chooseScale`, headroom below 2^31 for Boost.Polygon's own internal
-  robustness margin), constructs the Voronoi diagram over the resulting segments, walks it
-  (`vdInnerFaces`, discretizing parabolic point-vs-segment bisector edges via `discretizeArc`) to get
-  the roof surface as small polygon faces with a per-vertex height, then triangulates both those
-  faces and the flat floor via `manifold::Triangulate` (handles holes/multi-contour natively — no
-  hand-rolled ear-clipping in this file). The floor and every roof face are built from the *same*
-  scaled-then-divided-back-by-`scale` coordinates specifically so their shared boundary vertices land
-  on bit-identical doubles (a real subtlety ported faithfully from `roof_vd.cc`'s own comment on this
-  — skip it and the mesh comes out non-manifold at the seam). Self-contained 2D geometry math here
-  (`dot2`/`len2`/`norm2`, the parabola-canonical-frame rotation in `discretizeArc`) exists nowhere
-  else in this codebase.
+- `src/builtins/roof.cpp` — `roof()` (see the `roof()` note above): `RoofBuilder` for the default
+  `method="voronoi"`, `StraightSkeletonRoof` for `method="straight"`, and `roofOver`, which welds the
+  outline, runs either and retries. `gridContours` snaps the merged cross-section to a power-of-two grid of
+  at most 2^30 steps to the largest coordinate, since Boost's builder takes integers. Both build a
+  `RoofMesh`, which triangulates the floor and the facets with `manifold::TriangulateIdx`. The Voronoi roof
+  keeps one vertex per distinct (x, y), computed once and reused by every face that meets it, so its mesh
+  closes without a tolerance; the straight one merges the points of events that all but coincide.
 - `include/openscad_cpp_evaluator/export.hpp`, `src/export.cpp` — the writers for all thirteen
   formats `exportExtensions()` lists: 3MF, AMF, CSG (`src/export_csg.cpp`), DXF, PDF, STL, OBJ, OFF, PLY, POV, SVG, VRML, X3D (3MF via
   `zip_stored.hpp`'s `writeDeflateZip`). **`exportExtensions()` is the one source of truth for
