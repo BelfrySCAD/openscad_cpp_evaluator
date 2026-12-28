@@ -796,6 +796,16 @@ TEST(ListComprehension, ZeroStepRangeIterationYieldsNothing) {
     EXPECT_TRUE(std::get<ListPtr>(varValue(r, "x"))->items.empty());
 }
 
+// Checked against OpenSCAD: a zero step makes an empty range, equal to any
+// other, only when it starts past its end.
+TEST(ExprEvalComparison, ZeroStepRangeIsEmptyOnlyWhenItStartsPastItsEnd) {
+    std::string captured;
+    runScript("echo([0:0:5] == [5:1:0], [0:0:0] == [5:1:0], [5:0:0] == [5:1:0], [0:0:5] == [0:0:5],\n"
+              "     [0:0:5] == [1:0:6], [0:0:1/0] == [0:0:1/0], [0:0:0] == [0:0:0]);",
+              [&](const std::string& msg) { captured = msg; });
+    EXPECT_EQ(captured, "ECHO: false, false, true, true, false, true, true");
+}
+
 TEST(Echo, FormatsZeroStepRangeValue) {
     std::string captured;
     runScript("echo([1:0:5]);", [&](const std::string& msg) { captured = msg; });
