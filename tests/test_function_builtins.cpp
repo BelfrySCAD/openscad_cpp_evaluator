@@ -689,6 +689,17 @@ TEST(BuiltinArgDiagnostics, OrdRejectsInvalidUtf8) {
     EXPECT_DOUBLE_EQ(asNum(evalSrc("ord(\"\xF4\x8F\xBF\xBF\")", ev)), 1114111.0);
 }
 
+TEST(BuiltinArgDiagnostics, HasKeyCountsItsArguments) {
+    for (const auto& [args, found] : std::vector<std::pair<std::string, std::string>>{
+             {"", "0"}, {"object(a=1)", "1"}, {"object(a=1), \"a\", \"b\"", "3"}}) {
+        EXPECT_EQ(builtinWarnings("has_key(" + args + ")"),
+                  (std::vector<std::string>{
+                      "WARNING: has_key() number of parameters does not match: expected 2, found " + found}));
+        Evaluator ev;
+        EXPECT_TRUE(isUndef(evalSrc("has_key(" + args + ")", ev)));
+    }
+}
+
 TEST(BuiltinArgDiagnostics, HasKeyRejectsANonStringKeyAsUndef) {
     // This answered `false` before, which reads as "the key isn't there"
     // rather than "that isn't a key".

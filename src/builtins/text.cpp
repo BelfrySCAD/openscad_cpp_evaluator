@@ -31,14 +31,35 @@ std::string asStringOr(const Value& v, const std::string& fallback) {
 }
 } // namespace
 
+Value textArg(Evaluator& ev, const CallArgs& args, std::optional<int> pos, const char* name, bool number,
+              const char* caller, const oscad::Position* where) {
+    Value v = getArg(args, pos, name);
+    if (std::holds_alternative<std::monostate>(v) ||
+        (number ? std::holds_alternative<double>(v) : std::holds_alternative<SharedString>(v)))
+        return v;
+    ev.warn(std::string(caller) + "(..., " + name + "=" + fmtValue(v) + ") Invalid type: expected " +
+                (number ? "number" : "string") + ", found " + oscTypeName(v),
+            where);
+    return Value{};
+}
+
+double textSpacingArg(Evaluator& ev, const CallArgs& args, std::optional<int> pos, const char* caller,
+                      const oscad::Position* where) {
+    const Value v = textArg(ev, args, pos, "spacing", true, caller, where);
+    const double* d = std::get_if<double>(&v);
+    return d ? *d : 1.0;
+}
+
 double textSizeArg(Evaluator& ev, const CallArgs& args, std::optional<int> sizePos, std::optional<int> emPos,
                    const char* caller, const oscad::Position* where) {
-    const Value em = getArg(args, emPos, "em");
-    const Value size = getArg(args, sizePos, "size");
-    if (std::holds_alternative<std::monostate>(em)) {
+    const Value size = textArg(ev, args, sizePos, "size", true, caller, where);
+    const Value em = textArg(ev, args, emPos, "em", true, caller, where);
+    // Whether each was given at all: an `em` of the wrong type is 0, a `size`
+    // of the wrong type the default.
+    if (std::holds_alternative<std::monostate>(getArg(args, emPos, "em"))) {
         return std::holds_alternative<std::monostate>(size) ? 10.0 : toDoubleLenient(size);
     }
-    if (!std::holds_alternative<std::monostate>(size)) {
+    if (!std::holds_alternative<std::monostate>(getArg(args, sizePos, "size"))) {
         ev.warn(std::string(caller) + ": \"size\" ignored when \"em\" is set", where);
     }
     return toDoubleLenient(em) * 72.0 / 100.0;
@@ -46,15 +67,13 @@ double textSizeArg(Evaluator& ev, const CallArgs& args, std::optional<int> sizeP
 
 CSGParams resolveText(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
-    const Value textArg = getArg(args, 0, "text", Value{std::string("")});
-    // A non-string draws nothing, with the reference's warning; undef is
-    // silent.
-    if (!std::holds_alternative<SharedString>(textArg) && !std::holds_alternative<std::monostate>(textArg))
-        ev.warn("text(..., text=" + fmtValue(textArg) + ") Invalid type: expected string, found " + oscTypeName(textArg),
-                &node.position());
-    const std::string text = asStringOr(textArg, "");
+    const auto str = [&](std::optional<int> at, const char* name) {
+        return textArg(ev, args, at, name, false, "text", &node.position());
+    };
     // em is name-only, like everything after font here.
     const double size = textSizeArg(ev, args, 1, std::nullopt, "text", &node.position());
+    const std::string text = asStringOr(str(0, "text"), "");  // a non-string draws nothing
+    const double spacing = textSpacingArg(ev, args, std::nullopt, "text", &node.position());
     // font is POSITIONAL, at index 2: `text("Hi", 10, "Liberation Sans")`
     // is how people write it and how the reference reads it -- measured
     // against the 2026.02.01 binary, whose bounding box for the
@@ -66,14 +85,13 @@ CSGParams resolveText(Evaluator& ev, const oscad::ModularCall& node, EvalContext
     // centred there, while halign="center" is. text() and textmetrics()
     // genuinely differ here -- textmetrics takes all nine positionally --
     // so neither can be assumed from the other.
-    const std::string fontSpec = asStringOr(getArg(args, 2, "font", Value{std::string("")}), "");
-    const std::string halign = asStringOr(getArg(args, std::nullopt, "halign", Value{std::string("default")}), "default");
-    const std::string valign = asStringOr(getArg(args, std::nullopt, "valign", Value{std::string("default")}), "default");
-    const double spacing = toDoubleLenient(getArg(args, std::nullopt, "spacing", Value{1.0}));
+    const std::string fontSpec = asStringOr(str(2, "font"), "");
     ShapeOptions shape;
-    shape.direction = asStringOr(getArg(args, std::nullopt, "direction", Value{std::string("")}), "");
-    shape.language = asStringOr(getArg(args, std::nullopt, "language", Value{std::string("")}), "");
-    shape.script = asStringOr(getArg(args, std::nullopt, "script", Value{std::string("")}), "");
+    shape.direction = asStringOr(str(std::nullopt, "direction"), "");
+    shape.language = asStringOr(str(std::nullopt, "language"), "");
+    shape.script = asStringOr(str(std::nullopt, "script"), "");
+    const std::string halign = asStringOr(str(std::nullopt, "halign"), "default");
+    const std::string valign = asStringOr(str(std::nullopt, "valign"), "default");
 
     // A spec fontconfig cannot parse (an unknown property, a weight it
     // cannot read) draws nothing, with the reference's warning (#1161).
