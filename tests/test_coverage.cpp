@@ -106,6 +106,21 @@ TEST(Coverage, BodiesForModulesFunctionsAndLiterals) {
     EXPECT_EQ(hits(r, 4, CoverageKind::Body), 2);
 }
 
+TEST(Coverage, ModuleLiteralsAreBodies) {
+    const CoverageResult r = cover(
+        "a = object(m = module() { cube(1); });\n"          // 1  called
+        "b = module(x = true ? 1 : 2) { sphere(x); };\n"    // 2  never called
+        "a.m();\n");
+    EXPECT_EQ(hits(r, 1, CoverageKind::Body), 1);
+    EXPECT_EQ(hits(r, 2, CoverageKind::Body), 0);
+    EXPECT_EQ(count(r, CoverageKind::Body), 2u);
+    EXPECT_EQ(count(r, CoverageKind::Branch), 2u) << "the ternary in the second one's default";
+    std::vector<std::uint32_t> statements;
+    for (const CoverageSpan& s : r.spans)
+        if (s.kind == CoverageKind::Statement) statements.push_back(s.hits);
+    EXPECT_EQ(statements, (std::vector<std::uint32_t>{1, 1, 1, 0, 1})) << "a, its cube, b, its sphere, the call";
+}
+
 TEST(Coverage, ComprehensionArms) {
     const CoverageResult r = cover(
         "a = [for (i = [0:3]) if (i % 2 == 0) i else -i];\n"   // both arms

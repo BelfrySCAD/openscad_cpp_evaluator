@@ -277,6 +277,9 @@ private:
                 expr(*f.body);
                 break;
             }
+            case NodeKind::ModuleLiteral:
+                statement(*static_cast<const oscad::ModuleLiteral&>(e).decl, false, true);
+                break;
             case NodeKind::RenderExpression: {
                 auto& r = static_cast<const oscad::RenderExpression&>(e);
                 args(r.arguments);

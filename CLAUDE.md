@@ -1906,7 +1906,7 @@ re-summarised. Bindings: `Evaluator(coverage=True)` → `ev.coverage_result`, a 
   `render()` children). A modifier (`%`/`#`/`!`/`*`) is the statement; the call it wraps is
   not one of its own. The first statement of an if/else arm carries `arm=true`.
 - **branch** — a ternary arm, a comprehension if/else arm, the right operand of `&&`/`||`.
-- **body** — a function, module or function-literal declaration: was it ever entered?
+- **body** — a function or module declaration, or a literal of either: was it ever entered?
 
 Hits are recorded at deliberate points, once per execution: `Op::Cover` (emitted per
 statement by `compileOneStatement` and at every arm, only when the Evaluator was built with
