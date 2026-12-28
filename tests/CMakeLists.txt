@@ -62,6 +62,11 @@ add_executable(oscad_eval_tests
   test_bcov_a.cpp
   test_bcov_b.cpp
   test_bcov_c.cpp
+  test_bcov_d.cpp
+  test_bcov_e.cpp
+  test_bcov_f.cpp
+  test_bcov_g.cpp
+  test_bcov_h.cpp
 )
 # oscad_cli_lib PUBLIC-links openscad_cpp_evaluator, so naming it here too
 # put the archive on the link line twice ("ld: warning: ignoring duplicate
