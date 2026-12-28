@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/export.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
 #include "openscad_cpp_evaluator/css_colors.hpp"
@@ -391,7 +392,7 @@ std::vector<std::string> checkExportBodies(const std::vector<ColoredBody>& bodie
         ++n;
         if (!b.body || b.body->IsEmpty()) continue;
         const MeshDiagnosis d = checkMesh(b.body->GetMeshGL());
-        if (d.ok()) continue;
+        if (OSCAD_ALWAYS(d.ok())) continue;  // Manifold keeps every solid closed; one it cannot is empty
         out.push_back("part " + std::to_string(n) + " is not a closed manifold solid -- "
                       + d.summary());
     }
@@ -2117,7 +2118,8 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
     if (isMultiObject(ext)) {
         // These keep the parts as separate objects, so each is checked on
         // its own -- that is what the file contains.
-        for (std::string& w : checkExportBodies(bodies)) warnings.push_back(std::move(w));
+        const std::vector<std::string> bad = checkExportBodies(bodies);
+        if (OSCAD_NEVER(!bad.empty())) warnings.insert(warnings.end(), bad.begin(), bad.end());  // see there
         std::vector<int> openParts;
         const std::vector<ExportObject> objects =
             splitBodiesForExport(bodies, &openParts, opts.splitComponents, opts.splitColors);

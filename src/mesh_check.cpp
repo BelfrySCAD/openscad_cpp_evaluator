@@ -88,6 +88,28 @@ size_t countUnwelded(const M& m) {
     return extra;
 }
 
+// The mesh with each vertex once. Where the values beyond a position differ
+// across an edge, as normals do at a corner, Manifold writes a copy of the
+// vertex for each and says in mergeFromVert which vertex it is a copy of.
+template <typename M>
+M joinCopies(const M& m) {
+    const size_t n = vertCount(m);
+    std::vector<size_t> copyOf(n);
+    for (size_t v = 0; v < n; ++v) copyOf[v] = v;
+    for (size_t k = 0; k < std::min(m.mergeFromVert.size(), m.mergeToVert.size()); ++k)
+        if (m.mergeFromVert[k] < n) copyOf[m.mergeFromVert[k]] = m.mergeToVert[k];
+    M out;
+    out.numProp = 3;
+    std::vector<size_t> index(n, n);   // n: no such vertex
+    for (size_t v = 0; v < n; ++v) {
+        if (copyOf[v] != v) continue;
+        index[v] = vertCount(out);
+        for (int i = 0; i < 3; ++i) out.vertProperties.push_back(m.vertProperties[v * strideOf(m) + i]);
+    }
+    for (const auto v : m.triVerts) out.triVerts.push_back(v < n && copyOf[v] < n ? index[copyOf[v]] : n);
+    return out;
+}
+
 // The faces around `v`, as (prev, next) pairs on the opposite edge. The link
 // is one cycle when following those pairs from any starting corner visits
 // all of them; more than one walk means the surface pinches at v.
@@ -188,6 +210,7 @@ std::string MeshDiagnosis::summary() const {
 
 template <typename M>
 MeshDiagnosis checkMesh(const M& mesh) {
+    if (!mesh.mergeFromVert.empty()) return checkMesh(joinCopies(mesh));
     MeshDiagnosis d;
     const size_t tris = triCount(mesh);
     const size_t nVerts = vertCount(mesh);

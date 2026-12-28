@@ -741,6 +741,34 @@ TEST(BcovMeshCheck, AFaceNamingAVertexThatDoesNotExistIsReported) {
     }
 }
 
+TEST(BcovMeshCheck, CopiesOfAVertexThatManifoldNamesAreOneVertex) {
+    // A cube with normals has three copies of each corner, one for each face there.
+    const manifold::Manifold cube = manifold::Manifold::Cube({1, 1, 1}).CalculateNormals(0);
+    manifold::MeshGL64 mesh = cube.GetMeshGL64();
+    ASSERT_EQ(mesh.NumVert(), 24u);
+    EXPECT_EQ(checkMesh(mesh).summary(), "");
+    EXPECT_EQ(checkMesh(cube.GetMeshGL()).summary(), "");
+    EXPECT_TRUE(checkExportBodies({solid(cube)}).empty());
+    // A hole is still a hole, and a copy of nothing is a missing vertex.
+    manifold::MeshGL64 open = mesh;
+    open.triVerts.resize(open.triVerts.size() - 3);
+    EXPECT_EQ(checkMesh(open).summary(), "3 boundary edges");
+    const uint64_t corner = mesh.mergeFromVert[0];
+    const size_t faces = static_cast<size_t>(std::count(mesh.triVerts.begin(), mesh.triVerts.end(), corner));
+    for (const uint64_t nowhere : {uint64_t{24}, uint64_t{1} << 40}) {
+        manifold::MeshGL64 lost = mesh;
+        lost.mergeToVert[0] = nowhere;
+        EXPECT_EQ(checkMesh(lost).missingVertexFaces, faces);
+    }
+    // One that names no vertex is no copy, nor is one whose other half is missing.
+    mesh.mergeFromVert.push_back(24);
+    mesh.mergeToVert.push_back(0);
+    mesh.mergeFromVert.push_back(mesh.mergeToVert[0]);
+    EXPECT_EQ(checkMesh(mesh).summary(), "");
+    mesh.triVerts[0] = 24;
+    EXPECT_EQ(checkMesh(mesh).missingVertexFaces, 1u);
+}
+
 TEST(BcovMeshCheck, AMeshWithNoRoomForAPositionHasNoVertices) {
     // Fewer than three values a vertex cannot be read as positions two or one apart.
     manifold::MeshGL64 mesh = mesh64({0, 0, 0, 1}, {0, 1, 3});
