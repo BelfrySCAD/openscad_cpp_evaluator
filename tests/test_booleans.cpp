@@ -608,7 +608,7 @@ TEST(Minkowski2D, AShapeWithAHoleHasBothItsContoursSwept) {
 
 // -- fill() ---------------------------------------------------------------
 //
-// 2D only: union the children, then drop every hole. Each area below was
+// Everything the children enclose together. Each area below was
 // checked against OpenSCAD 2026.02.01 by extruding the same shape and
 // comparing STL volumes -- the filled cases matched to 0.0000.
 
@@ -622,9 +622,7 @@ TEST(Fill, ClosesAHole) {
 }
 
 TEST(Fill, MergesOverlappingOutlinesIntoOne) {
-    // Two holed squares 4 apart. Filling drops both holes and the outer
-    // boundaries then overlap, so the result must be re-unioned into a
-    // single 14x10 region rather than left as two loops.
+    // Two holed squares 4 apart make one 14x10 region.
     Evaluated e = evalSrc(
         "fill() { difference() { square(10, center=true); circle(3, $fn=64); }"
         "         translate([4,0]) difference() { square(10, center=true); circle(3, $fn=64); } }");
@@ -634,8 +632,7 @@ TEST(Fill, MergesOverlappingOutlinesIntoOne) {
 }
 
 TEST(Fill, NestedOutlinesCollapseToTheOutermost) {
-    // A ring inside another ring's hole: only the outermost boundary is
-    // positive, so everything inside it fills solid.
+    // A ring inside another ring's hole: everything inside the outer one fills.
     Evaluated e = evalSrc(
         "fill() { difference() { circle(10, $fn=64); circle(8, $fn=64); }"
         "         difference() { circle(6, $fn=64); circle(4, $fn=64); } }");
@@ -655,9 +652,6 @@ TEST(Fill, LeavesADisjointRegionDisjoint) {
 }
 
 TEST(Fill, HoleLeftOpenToTheOutsideIsNotAHole) {
-    // Notching the ring so its inner void connects to the outside leaves one
-    // positive outline, which fills to the full disc -- same as the closed
-    // ring above, and the same as OpenSCAD gives.
     Evaluated e = evalSrc(
         "fill() difference() { difference() { circle(10, $fn=64); circle(8, $fn=64); } square(3); }");
     ASSERT_EQ(e.bodies.size(), 1u);

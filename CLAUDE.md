@@ -1212,13 +1212,7 @@ grep for `ponytail:`.
   the *foreground* (role-split) children, falling back to sections only when no child has a body;
   `minkowski()` only ever operates on 3D bodies (a 2D sibling among the foreground children is
   silently ignored, matching the reference exactly — no 2D `minkowski_sum` fallback the way hull
-  has one). All pass background/highlight/show_only bodies through untouched. `fill()` is 2D-only
-  (a 3D foreground child draws the reference's own `fill() not yet implemented for 3D` warning and
-  contributes nothing): it unions the foreground sections, keeps only the outlines with positive
-  signed area — outer boundaries, since Manifold winds a hole clockwise — and re-unions those,
-  which matters because two outers can overlap once the holes between them are gone. Ported from
-  the reference's `applyFill2D`, and checked shape-for-shape against OpenSCAD 2026.02.01 by
-  extruding and comparing STL volumes.
+  has one). All pass background/highlight/show_only bodies through untouched. `fill()`: CLEAN-ROOM, to be described.
 
   `minkowski_difference()` is erosion, and a deliberate BelfrySCAD extension: OpenSCAD has no such
   module and no way to spell the operation in the language, since `minkowski()` only ever sums.
