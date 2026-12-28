@@ -510,9 +510,11 @@ public:
     explicit IndexedScopeTrailStorage(std::shared_ptr<DynNameIntern> intern) : intern_(std::move(intern)) {}
 
     int openLevel(int parentLevel) {
-        int level = ++nextLevel_;
-        parent_.push_back(parentLevel); // index == level; see parent_'s own comment
-        return level;
+        const Level& p = levels_[static_cast<size_t>(parentLevel)];
+        const Level& j = levels_[static_cast<size_t>(p.jump)];
+        const bool even = p.depth - j.depth == j.depth - levels_[static_cast<size_t>(j.jump)].depth;
+        levels_.push_back(Level{parentLevel, even ? j.jump : parentLevel, p.depth + 1, false}); // index == level
+        return ++nextLevel_;
     }
 
     void set(const std::string& name, T value, int level) {
@@ -561,7 +563,9 @@ public:
     }
 
     // Same sorted-merge ancestry walk as ScopeTrailStorage::lookup -- see
-    // its own doc comment for the full algorithm rationale.
+    // its own doc comment for the full algorithm rationale -- but it goes up
+    // by Level::jump where that does not pass the entry: a $-variable is
+    // looked for through every call still running.
     const T* lookup(const std::string& name, int myLevel) const { return lookupById(intern_->idFor(name), myLevel); }
 
     // Makes everything visible from `srcLevel` visible, unchanged, from
@@ -586,10 +590,10 @@ public:
         // chain has, or on dstLevel itself, so only those names are looked
         // at. Anything else falls back to every name.
         std::vector<int> dstChain;
-        for (int l = dstLevel; l > 0; l = parent_[static_cast<size_t>(l)]) dstChain.push_back(l);
+        for (int l = dstLevel; l > 0; l = levels_[static_cast<size_t>(l)].parent) dstChain.push_back(l);
         std::vector<int> srcOnly;
         int common = 0;
-        for (int l = srcLevel; l > 0; l = parent_[static_cast<size_t>(l)]) {
+        for (int l = srcLevel; l > 0; l = levels_[static_cast<size_t>(l)].parent) {
             if (std::find(dstChain.begin(), dstChain.end(), l) != dstChain.end()) {
                 common = l;
                 break;
@@ -621,7 +625,8 @@ public:
             } else if (entryLevel == ancestor) {
                 return &vec[static_cast<size_t>(idx)].value;
             } else {
-                ancestor = parent_[static_cast<size_t>(ancestor)];
+                const Level& l = levels_[static_cast<size_t>(ancestor)];
+                ancestor = l.jump >= entryLevel ? l.jump : l.parent;
             }
         }
         return nullptr;
@@ -633,7 +638,7 @@ public:
     size_t debugEntryCountForTesting(const std::string& name) const {
         return stacks_.at(static_cast<size_t>(intern_->idFor(name))).size();
     }
-    size_t debugLevelSlotsForTesting() const { return parent_.size(); } // see ScopeTrailStorage's
+    size_t debugLevelSlotsForTesting() const { return levels_.size(); } // see ScopeTrailStorage's
 
     std::vector<std::pair<std::string, T>> items(int myLevel) const {
         std::vector<std::pair<std::string, T>> result;
@@ -660,14 +665,24 @@ private:
         if (static_cast<size_t>(level) >= dirty_.size()) dirty_.resize(static_cast<size_t>(level) + 1);
         return dirty_[static_cast<size_t>(level)];
     }
-    std::vector<int> parent_{0}; // see ScopeTrailStorage::parent_
+    // By level, as ScopeTrailStorage::parent_. `jump` is an ancestor further
+    // up, chosen (by comparing the two jumps before it) so that any ancestor
+    // is O(log depth) steps away: a script a million calls deep reading $fn
+    // in each walked them all every time.
+    struct Level {
+        int parent = 0;
+        int jump = 0;
+        int depth = 0;
+        bool dead = false;
+    };
+    std::vector<Level> levels_{Level{}};
     int nextLevel_ = 0;
 
     void markDead(int level) { // see ScopeTrailStorage::markDead
-        parent_[static_cast<size_t>(level)] = -1;
+        levels_[static_cast<size_t>(level)].dead = true;
         if (level == nextLevel_) {
-            while (nextLevel_ > 0 && parent_[static_cast<size_t>(nextLevel_)] < 0) {
-                parent_.pop_back();
+            while (nextLevel_ > 0 && levels_[static_cast<size_t>(nextLevel_)].dead) {
+                levels_.pop_back();
                 --nextLevel_;
             }
         }

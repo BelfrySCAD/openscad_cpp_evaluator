@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <set>
 
 namespace oscadeval {
 namespace {
@@ -370,6 +372,44 @@ TEST(DynViews, ValueAndExplicitFlagShareOneTrail) {
     expl->set("$fs", false);
     EXPECT_EQ(explicitSnapshot(expl), (NameSet{"$fn"}));
     EXPECT_EQ(dyn.trail(), trail);
+}
+
+// lookup() skips up the chain of levels; it must find what a walk through every
+// parent finds, on chains of any shape, with levels closing in any order.
+TEST(IndexedScopeTrailStorage, LookupFindsTheNearestBindingOnTheChain) {
+    IndexedScopeTrailStorage<int> storage(std::make_shared<DynNameIntern>());
+    struct Open { int level; std::vector<int> chain; };  // its own level, then its parents'
+    std::vector<Open> open;
+    std::set<int> bound;  // levels that bind $x, to their own number
+    std::uint32_t seed = 1;
+    auto rnd = [&](std::uint32_t n) { return (seed = seed * 1664525u + 1013904223u, (seed >> 8) % n); };
+    for (int step = 0; step < 3000; ++step) {
+        // Mostly deeper from the newest; sometimes off an older level, or isolated.
+        if (open.size() < 400 && rnd(3)) {
+            const size_t from = rnd(6) ? open.size() : rnd(static_cast<std::uint32_t>(open.size()) + 1);
+            std::vector<int> chain = from ? open[from - 1].chain : std::vector<int>{};
+            const int level = storage.openLevel(chain.empty() ? 0 : chain.front());
+            chain.insert(chain.begin(), level);
+            open.push_back({level, chain});
+            if (rnd(12) == 0) storage.set("$x", level, level), bound.insert(level);
+        } else if (!open.empty()) {
+            const size_t at = rnd(4) ? open.size() - 1 : rnd(static_cast<std::uint32_t>(open.size()));
+            const int level = open[at].level;
+            // A level goes only once nothing reads through it.
+            const bool read = std::any_of(open.begin(), open.end(), [&](const Open& o) {
+                return o.level != level && std::count(o.chain.begin(), o.chain.end(), level);
+            });
+            if (read) continue;
+            storage.popLevel(level);
+            bound.erase(level);
+            open.erase(open.begin() + static_cast<long>(at));
+        }
+        if (open.empty()) continue;
+        const Open& from = open[rnd(static_cast<std::uint32_t>(open.size()))];
+        const auto want = std::find_if(from.chain.begin(), from.chain.end(), [&](int l) { return bound.count(l) != 0; });
+        const int* got = storage.lookup("$x", from.level);
+        ASSERT_EQ(got ? *got : 0, want == from.chain.end() ? 0 : *want) << step;
+    }
 }
 
 // One size class: a block of the pool's size is recycled, anything else

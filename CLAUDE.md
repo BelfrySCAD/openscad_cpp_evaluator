@@ -537,7 +537,10 @@ numbers `openLevel` then hands out again. Every invariant `lookup()`'s sorted-me
 holds: a reused number is greater than every level still holding an entry (all higher levels were
 dead and `popLevel` had already removed their entries), so a name's push-stack stays ascending,
 and a live level's number never changes -- an escaping closure that keeps a level alive simply
-stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The ancestry walk now stops at
+stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The indexed twin (`dyn`), whose
+chains run through every call still open, also keeps a jump per level (`Level::jump`), so a read of a
+`$`-variable bound far out takes O(log depth) steps and a deep recursion that reads one is not
+quadratic. The ancestry walk now stops at
 `ancestor > 0` rather than `!= 0`. Same PR: driveVm's completion branch no longer copies the finished frame's name. Anklet
 74 -> 63MB, a 4M-call synthetic 380 -> 258MB, fractal_tree -3.4% wall.
 
