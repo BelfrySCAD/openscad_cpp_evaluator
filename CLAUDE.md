@@ -1486,8 +1486,10 @@ grep for `ponytail:`.
   "Unsupported DXF Entity") as OpenSCAD has them. The notes atop `dxf_import.cpp` list the rules,
   the two ellipse bugs deliberately not copied, and the `POLYLINE` extension.
   `loadSvgContours()` pairs a minimal recursive-descent XML tree parser (open/close/self-closing
-  tags, quoted attributes, comments/CDATA/prolog skipping, entity and character-reference
-  decoding, attribute whitespace normalisation; a tag keeps its `prefix:`, as libxml2 reports it,
+  tags, quoted attributes, comments/CDATA/prolog skipping, character references, attribute
+  whitespace normalisation, and a DOCTYPE's internal subset, whose entities expand through each
+  other for at most 16 MiB of text a file and 256 levels; anything not well-formed, before, in or
+  after the root, throws `Malformed` and fails the file, while XML that is not SVG draws nothing; a tag keeps its `prefix:`, as libxml2 reports it,
   so `<svg:rect>` is not a rect -- in OpenSCAD either) with **a port of upstream's MIT-licensed
   `src/libsvg`** (its copyright notice is in the file): its `d` tokenizer with every quirk (a `-`
   is a token, `1.5.5` is two numbers, a number with trailing junk is 0), Beziers in `max($fn, 20)`

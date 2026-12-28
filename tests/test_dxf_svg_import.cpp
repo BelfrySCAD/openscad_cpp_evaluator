@@ -475,6 +475,79 @@ TEST(SvgImport, ACharacterReferenceMayHaveLeadingZeros) {
     EXPECT_EQ(svgOutcome(width("5&#00000000000;")), "refused");
 }
 
+// Every outcome here and in the next test is OpenSCAD 2026.11-RC1's.
+TEST(SvgImport, EntitiesExpandAsXmlHasThem) {
+    struct Case {
+        std::string subset, root, outcome;
+    };
+    const std::string attr = "<svg><rect width=\"&w;\" height=\"2\"/></svg>", text = "<svg>&w;" + kSvgRect + "</svg>";
+    const std::vector<Case> cases = {
+        // Character references are decoded where the entity is declared,
+        // references to other entities where it is used.
+        {"<!ENTITY w \"&#53;\">", attr, "drawn"},
+        {"<!ENTITY w \"&#x35;\">", attr, "drawn"},
+        {"<!ENTITY w \"&#38;#53;\">", attr, "drawn"},
+        {"<!ENTITY a \"5\"><!ENTITY w \"&a;\">", attr, "drawn"},
+        {"<!ENTITY w \"&a;\"><!ENTITY a \"&b;\"><!ENTITY b '5'>", attr, "drawn"},
+        {"<!ENTITY w \"5\"><!ENTITY w \"9\">", attr, "drawn"},
+        {"<!ENTITY % p \"<!ENTITY w '5'>\">%p;", attr, "drawn"},
+        {"<!-- <!ENTITY w \"5\"> -->", attr, "refused"},
+        // Recursive and undeclared ones matter once used, a value that is
+        // no EntityValue at once.
+        {"<!ENTITY w \"&w;\">", kSvgDrawing, "drawn"},
+        {"<!ENTITY w \"&w;\">", attr, "refused"},
+        {"<!ENTITY w \"&w;\">", text, "refused"},
+        {"<!ENTITY w \"&a;\"><!ENTITY a \"&w;\">", attr, "refused"},
+        {"<!ENTITY w \"&zz;\">", kSvgDrawing, "drawn"},
+        {"<!ENTITY w \"&zz;\">", attr, "refused"},
+        {"<!ENTITY w \"a & b\">", kSvgDrawing, "refused"},
+        {"<!ENTITY w \"&#0;\">", kSvgDrawing, "refused"},
+        {"<!ENTITY w \"5%\">", kSvgDrawing, "refused"},
+        // A '<' may not enter an attribute, and text must be balanced.
+        {"<!ENTITY w \"5&#60;\">", attr, "refused"},
+        {"<!ENTITY w \"&lt;\">", "<svg><rect id=\"&w;\" width=\"5\" height=\"2\"/></svg>", "drawn"},
+        {"<!ENTITY w \"hi\">", text, "drawn"},
+        {"<!ENTITY w \"<g><!-- c --></g>\">", text, "drawn"},
+        {"<!ENTITY w \"<g>\">", text, "refused"},
+        {"<!ENTITY w \"</g><g>\">", "<svg><g>&w;</g>" + kSvgRect + "</svg>", "refused"},
+        {"<!ENTITY w \"a &#38; b\">", text, "refused"},
+        // An external entity is not read, so only text may name it.
+        {"<!ENTITY w SYSTEM \"x.txt\">", text, "drawn"},
+        {"<!ENTITY w SYSTEM \"x.txt\">", attr, "refused"},
+        // The subset's quotes and comments hide its brackets.
+        {"<!ENTITY e \"]\"><!-- ] > --><!ATTLIST svg a CDATA \"x>]\">", kSvgDrawing, "drawn"},
+        {"junk", kSvgDrawing, "refused"},
+        // Another DTD, or a parameter entity, might have declared it.
+        {"%zz;", kSvgDrawing, "refused"},
+        {"<!ENTITY % p \" \">%p;", text, "drawn"},
+        {"<!ENTITY % p \" \">", text, "refused"},
+    };
+    for (const Case& c : cases) EXPECT_EQ(svgOutcome("<!DOCTYPE svg [" + c.subset + "]>" + c.root), c.outcome) << c.subset << " " << c.root;
+    EXPECT_EQ(svgOutcome("<!DOCTYPE svg SYSTEM \"x.dtd\">" + text), "drawn");
+}
+
+TEST(SvgImport, MarkupAroundTheDrawingMustBeWellFormed) {
+    for (const std::string good : {"<!-- junk -->", "<!---->", "<?pi x?>", "<?a?><!--b--> \n"}) {
+        EXPECT_EQ(svgOutcome(kSvgDrawing + good), "drawn") << good;
+        EXPECT_EQ(svgOutcome(good + kSvgDrawing), "drawn") << good;
+        EXPECT_EQ(svgOutcome("<svg>" + good + kSvgRect + "</svg>"), "drawn") << good;
+    }
+    for (const std::string bad : {"<!-- a -- b -->", "<!-- a --->", "<!-->", "<? x?>", "<?" "?>", "<!x>", "<![cdata[x]]>"}) {
+        EXPECT_EQ(svgOutcome(kSvgDrawing + bad), "refused") << bad;
+        EXPECT_EQ(svgOutcome(bad + kSvgDrawing), "refused") << bad;
+        EXPECT_EQ(svgOutcome("<svg>" + bad + kSvgRect + "</svg>"), "refused") << bad;
+    }
+    for (const char* bad : {"<!-- junk", "<?pi", "<!DOCTYPE svg", "<!DOCTYPE svg>", "<![CDATA[x]]>", "<!", "<?",
+                            "<?xml version=\"1.0\"?>"})
+        EXPECT_EQ(svgOutcome(kSvgDrawing + bad), "refused") << bad;
+    // The XML declaration opens the file or is an error; so is a second DOCTYPE.
+    EXPECT_EQ(svgOutcome("<?xml version=\"1.0\"?><!DOCTYPE svg SYSTEM \"a>b\">" + kSvgDrawing), "drawn");
+    EXPECT_EQ(svgOutcome(" <?xml version=\"1.0\"?>" + kSvgDrawing), "refused");
+    EXPECT_EQ(svgOutcome("<!DOCTYPE svg><!DOCTYPE svg>" + kSvgDrawing), "refused");
+    EXPECT_EQ(svgOutcome("<svg><![CDATA[a & <b]]>" + kSvgRect + "</svg>"), "drawn");
+    EXPECT_EQ(svgOutcome("<svg>]]>" + kSvgRect + "</svg>"), "refused");
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 TEST(SvgImport, UnreadableSvgGetsOpenScadsMessage) {
     const auto path = tempPath("a_directory.svg");

@@ -171,6 +171,32 @@ TEST(HostileImports, SvgEntityNamedInEveryAttributeIsRefused) {
     EXPECT_NE(errorOf("amp.svg", text, svg).find("not a well-formed"), std::string::npos);
 }
 
+// Entities naming entities ("billion laughs"): ten times ten times ..., the
+// last holding a letter or nothing at all, in an attribute and in text; and
+// a chain, a ring and a parameter entity's version of the same.
+TEST(HostileImports, SvgEntitiesMultiplyingThroughOthersAreRefused) {
+    const auto levels = [](const std::string& leaf, int fan, int count) {
+        std::string s = "<!ENTITY e0 \"" + leaf + "\">";
+        for (int k = 1; k <= count; ++k)
+            s += "<!ENTITY e" + std::to_string(k) + " \"" + repeat("&e" + std::to_string(k - 1) + ";", fan) + "\">";
+        return s;
+    };
+    const std::vector<std::string> subsets = {
+        levels("x", 10, 12), levels("", 10, 12), levels("", 2, 100), levels("<g a='x'/>", 10, 12), levels("x", 1, 100000),
+        "<!ENTITY e0 \"&e1;&e1;\"><!ENTITY e1 \"&e0;&e0;\">"};
+    const std::vector<std::string> last = {"e12", "e12", "e100", "e12", "e100000", "e0"};
+    for (size_t k = 0; k < subsets.size(); ++k)
+        for (const std::string& root : {"<svg><g a=\"&" + last[k] + ";\"/></svg>", "<svg>&" + last[k] + ";</svg>"})
+            EXPECT_NE(errorOf("laughs.svg", "<!DOCTYPE svg [" + subsets[k] + "]>" + root, svg).find("not a well-formed"),
+                      std::string::npos)
+                << k << root;
+    std::string parameters = "<!ENTITY % e0 \" \">";
+    for (int k = 1; k <= 12; ++k)
+        parameters += "<!ENTITY % e" + std::to_string(k) + " \"" + repeat("&#37;e" + std::to_string(k - 1) + ";", 10) + "\">";
+    EXPECT_NE(errorOf("laughs.svg", "<!DOCTYPE svg [" + parameters + "%e12;]><svg/>", svg).find("not a well-formed"),
+              std::string::npos);
+}
+
 TEST(HostileImports, SvgLargeDoctypeSubsetIsReadWithoutRecursion) {
     // std::regex could recurse once per character of a 5 MB entity value.
     const std::string text = "<!DOCTYPE svg [<!ENTITY w \"" + std::string(5'000'000, ' ') + "5\"><!ENTITY s '3'>]>"
