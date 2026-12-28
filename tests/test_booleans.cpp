@@ -1354,6 +1354,31 @@ TEST(LevelSet, AFunctionReturningMinusInfinityIsFarBelowNotFarAbove) {
     EXPECT_NEAR(soleBody(e).Volume(), analytic, 0.1 * analytic);
 }
 
+TEST(LevelSet, AnIsovalueNearTheLargestNumberStillCounts) {
+    // The distance to it overflowed, and the mesh had points that were no
+    // numbers. A corner sample of -INF, or one of INF, in a field of 0.
+    const std::string box = "bounds=[[0,0,0],[1,1,1]]";
+    const auto field = [](const std::string& corner) {
+        return "[for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) i+j+k==6 ? " + corner + " : 0]]], ";
+    };
+    Evaluated all = evalSrc("levelset(" + field("-1/0") + box + ", isovalue=1.7e308);");
+    ASSERT_EQ(all.bodies.size(), 1u);
+    EXPECT_NEAR(soleBody(all).Volume(), 1.0, 1e-12);
+    // Outside at the corner only. Half way at least, so at most a tetrahedron
+    // of side 1/2 is cut off, and it is not nothing.
+    Evaluated most = evalSrc("levelset(" + field("1/0") + box + ", isovalue=1.5e308);");
+    ASSERT_EQ(most.bodies.size(), 1u);
+    EXPECT_LT(soleBody(most).Volume(), 1.0 - 1e-6);
+    EXPECT_GE(soleBody(most).Volume(), 1.0 - 1.0 / 48 - 1e-12);
+}
+
+TEST(LevelSet, ABoxThatNearlyReachesTheLargestNumberWarns) {
+    const std::vector<std::string> w =
+        levelsetWarnings("levelset([[[-1,-1],[-1,-1]],[[-1,-1],[-1,-1]]], bounds=[[0,0,0],[1.7e308,1,1]]);");
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_NE(w[0].find("could not build a closed mesh"), std::string::npos) << w[0];
+}
+
 // -- levelset, function form ----------------------------------------------
 //
 // Same builtin, field given as function(x,y,z) instead of a grid. Slower --
