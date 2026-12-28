@@ -878,6 +878,27 @@ TEST(CliDebugRepl, StepEntersNextStatement) {
     std::filesystem::remove(out);
 }
 
+TEST(CliDebugRepl, NextLeavesAModuleOfAnotherFile) {
+    auto lib = writeScript("dbg_next_lib.scad", "module inner(n) {\n    cube(n);\n    cube(n+1);\n}\n");
+    auto src = writeScript("dbg_next_main.scad", "use <" + lib.string() + ">\ninner(3);\nsphere(4);\n");
+    auto out = src.parent_path() / "dbg_next_out.stl";
+    std::istringstream stdin_ = feedInput({"break " + lib.string() + ":3", "run", "continue", "next", "continue"});
+    std::ostringstream stdout_, stderr_;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin_, stdout_, stderr_), 0);
+    EXPECT_NE(stdout_.str().find("Breakpoint hit at dbg_next_main.scad:3"), std::string::npos) << stdout_.str();
+    // The same from an included file to the one that includes it, where the
+    // depth stays.
+    src = writeScript("dbg_next_main.scad", "include <" + lib.string() + ">\nsphere(4);\n");
+    writeScript("dbg_next_lib.scad", "cube(1);\ncube(2);\n");
+    std::istringstream stdin2 = feedInput({"break " + lib.string() + ":2", "run", "next", "continue"});
+    std::ostringstream stdout2;
+    EXPECT_EQ(runCli({src.string(), "-o", out.string(), "--debug"}, stdin2, stdout2, stderr_), 0);
+    EXPECT_NE(stdout2.str().find("Breakpoint hit at dbg_next_main.scad:2"), std::string::npos) << stdout2.str();
+    std::filesystem::remove(lib);
+    std::filesystem::remove(src);
+    std::filesystem::remove(out);
+}
+
 TEST(CliDebugRepl, FinishInsideFunctionPrintsReturnedValueAndBacktraceShowsCallFrame) {
     // "finish" (returnHook's own print, only reachable from inside a user
     // *function* call -- modules never invoke returnHook) and backtrace's

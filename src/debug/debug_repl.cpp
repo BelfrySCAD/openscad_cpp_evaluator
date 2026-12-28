@@ -439,7 +439,11 @@ DebugAction DebugRepl::debugHook(int line, int depth, bool forced, bool exprLeve
     const std::string resolved = resolveOrigin(origin);
     bool stepHit = false;
     if (stepCmd_ == "over") {
-        stepHit = depth <= stepDepth_ && resolved == stepOrigin_ && line != stepLine_ && !exprLevel;
+        // Another file at the same depth is a child that a library's
+        // children() runs, which is stepped over -- except at top level,
+        // where it is an include's end. Shallower, the call has returned.
+        stepHit = depth <= stepDepth_ && !exprLevel &&
+                  (resolved == stepOrigin_ ? line != stepLine_ : depth < stepDepth_ || depth == 0);
     } else if (stepCmd_ == "into") {
         stepHit = (line != stepLine_ || resolved != stepOrigin_) && !exprLevel;
     } else if (stepCmd_ == "out") {
