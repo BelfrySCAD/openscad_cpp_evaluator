@@ -64,14 +64,11 @@ const std::unordered_map<std::string_view, GenerateFn>& generateDispatch();
 // port never warns about an argument it goes on to honour.
 const std::vector<std::string>* builtinParamNames(const std::string& name);
 
-// builtinParamNames + warnUnexpectedArgs for one builtin module call. Must
-// be invoked from EVERY path a builtin call can take: callBuiltinModule
-// plus the bytecode VM's own Op::PushBuiltinWrap/Op::PushCsgWrap handlers,
-// which bypass callBuiltinModule for the transform/color/hull/extrude/CSG
-// family.
-// Silently does nothing for a node that isn't a ModularCall (a `#`/`%`/`!`
-// modifier shares BuiltinWrapSite but carries no arguments).
-void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ASTNode& callNode);
+// builtinParamNames + warnUnexpectedArgs for one builtin module call.
+// resolveCallArgs calls it, which every path a builtin call can take goes
+// through, once the arguments are evaluated: as in OpenSCAD, what they print
+// comes first.
+void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ModularCall& call);
 
 // Concatenates every top-level node's already-generated `.bodies` (does NOT
 // recurse into `.children` -- a parent's `.bodies` is already the fully

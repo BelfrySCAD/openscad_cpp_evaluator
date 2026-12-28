@@ -70,7 +70,8 @@ ResolvedCallArgs resolveCallArgs(Evaluator& ev, const std::vector<std::unique_pt
 // The same, for a builtin module's call: a positional argument also skips
 // the parameters already given by name, as OpenSCAD's Parameters::parse
 // does, so `cylinder(h=10, 5)` gives r1=5 rather than losing the 5 to h
-// (BelfrySCAD #1128). Use this one wherever the call is at hand.
+// (BelfrySCAD #1128), and an argument the builtin does not expect warns. Use
+// this one wherever the call is at hand.
 ResolvedCallArgs resolveCallArgs(Evaluator& ev, const oscad::ModularCall& call, EvalContext& ctx);
 
 // Each builtin module's positional parameters, in order: the ones

@@ -125,11 +125,15 @@ BoundArgs Evaluator::bindArgs(const std::vector<std::unique_ptr<oscad::Parameter
     const size_t nparams = params.size();
     bool warnedExtra = false;
     ArgWarningTracker tracker;
+    // Every argument is evaluated before any is complained about, one with
+    // no parameter to go to included. None is the surplus positional one.
+    std::vector<std::pair<NamedArgWarning, const oscad::Argument*>> unexpected;
     for (const auto& argPtr : arguments) {
         if (argPtr->kind() == oscad::NodeKind::NamedArgument) {
             auto& a = static_cast<const oscad::NamedArgument&>(*argPtr);
             const std::string& name = a.name->name;
-            warnNamedArg(*this, tracker.named(name, declaresParam(params, name)), name, &argPtr->position());
+            const NamedArgWarning w = tracker.named(name, declaresParam(params, name));
+            if (w != NamedArgWarning::None) unexpected.emplace_back(w, argPtr.get());
             result.set(name, evalExprMaybeCompiled(*a.expr, ctx));
         } else {
             auto& a = static_cast<const oscad::PositionalArgument&>(*argPtr);
@@ -140,13 +144,18 @@ BoundArgs Evaluator::bindArgs(const std::vector<std::unique_ptr<oscad::Parameter
             if (positionalIdx < nparams) {
                 tracker.positional(params[positionalIdx]->name->name);
                 result.set(params[positionalIdx]->name->name, evalExprMaybeCompiled(*a.expr, ctx));
-            } else if (!warnedExtra) {
+            } else {
+                evalExprMaybeCompiled(*a.expr, ctx);
                 // Once per call, like the reference's warned_for_extra_arguments.
-                warnTooManyPositionalArgs(*this, &argPtr->position());
+                if (!warnedExtra) unexpected.emplace_back(NamedArgWarning::None, argPtr.get());
                 warnedExtra = true;
             }
             ++positionalIdx;
         }
+    }
+    for (const auto& [w, arg] : unexpected) {
+        if (w == NamedArgWarning::None) warnTooManyPositionalArgs(*this, &arg->position());
+        else warnNamedArg(*this, w, static_cast<const oscad::NamedArgument&>(*arg).name->name, &arg->position());
     }
     return result;
 }

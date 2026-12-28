@@ -834,9 +834,9 @@ grep for `ponytail:`.
   `ContextFrame::is_config_variable` — a `$`-name is a dynamic-scope override, never a parameter).
   The check has to be repeated at **every** argument-binding path, since none of them share a
   choke point: `bindArgs` (user modules, `user_calls.cpp`), `buildBoundArgs` (user functions,
-  `bytecode_vm.cpp`), `callBuiltinModule` (builtin modules, `csg_resolve.cpp`) and the VM's own
-  `Op::PushBuiltinWrap`/`Op::PushCsgWrap` handlers — the transform/color/hull/minkowski/render/
-  extrude/projection/offset/roof/CSG family, which never reach `callBuiltinModule`.
+  `bytecode_vm.cpp`) and `resolveCallArgs` (every builtin module, `builtins/call_args.cpp`). Each
+  evaluates **every** argument first, the ones it then warns about included, and warns afterwards,
+  in argument order, as the reference does.
   `tests/test_unexpected_args.cpp` covers each. Builtin
   parameter names live in `builtinParamNames` (`registry.cpp`): each list is the union of real
   OpenSCAD's own `Parameters::parse` declaration and any extra name this port reads via `getArg`,
@@ -2183,7 +2183,7 @@ children(); };` is a module literal. BelfrySCAD #1190.
   literal's `capturedLet` passed down to `callCtxFor`. A builtin runs under its own
   name: `callName(node)` pushes an override for that call node, and the
   resolvers that switch on the name (`computeTransformParams`, `resolve2d`,
-  `resolveCsg`, `warnUnexpectedBuiltinArgs`) read `ev.callName(node)`, never
+  `resolveCsg`, `resolveCallArgs`) read `ev.callName(node)`, never
   `node.name`. A literal's call-stack frame takes the name it was called
   through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
   (`callBuiltinModuleValue`); an unknown name warns `Ignoring unknown module`.

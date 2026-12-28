@@ -1248,9 +1248,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         static_cast<const oscad::ModularCall*>(f.chunk->nativeStatements[static_cast<size_t>(ins.a)]);
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*callNode) ? ctx.scopeOf(*callNode) : ctx.scope);
                     ev.checkDebug(*callNode, scopedCtx);
-                    // Same order as callBuiltinModule (csg_resolve.cpp):
-                    // warn, then resolve.
-                    warnUnexpectedBuiltinArgs(ev, *callNode);
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     auto [args, effCtx] = resolveCallArgs(ev, *callNode, scopedCtx);
                     std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx, &callNode->position());
@@ -1284,7 +1281,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // uncacheable/ManifoldCache taint tracking for a
                     // rands() call embedded in the wrapper's own args).
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    warnUnexpectedBuiltinArgs(ev, *site.node);
                     CSGParams params;
                     switch (site.kind) {
                         case CompiledChunk::BuiltinWrapSite::Kind::Transform: {
@@ -1464,7 +1460,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // rands-in-args taint reasoning as Op::PushBuiltinWrap.
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     if (site.hasArgs) {
-                        warnUnexpectedBuiltinArgs(ev, *site.node);
                         // union/difference/intersection take no positional
                         // arguments in real OpenSCAD -- `args` is discarded,
                         // exactly mirroring resolveCsg's own `(void)args;`

@@ -915,8 +915,7 @@ struct CompiledChunk {
             // does NOT append a CSGNode to the parent's accumulator: it
             // discards the subtree and pushes the measurement object() onto
             // the operand stack instead. Its `node` is a RenderExpression,
-            // not a ModularCall -- warnUnexpectedBuiltinArgs already
-            // self-guards on that (registry.cpp).
+            // not a ModularCall.
             Measure,
             LinearExtrude,
             RotateExtrude,
