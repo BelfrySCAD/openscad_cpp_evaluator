@@ -55,13 +55,11 @@ TEST(EvalContextChildCtx, CopiesLetBreakingAliasingWithParent) {
     EXPECT_FALSE(ctx.let_->count("a")); // parent unaffected -- childCtx() snapshot-copies
 }
 
-TEST(EvalContextChildCtx, ResetsDynPositionsButStillCopiesDyn) {
+TEST(EvalContextChildCtx, StillCopiesDyn) {
     std::vector<std::unique_ptr<oscad::ASTNode>> ast;
     auto scope = makeScope(ast);
     EvalContext ctx = EvalContext::makeRoot(scope.get());
-    ctx.dynPositions->set("a", nullptr); // placeholder entry; only presence/absence matters here
     EvalContext child = ctx.childCtx();
-    EXPECT_TRUE(child.dynPositions->empty()); // fresh -- the reference's asymmetric child_ctx() rule
     EXPECT_DOUBLE_EQ(std::get<double>(child.dyn->at("$fn")), 0.0); // dyn itself still copied
 }
 

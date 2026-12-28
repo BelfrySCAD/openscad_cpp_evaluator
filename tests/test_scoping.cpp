@@ -307,3 +307,18 @@ TEST(Scoping, AReferenceReadsTheVariablesAroundItsDeclaration) {
     for (const char* ref : {"module N", "module_ref(\"N\")"})
         expectPrints(std::string("module M(p) { module N() echo(p); for (p = [7]) { m = ") + ref + "; m(); } }\nM(5);", {"ECHO: 5"});
 }
+
+// The block under an echo(), assert() or let() is a scope of its own, as every
+// other block is. Expected values are OpenSCAD's.
+TEST(Scoping, ABlockUnderEchoAssertOrLetIsItsOwnScope) {
+    expectPrints("a = 1; echo(\"x\") { a = 2; echo(a); } echo(a);", {"ECHO: \"x\"", "ECHO: 2", "ECHO: 1"});
+    expectPrints("a = 1; assert(a == 1) { a = 2; echo(a); } echo(a);", {"ECHO: 2", "ECHO: 1"});
+    expectPrints("a = 1; let(a = 3) { a = a + 1; echo(a); } echo(a);", {"ECHO: 4", "ECHO: 1"});
+    expectPrints("a = 1; echo(\"x\") assert(true) { a = a + 5; echo(a); } echo(a);", {"ECHO: \"x\"", "ECHO: 6", "ECHO: 1"});
+    expectPrints("$x = 1; module s() echo($x); assert(true) { $x = 2; s(); } s();", {"ECHO: 2", "ECHO: 1"});
+    // A function of the module reads the module's variable, not the block's.
+    expectPrints("module m() { a = 1; function f() = a; assert(true) { a = 2; echo(a, f()); } echo(a, f()); } m();",
+                 {"ECHO: 2, 1", "ECHO: 1, 1"});
+    expectPrints("module w() { a = 9; assert(true) { a = 7; children(); echo(a); } echo(a); } a = 1; w() echo(a);",
+                 {"ECHO: 1", "ECHO: 7", "ECHO: 9"});
+}

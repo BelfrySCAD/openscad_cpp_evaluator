@@ -166,7 +166,7 @@ void checkDoubleAssignmentWithinOneBranchStillWarns() {
     std::vector<std::string> messages;
     runScript("if (true) { z = 1; z = 2; echo(z=z); }\n",
               [&](const std::string& msg) { messages.push_back(msg); });
-    // The branch gets a FRESH dynPositions level, so shadowing an outer
+    // The branch's statement list is merged on its own, so shadowing an outer
     // name is not reported -- but two assignments to the same name inside
     // the one branch share that level and must still warn, exactly as
     // OpenSCAD does. Guards against "fixing" the leak by disabling the

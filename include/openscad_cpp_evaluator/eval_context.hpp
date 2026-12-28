@@ -20,7 +20,7 @@ using ChildrenNodeList = std::vector<const oscad::ASTNode*>;
 
 // Mutable evaluation state threaded through recursive evaluation. Mirrors
 // the Python reference's EvalContext dataclass field-for-field.
-// `let_`/`dynPositions` are each a `shared_ptr` onto a TrailView
+// `let_` is a `shared_ptr` onto a TrailView
 // (scope_trail.hpp) -- a binding-trail handle, not an owned map/set;
 // `dyn`/`dynExplicit` are each a thin value-type VIEW (DynValueView/
 // DynExplicitView) wrapping a `shared_ptr` onto ONE shared underlying
@@ -54,7 +54,6 @@ struct EvalContext {
     // independent trail (find/set/count/items/empty via operator->).
     DynValueView dyn;            // $-prefixed only, interned-int-keyed
     std::shared_ptr<TrailView<Value>> let_;                      // plain-named bindings
-    std::shared_ptr<TrailView<const oscad::Position*>> dynPositions;
     DynExplicitView dynExplicit; // which $-names the script itself assigned
     std::optional<std::array<double, 4>> color;
     std::shared_ptr<const ChildrenNodeList> childrenNodes;
@@ -105,10 +104,7 @@ struct EvalContext {
 
     // Opens a new level for dyn/let_/dynExplicit (reads still see through
     // to whatever this call's own ancestors already had bound -- a
-    // closure "inherits" the enclosing call's locals), but ISOLATES
-    // dynPositions (raises its floor to the new level -- fresh/empty from
-    // this context's own perspective), matching the reference's
-    // asymmetric child_ctx() rule exactly. `newScope`/`newColor`/
+    // closure "inherits" the enclosing call's locals). `newScope`/`newColor`/
     // `newChildrenNodes`/`newChildrenCallerCtx` default (null/nullopt) to
     // INHERITING from `this`, not resetting -- getting this backwards is a
     // real shipped-bug class in the reference (a children() forwarding
@@ -122,10 +118,8 @@ struct EvalContext {
     // Isolated call scope for entering a module/function body: opens a new
     // level for dyn/dynExplicit but leaves their floor unchanged (so
     // $-vars remain dynamically scoped into the call -- reads see through
-    // to the caller's own bindings), while ISOLATING let_/dynPositions
-    // (new level AND new floor -- the callee has its own variable scope;
-    // inheriting the caller's plain-named bindings would trigger spurious
-    // double-assignment warnings). Unlike childCtx(), childrenNodes/
+    // to the caller's own bindings), while ISOLATING let_ (new level AND
+    // new floor -- the callee has its own variable scope). Unlike childCtx(), childrenNodes/
     // childrenCallerCtx do NOT inherit when omitted -- they reset to
     // empty/null, since entering a real call means childrenNodes should be
     // that call's own children (passed explicitly by the caller), not
@@ -140,7 +134,7 @@ struct EvalContext {
     // callee's declaration, which are a closure's captured trail (see
     // Closure's doc comment in value.hpp) or, for a function or module
     // declared in a module, that module's own level (see
-    // Evaluator::callCtxFor). `dyn`/`dynPositions` still derive from `this`
+    // Evaluator::callCtxFor). `dyn` still derives from `this`
     // exactly like callCtx() -- $-vars are dynamically scoped (the
     // caller's), so they're unaffected by where the callee was written.
     EvalContext callCtxFromCapturedLet(const std::shared_ptr<TrailView<Value>>& capturedLet,
@@ -150,8 +144,8 @@ struct EvalContext {
                                         const EvalContext* newChildrenCallerCtx = nullptr) const;
 
     // let(...)/list-comprehension let() scoping: opens a new level for all
-    // four trails, floor unchanged on every one (reads see through to the
-    // parent; this let-body's own writes -- including to dyn/dynPositions/
+    // every trail, floor unchanged on every one (reads see through to the
+    // parent; this let-body's own writes -- including to dyn/
     // dynExplicit, e.g. a `let($fn=99)` override -- pop away cleanly once
     // the let() returns, never leaking back to the parent).
     EvalContext letChildCtx() const;

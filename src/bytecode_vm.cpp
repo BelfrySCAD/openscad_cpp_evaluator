@@ -259,7 +259,6 @@ void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmF
             defaultFrame->ctxChain.push_back(frame.ctxChain.back());
             EvalContext& dc = defaultFrame->ctxChain.back();
             dc.dyn = callerCtx.dyn;
-            dc.dynPositions = callerCtx.dynPositions;
             dc.dynExplicit = callerCtx.dynExplicit;
             defaultFrame->tailHopGuard = 0;
             defaultFrame->hopEligible = false; // call-boundary-free, see VmFrame::hopEligible
@@ -1122,8 +1121,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // reference renders them; same tail as
                     // Op::AssertPass below. Null node = the expression
                     // form (`echo(...) 1+1`), which has none.
-                    if (site.node && !site.node->children.empty())
-                        ev.evalChildren(site.node->children, ctx);
+                    if (site.node && !site.node->children.empty()) {
+                        EvalContext blockCtx = ev.blockScope(ctx);
+                        ev.evalChildren(site.node->children, blockCtx);
+                    }
                     ++f.pc;
                     break;
                 }
@@ -1605,14 +1606,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ctx.dyn->set(name, std::move(v));
                         ctx.dynExplicit->set(name, true);
                     } else {
-                        if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
-                            const oscad::Position* firstPos = *firstPosEntry;
-                            const int firstLine = firstPos ? firstPos->line : 0;
-                            ev.warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten",
-                                    ins.pos);
-                        }
                         ctx.let_->set(name, std::move(v));
-                        ctx.dynPositions->set(name, ins.pos);
                     }
                     ++f.pc;
                     break;
@@ -1623,8 +1617,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // Rare (assert(...) translate(...) children();-shaped) --
                     // not worth its own compiled path; evalChildren already
                     // tries ITS OWN compiled fast path internally regardless.
-                    if (site.statement && !site.statement->children.empty())
-                        ev.evalChildren(site.statement->children, ctx);
+                    if (site.statement && !site.statement->children.empty()) {
+                        EvalContext blockCtx = ev.blockScope(ctx);
+                        ev.evalChildren(site.statement->children, blockCtx);
+                    }
                     ++f.pc;
                     break;
                 }

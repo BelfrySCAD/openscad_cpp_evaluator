@@ -800,16 +800,15 @@ grep for `ponytail:`.
   dynamic value type) and its free-function arithmetic/comparison helpers. See the plan's §1 for
   the type-mapping table and why there's no numpy-equivalent library.
 - `include/openscad_cpp_evaluator/eval_context.hpp`, `src/eval_context.cpp` — `EvalContext`, the
-  mutable state threaded through recursive evaluation. `dyn`/`let_`/`dynPositions`/`dynExplicit`
+  mutable state threaded through recursive evaluation. `dyn`/`let_`/`dynExplicit`
   are `shared_ptr`-wrapped, not plain value members — `withScope()` relies on that aliasing to
   give sibling statements in the same block correct assignment visibility (see the header comment
   before reworking this; it's not an arbitrary choice). **An `if`/`else` branch body is its own
   scope**: assignments (including `$`-var assignments) inside it are visible for the rest of the
   branch but must not survive the closing brace, so the compiler brackets each branch with
   `Op::OpenLetScope`/`Op::CloseExprScope`. `let_`/`dyn` open a non-isolated child (the branch
-  reads everything outside, writes only inside) while `dynPositions` opens an **isolated** one, so
-  shadowing an outer name is not mistaken for reassigning it — two assignments to the same name
-  *within* one branch still warn, because they share that fresh level. Getting this wrong is not
+  reads everything outside, writes only inside); two assignments to the same name *within* one
+  branch still warn, when the statement list is merged. Getting this wrong is not
   just a spurious warning: before the fix a branch's writes escaped and silently changed later
   geometry (BOSL2's `half_of()` reassigns `v` inside an `else if`, clobbering the outer `v`).
   **A builtin operator's braced child block (`translate() { a = 1; }`) is its own scope by the

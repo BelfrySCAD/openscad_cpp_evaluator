@@ -19,8 +19,8 @@ class Scope;
 namespace oscadeval {
 
 // Recycles the blocks that TrailView/IndexedTrailView's own shared_ptrs are
-// made of. Deriving one EvalContext opens three trail levels -- dyn, let_,
-// dynPositions -- and each was a fresh make_shared: ~2M allocations in one
+// made of. Deriving one EvalContext opens two trail levels -- dyn and
+// let_ -- and each was a fresh make_shared: ~2M allocations in one
 // Anklet.scad render, all of them the same size, almost all of them freed in
 // reverse order a few microseconds later. This hands the same block straight
 // back out.
@@ -370,7 +370,7 @@ public:
 
     // Open a fresh level for writes. `isolate=true` terminates the new
     // view's ancestry chain at itself (callCtx()'s isolation of
-    // let_/dynPositions -- nothing from the caller is visible, matching
+    // let_ -- nothing from the caller is visible, matching
     // an isolated call's own fresh scope); `isolate=false` continues the
     // chain through this view's own level (childCtx()/letChildCtx() --
     // reads see through to the caller's own bindings, while only this

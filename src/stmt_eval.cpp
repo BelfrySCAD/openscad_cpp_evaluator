@@ -26,11 +26,9 @@ namespace oscadeval {
 // that must still fire.
 //
 // This is exactly the child context a let-BLOCK gets (Op::OpenLetScope):
-// let_/dyn open a non-isolated
-// child so the block reads everything outside and writes only inside,
-// while dynPositions opens an ISOLATED one so shadowing an outer name is
-// not mistaken for reassigning it -- two assignments to the same name
-// within the one block still warn, because they share this fresh level.
+// let_/dyn open a non-isolated child, so the block reads everything outside
+// and writes only inside. Two assignments to one name within a block are
+// found before the run, when its statement list is merged (eval_use.cpp).
 EvalContext Evaluator::blockScope(const EvalContext& ctx) const {
     return ctx.childCtx(nullptr, std::nullopt, ctx.childrenNodes, ctx.childrenCallerCtx);
 }
