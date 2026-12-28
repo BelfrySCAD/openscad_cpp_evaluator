@@ -32,6 +32,7 @@
 
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
@@ -248,7 +249,9 @@ private:
 struct Cell {
     int v[4];
     int n[4];                // neighbour across the face opposite v[i]; -1: none
-    bool alive = true, outside = false, infinite = false;
+    bool alive = true;
+    bool infinite = false;   // has a corner of the outermost tetrahedron
+    bool outside = false;    // reached from outside; a new cell is only if infinite
     unsigned gen = 0;        // bumped when the slot is reused, so a stale gate is recognised
     V3 cc{};                 // circumcentre
     double r2 = 0;           // squared circumradius
@@ -302,20 +305,20 @@ private:
         std::memcpy(c.v, v, sizeof c.v);
         std::fill(std::begin(c.n), std::end(c.n), -1);
         setGeometry(c);
+        c.outside = c.infinite;
         return id;
     }
 
     // The cell containing p, by walking from the last insertion.
     int locate(V3 p) const {
         int t = hint_;
-        while (!cells_[t].alive) ++t;
         for (size_t steps = 0; steps < cells_.size() + 16; ++steps) {
             const Cell& c = cells_[t];
             int next = -1;
             for (int f = 0; f < 4 && next < 0; ++f) {
                 const double* q[4] = {P(c.v[0]), P(c.v[1]), P(c.v[2]), P(c.v[3])};
                 q[f] = p.data();
-                if (orient3d(q[0], q[1], q[2], q[3]) < 0 && c.n[f] >= 0) next = c.n[f];
+                if (orient3d(q[0], q[1], q[2], q[3]) < 0) next = c.n[f];
             }
             if (next < 0) return t;
             t = next;
@@ -354,7 +357,10 @@ private:
                 b.v[f] = pi;                     // keeps the cell's orientation
                 bound.push_back(b);
             }
-        for (int c : cavity) { cells_[c].alive = false; free_.push_back(c); }
+        for (int c : cavity) {
+            cells_[c].alive = cells_[c].outside = false;
+            free_.push_back(c);
+        }
 
         std::vector<int> made;
         std::unordered_map<uint64_t, std::pair<int, int>> open;   // edge -> (cell, face)
@@ -363,8 +369,9 @@ private:
             made.push_back(id);
             cells_[id].n[b.face] = b.outer;
             if (b.outer >= 0) {
+                // Neighbours are always made in pairs, so O has the face.
                 Cell& O = cells_[b.outer];
-                for (int f = 0; f < 4; ++f)
+                for (int f = 0; OSCAD_ALWAYS(f < 4); ++f)
                     if (O.n[f] == b.cell && !std::count(b.v.begin(), b.v.end(), O.v[f])) { O.n[f] = id; break; }
             }
             for (int f = 0; f < 4; ++f) {
@@ -384,11 +391,12 @@ private:
                 }
             }
         }
-        if (!made.empty()) hint_ = made[0];
+        hint_ = made[0];
         return made;
     }
 
-    // Squared radius of the smallest empty sphere through face f of cell c.
+    // Squared radius of the smallest empty sphere through face f of cell c,
+    // which must have a neighbour there.
     double minEmptyR2(int c, int f) const {
         const Cell& C = cells_[c];
         int idx[3], k = 0;
@@ -400,7 +408,6 @@ private:
         const V3 fc = a + o;
         const double fr2 = dot(o, o);
         const int nb = C.n[f];
-        if (nb < 0) return fr2;
         V3 c1 = C.cc, dir = cells_[nb].cc - c1;
         const double s = dot(fc - c1, dir) / std::max(dot(dir, dir), 1e-300);
         if (s >= 0 && s <= 1) return fr2;
@@ -412,7 +419,7 @@ private:
         if (!C.outside) return;
         for (int f = 0; f < 4; ++f) {
             const int nb = C.n[f];
-            if (nb < 0 || cells_[nb].outside || cells_[nb].infinite) continue;
+            if (nb < 0 || cells_[nb].outside) continue;
             const double r2 = minEmptyR2(c, f);
             if (r2 > alpha2_) queue_.push({r2, c, f, C.gen});
         }
@@ -424,19 +431,20 @@ private:
     bool firstOffsetHit(V3 a, V3 b, V3& out) const {
         V3 d = b - a;
         const double L = len(d);
-        if (L <= 0) return false;
         d = d * (1.0 / L);
         const double eps = offset_ * 1e-6;
-        double s = 0;
-        for (int it = 0; it < 100000 && s <= L; ++it) {
+        double g = oracle_.dist(a) - offset_;
+        // Also when a == b (L = 0): steinerPoint() asks only with b nearer than the offset.
+        if (g <= eps) return false;
+        double s = g;
+        for (int it = 1; it < 100000 && s <= L; ++it) {
             const V3 p = a + d * s;
-            const double g = oracle_.dist(p) - offset_;
+            g = oracle_.dist(p) - offset_;
             if (g <= eps) {
-                if (s == 0) return false;        // a is itself within the offset
                 out = p;
                 return true;
             }
-            s += std::max(g, eps);
+            s += g;
         }
         return false;
     }
@@ -472,10 +480,7 @@ bool Wrapper::run(V3 lo, V3 hi) {
         V3 p{i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]};
         insert(p + V3{jitter(), jitter(), jitter()} * diag);
     }
-    for (Cell& c : cells_)
-        if (c.alive) c.outside = c.infinite;
-    for (size_t c = 0; c < cells_.size(); ++c)
-        if (cells_[c].alive) pushGatesOf(static_cast<int>(c));
+    for (size_t c = 0; c < cells_.size(); ++c) pushGatesOf(static_cast<int>(c));
 
     size_t gates = 0;
     while (!queue_.empty()) {
@@ -483,14 +488,13 @@ bool Wrapper::run(V3 lo, V3 hi) {
         const Gate g = queue_.top();
         queue_.pop();
         const Cell& C = cells_[g.cell];
-        if (!C.alive || C.gen != g.gen || !C.outside) continue;
+        if (!C.alive || C.gen != g.gen) continue;
         const int into = C.n[g.face];
-        if (into < 0 || cells_[into].outside || cells_[into].infinite) continue;
+        if (cells_[into].outside) continue;
         V3 sp;
         if (steinerPoint(g.cell, into, sp)) {
             if (++steiner_ > kMaxSteinerPoints) return false;
             const std::vector<int> made = insert(sp);
-            for (int c : made) cells_[c].outside = cells_[c].infinite;   // new cells are inside
             // New gates can only touch the new cells: theirs, and their
             // outside neighbours' faces onto them.
             for (int c : made) {
@@ -525,7 +529,8 @@ manifold::MeshGL64 Wrapper::skin() const {
         if (!C.alive || C.outside) continue;
         for (int f = 0; f < 4; ++f) {
             const int nb = C.n[f];
-            if (nb >= 0 && !cells_[nb].outside) continue;
+            // The outermost faces are all of infinite cells, which are outside.
+            if (OSCAD_ALWAYS(nb >= 0) && !cells_[nb].outside) continue;
             // Wound so the normal points away from v[f], out of the inside cell.
             int r[3], k = 0;
             for (int i = 0; i < 4; ++i)
@@ -608,8 +613,8 @@ std::vector<ColoredBody> generateAlphaWrap(Evaluator& ev, const CSGParams& param
     // wrapped together.
     bool colorTaken = false, sawSection = false;
     for (const ColoredBody& b : bodies) {
-        if (b.role != BodyRole::Normal || (!b.body && !b.rawMesh)) {
-            sawSection = sawSection || (b.role == BodyRole::Normal && b.section);
+        if (b.role != BodyRole::Normal || !b.body) {
+            sawSection = sawSection || b.role == BodyRole::Normal;
             out.push_back(b);
             continue;
         }
