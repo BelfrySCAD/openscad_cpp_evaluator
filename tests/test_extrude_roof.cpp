@@ -628,6 +628,30 @@ TEST(Roof, VoronoiRoofOverATinyStepStaysBounded) {
     expectVoronoiRoof("union() { square([500,1000]); translate([500.0012,.0012]) square([500,1000]); }", 2 * 500.0 * 500 / 4 * (1000 - 500.0 / 3), 250, 1e-3);
 }
 
+// An outline touching itself at a point on one of its straight sides: each
+// drew nothing, as the point was a corner on one side of the touch only.
+// The volumes are the integral of the distance to the outline, on a grid.
+TEST(Roof, VoronoiRoofOfAnOutlineTouchingItself) {
+    // A square hole pinching off the tip of a diamond.
+    expectVoronoiRoof("difference() { circle(10,$fn=4); translate([8.5,-.5]) square(1); }", 469.020, 7.07107, 1e-4);
+    // Four of them.
+    expectVoronoiRoof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.867, 7.07107, 2e-4);
+    // One triangle's tip against another's side.
+    expectVoronoiRoof("union() { polygon([[8,0],[2,5],[6,5]]); polygon([[3,5],[2,8],[8,6]]); }", 6.80221, 1.16310, 1e-5);
+}
+
+// The corners of holes against the outline were collisions before the
+// wavefront had moved, and with four of them it lost its way: 462.174, and
+// near the floor a cut larger than the floor.
+TEST(Roof, StraightRoofOfHolesTouchingTheOutline) {
+    expectRoof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.552404, 7.0710678, 1e-6);
+    // Corners of the hole and the outline in one place: 54.611, a fifth of it lost.
+    expectRoof("difference() { square(10); polygon([[10,1],[9,9],[9,0]]); polygon([[3,7],[4,0],[6,4]]); }", 69.398916, 2.636039, 1e-6);
+    // Holes touching a side with a corner: roofed right all along, and the
+    // floor under them must not be filled in either.
+    expectRoof("difference() { square(10); polygon([[7,5],[0,7],[9,8]]); translate([4,9]) square([2,1]); }", 78.824202, 3.0098076, 1e-6);
+}
+
 TEST(Roof, UnknownMethodWarnsAndFallsBackToVoronoi) {
     std::string lastWarning;
     Evaluated e = evalSrc("roof(method=\"bogus\") square(4, center=true);", [&](const std::string& msg) { lastWarning = msg; });

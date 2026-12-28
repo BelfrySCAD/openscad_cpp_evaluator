@@ -224,7 +224,10 @@ no CGAL, and no OpenSCAD roof source read. It simulates the shrinking wavefront 
 by angle), O(n^2 log n): 5000 vertices in ~0.5 s. Its input is welded first (`weldContours`: corners
 within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union), because a 2D
 union often hands back pieces sharing an edge as separate outlines a hairline apart, and spikes
-are cut away (`dropSpikes`). It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
+are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its contours are joined
+up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part of it and no
+collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side, as Boost
+allows no edge to run through the end of another. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
 vertex set on every shape compared that the reference does not crash on -- the reference segfaults
 on many unions of rectangles/triangles that touch along edges, so those were checked only for being
 valid 45-degree roofs (roof area = floor area x sqrt 2). Until this landed both methods built the
