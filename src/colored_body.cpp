@@ -150,7 +150,9 @@ manifold::Manifold growMarked(const manifold::Manifold& part, const manifold::Me
         if (len == 0) continue;
         for (int k = 0; k < 3; ++k) {
             const manifold::vec3 a = at(v[(k + 1) % 3]) - at(v[k]), b = at(v[(k + 2) % 3]) - at(v[k]);
-            normal[canon[v[k]]] += face / len * std::atan2(len, manifold::la::dot(a, b));  // len is |a x b| at every corner
+            // Neither length is 0: `len` is |a x b|.
+            const double cosine = manifold::la::dot(a, b) / (manifold::la::length(a) * manifold::la::length(b));
+            normal[canon[v[k]]] += face / len * std::acos(std::clamp(cosine, -1.0, 1.0));
         }
     }
     PosMap moveTo;
