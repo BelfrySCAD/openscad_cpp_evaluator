@@ -39,6 +39,7 @@ enum class Op {
     PushConst,      // a = constant pool index
     PushBool,       // a = 0/1
     UnknownRef,     // a = names index, b = 1 for a module: warns and pushes undef
+    BindReference,  // the reference on top (`function f`, f declared in a module) keeps ctx.let_
     LoadLocal,      // a = slot index
     StoreLocal,     // a = slot index (pops)
     LoadDyn,        // a = name pool index ($-prefixed)
@@ -208,7 +209,8 @@ enum class Op {
     // there's no branch to emit here).
     Echo,
     // `profile_time(args) body`: ProfileTimeStart pops its b evaluated
-    // arguments, keeps the label (argument a, the named one, unless it is
+    // arguments, warns about any not expected (node, the ProfileTimeOp),
+    // keeps the label (argument a, the named one, unless it is
     // undef, then argument c, the first positional; -1 for none) and
     // pushes it with the clock's start time; ProfileTimeEnd, after the
     // body, pops body/start/label, prints the PROFILE line and pushes the
@@ -914,8 +916,7 @@ struct CompiledChunk {
             // does NOT append a CSGNode to the parent's accumulator: it
             // discards the subtree and pushes the measurement object() onto
             // the operand stack instead. Its `node` is a RenderExpression,
-            // not a ModularCall -- warnUnexpectedBuiltinArgs already
-            // self-guards on that (registry.cpp).
+            // not a ModularCall.
             Measure,
             LinearExtrude,
             RotateExtrude,
@@ -1003,9 +1004,9 @@ struct CompiledChunk {
     std::vector<CallSite> callSites;
     std::vector<UpvalueRef> upvalues;
     std::vector<ClosureSite> closureSites;
-    // Op::MakeModuleClosure's sites. `captures` is applied in order, so a
-    // later (more inner) binding of a name wins; a capture whose targetDecl
-    // is the chunk's own selfDecl reads this frame's slot.
+    // Op::MakeModuleClosure's sites. `captures` holds each visible name once,
+    // its innermost binding; a capture whose targetDecl is the chunk's own
+    // selfDecl reads this frame's slot.
     struct ModuleClosureSite {
         const oscad::ModuleLiteral* node = nullptr;
         std::vector<UpvalueRef> captures;

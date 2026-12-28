@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -114,35 +115,10 @@ class RoofMesh {
         }
     }
 
-    // A vertex no triangle uses -- the far end of an unbounded Voronoi edge
-    // outside the outline can lie 10^12 away -- would stretch the bounding
-    // box Manifold sizes its tolerance by, and its cleanup would then
-    // collapse the whole roof; such vertices are left out. (Only when one
-    // lies well beyond the rest: renumbering reorders the output, and one
-    // nearer changes the tolerance by no more than a few times.)
     manifold::Manifold build() {
         mesh_.numProp = 3;
-        const size_t n = mesh_.vertProperties.size() / 3;
-        std::vector<bool> used(n, false);
         for (const auto& t : triangles_) {
-            for (int i : t) used[i] = true;
-        }
-        manifold::Box box;
-        for (size_t i = 0; i < n; ++i) {
-            if (used[i]) box.Union(manifold::vec3(mesh_.vertProperties[3 * i], mesh_.vertProperties[3 * i + 1], mesh_.vertProperties[3 * i + 2]));
-        }
-        std::vector<uint64_t> to(n);
-        std::vector<double> kept;
-        bool stray = false;
-        for (size_t i = 0; i < n; ++i) {
-            const manifold::vec3 p(mesh_.vertProperties[3 * i], mesh_.vertProperties[3 * i + 1], mesh_.vertProperties[3 * i + 2]);
-            stray = stray || (!used[i] && la::maxelem(la::abs(p)) > 16 * box.Scale());
-            to[i] = kept.size() / 3;
-            if (used[i]) kept.insert(kept.end(), {p.x, p.y, p.z});
-        }
-        if (stray) mesh_.vertProperties = std::move(kept);
-        for (const auto& t : triangles_) {
-            for (int i : t) mesh_.triVerts.push_back(stray ? to[i] : static_cast<uint64_t>(i));
+            for (int i : t) mesh_.triVerts.push_back(static_cast<uint64_t>(i));
         }
         manifold::Manifold body(mesh_);
         if (body.Status() == manifold::Manifold::Error::NoError) return body;
@@ -281,13 +257,38 @@ class RoofBuilder {
         std::vector<int>& path = it->second;
         if (inserted) {
             path.push_back(roofVertex(key.vertex0()));
-            if (key.is_curved() && info(key.vertex0()).p != info(key.vertex1()).p) parabola(key, path);
+            if (const std::optional<Parabola> arc = parabola(key)) {
+                const double byAngle = std::abs(arc->sweep) * 180 / kPi / (2 * fa_);
+                const double byLength = la::length(info(key.vertex1()).p - info(key.vertex0()).p) * toWorld_ / fs_;
+                const int pieces = std::max(1, static_cast<int>(std::ceil(std::max(byAngle, byLength))));
+                for (int i = 1; i < pieces; ++i) {
+                    const auto [p, z] = arc->at(i, pieces);
+                    path.push_back(mesh_.vertex(p, z));
+                }
+            }
             path.push_back(roofVertex(key.vertex1()));
         }
         return forward ? path : std::vector<int>(path.rbegin(), path.rend());
     }
 
-    void parabola(const VoronoiEdge& e, std::vector<int>& path) {
+    // The curve of a Voronoi edge between a corner and an edge.
+    struct Parabola {
+        Vec2 focus, n; // the corner; the unit normal from the edge's line to it
+        double h;      // their distance
+        double start, sweep; // seen from the corner, the ends' directions
+        // The point i of `of` equal steps along the sweep, and its height.
+        VertexInfo at(int i, int of) const {
+            const double angle = start + sweep * i / of;
+            const Vec2 u{std::cos(angle), std::sin(angle)};
+            // The point along u from the focus that is as far from it as
+            // from the edge's line: t = h + t (u . n).
+            const double t = h / (1 - la::dot(u, n));
+            return {focus + u * t, t};
+        }
+    };
+    // Nothing for an edge that is straight, or as good as.
+    std::optional<Parabola> parabola(const VoronoiEdge& e) const {
+        if (!e.is_curved() || info(e.vertex0()).p == info(e.vertex1()).p) return std::nullopt;
         const VoronoiCell& pc = e.cell()->contains_point() ? *e.cell() : *e.twin()->cell();
         const VoronoiCell& sc = e.cell()->contains_point() ? *e.twin()->cell() : *e.cell();
         const Vec2 focus = pointSite(pc);
@@ -298,29 +299,18 @@ class RoofBuilder {
             n = -n;
             h = -h;
         }
-        if (h < kTol) return;
+        if (h < kTol) return std::nullopt;
         const Vec2 a = info(e.vertex0()).p - focus, b = info(e.vertex1()).p - focus;
-        const double sweep = std::atan2(cross2(a, b), la::dot(a, b));
-        const double byAngle = std::abs(sweep) * 180 / kPi / (2 * fa_);
-        const double byLength = la::length(b - a) * toWorld_ / fs_;
-        const int pieces = std::max(1, static_cast<int>(std::ceil(std::max(byAngle, byLength))));
-        const double start = std::atan2(a.y, a.x);
-        for (int i = 1; i < pieces; ++i) {
-            const double angle = start + sweep * i / pieces;
-            const Vec2 u{std::cos(angle), std::sin(angle)};
-            // The point along u from the focus that is as far from it as
-            // from the edge's line: t = h + t (u . n).
-            const double t = h / (1 - la::dot(u, n));
-            path.push_back(mesh_.vertex(focus + u * t, t));
-        }
+        return Parabola{focus, n, h, std::atan2(a.y, a.x), std::atan2(cross2(a, b), la::dot(a, b))};
     }
 
     // A point on one of the cell's Voronoi edges, away from its ends (or the
-    // end itself for an edge contracted to a point).
-    Vec2 sample(const VoronoiEdge& e) {
-        const std::vector<int> path = edgePath(e);
-        if (path.size() > 2) return mesh_.position(path[path.size() / 2]);
-        return (mesh_.position(path.front()) + mesh_.position(path.back())) * 0.5;
+    // end itself for an edge contracted to a point). It decides whether the
+    // edge is inside the outline, so it is found without edgePath: outside, a
+    // curve can run 10^5 times as far as the outline, in as many pieces.
+    Vec2 sample(const VoronoiEdge& e) const {
+        if (const std::optional<Parabola> arc = parabola(e)) return arc->at(1, 2).p;
+        return (info(e.vertex0()).p + info(e.vertex1()).p) * 0.5;
     }
 
     // Is `p`, which lies nearer to the corner `site` than to any edge, inside
@@ -453,7 +443,7 @@ class StraightSkeletonRoof {
                 lines_.push_back({n, d, la::dot(n, a)});
                 corners.push_back(node(a, 0));
             }
-            for (int i = 0; i < m; ++i) floor_.push_back({corners[i], corners[(i + 1) % m]});
+            floor_.push_back(corners);
             segs_.resize(lines_.size());
             for (int i = 0; i < m; ++i) {
                 addSeg(first + i, corners[i], corners[(i + 1) % m]);
@@ -524,17 +514,19 @@ class StraightSkeletonRoof {
                 cells[{cx, cy}].push_back(vertex[i]);
             }
         }
-        const auto loopsOf = [&](const std::vector<std::pair<int, int>>& segs) {
-            std::vector<std::vector<int>> loops;
-            for (const auto& loop : faceLoops(segs)) {
+        const auto cleaned = [&](const std::vector<std::vector<int>>& loops, bool split) {
+            std::vector<std::vector<int>> out;
+            for (const auto& loop : loops) {
                 std::vector<int> ids;
                 for (int i : loop) ids.push_back(vertex[i]);
-                cleanLoop(ids, loops);
+                cleanLoop(ids, out, split);
             }
-            return loops;
+            return out;
         };
-        for (const auto& segs : segs_) mesh_.fill(loopsOf(segs), true);
-        mesh_.fill(loopsOf(floor_), false);
+        for (const auto& segs : segs_) mesh_.fill(cleaned(faceLoops(segs), true), true);
+        // A hole joined to the outline at a corner stays joined: split off,
+        // touching it there, it would be filled in.
+        mesh_.fill(cleaned(floor_, false), false);
         return mesh_.build();
     }
 
@@ -873,10 +865,10 @@ class StraightSkeletonRoof {
     }
 
     // Appends to `out` what remains of a boundary loop once merged vertices
-    // have collapsed parts of it: repeats and out-and-back spikes go, and a
-    // loop that now touches itself is split there. Each spike's two edges
+    // have collapsed parts of it: repeats and out-and-back spikes go, and with
+    // `split` a loop that now touches itself is split there. Each spike's two edges
     // were paired with edges of other faces, which now pair with each other.
-    static void cleanLoop(std::vector<int> loop, std::vector<std::vector<int>>& out) {
+    static void cleanLoop(std::vector<int> loop, std::vector<std::vector<int>>& out, bool split) {
         std::vector<int> kept;
         for (int v : loop) {
             if (!kept.empty() && kept.back() == v) continue;
@@ -904,14 +896,14 @@ class StraightSkeletonRoof {
         if (kept.size() < 3) return;
         // Split where the loop passes through a vertex twice.
         std::map<int, size_t> seen;
-        for (size_t i = 0; i < kept.size(); ++i) {
+        for (size_t i = 0; split && i < kept.size(); ++i) {
             auto [it, fresh] = seen.try_emplace(kept[i], i);
             if (fresh) continue;
             std::vector<int> inner(kept.begin() + static_cast<std::ptrdiff_t>(it->second), kept.begin() + static_cast<std::ptrdiff_t>(i));
             std::vector<int> rest(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(it->second));
             rest.insert(rest.end(), kept.begin() + static_cast<std::ptrdiff_t>(i), kept.end());
-            cleanLoop(std::move(inner), out);
-            cleanLoop(std::move(rest), out);
+            cleanLoop(std::move(inner), out, split);
+            cleanLoop(std::move(rest), out, split);
             return;
         }
         out.push_back(std::move(kept));
@@ -965,16 +957,30 @@ class StraightSkeletonRoof {
     std::vector<int> reflex_;
     size_t dead_ = 0;
     std::vector<std::vector<std::pair<int, int>>> segs_; // per line: its face's boundary
-    std::vector<std::pair<int, int>> floor_; // the outline, as boundary segments
+    std::vector<std::vector<int>> floor_; // the outline
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> queue_;
     double now_ = 0;
     std::vector<std::pair<Vec2, double>> nodes_; // roof vertices: (x, y), z
 };
 
+using CornerSet = std::set<std::pair<double, double>>;
+
+// The corners the outline comes to more than once: where it touches itself.
+CornerSet touchingCorners(const std::vector<std::vector<Vec2>>& contours) {
+    CornerSet seen, twice;
+    for (const auto& c : contours) {
+        for (Vec2 p : c) {
+            if (!seen.insert({p.x, p.y}).second) twice.insert({p.x, p.y});
+        }
+    }
+    return twice;
+}
+
 // Removes the corners where an outline runs straight on (or doubles back):
 // they are no corners of the roof, and the Voronoi diagram passes straight
-// through them, which would leave them without a vertex to build from.
-void dropStraightCorners(std::vector<Vec2>& c) {
+// through them, which would leave them without a vertex to build from. The
+// corners in `keep` stay where the outline runs straight on.
+void dropStraightCorners(std::vector<Vec2>& c, const CornerSet& keep = {}) {
     bool changed = true;
     while (changed && c.size() >= 3) {
         changed = false;
@@ -983,6 +989,7 @@ void dropStraightCorners(std::vector<Vec2>& c) {
             // Grid coordinates stay below 2^30, so this is exact in 64 bits.
             const auto x = [](double v) { return static_cast<int64_t>(v); };
             if ((x(c[i].x) - x(prev.x)) * (x(next.y) - x(prev.y)) == (x(c[i].y) - x(prev.y)) * (x(next.x) - x(prev.x))) {
+                if (keep.contains({c[i].x, c[i].y}) && la::dot(c[i] - prev, next - c[i]) > 0) continue;
                 c.erase(c.begin() + static_cast<std::ptrdiff_t>(i));
                 changed = true;
             }
@@ -1040,6 +1047,59 @@ std::vector<std::vector<Vec2>> gridContours(const manifold::CrossSection& cs, do
         if (c.size() >= 3) contours.push_back(std::move(c));
     }
     return contours;
+}
+
+// The contours joined up afresh where they touch at a corner, so that each
+// passes through along the two sides of one wedge of the interior: a hole
+// touching the outline joins it, and pieces touching at a point part there.
+// Both roofs need it so -- a hole's corner against the outline is otherwise a
+// collision before anything has moved, which the wavefront can get wrong.
+std::vector<std::vector<Vec2>> partAtTouchingCorners(const std::vector<std::vector<Vec2>>& contours) {
+    const CornerSet touching = touchingCorners(contours);
+    if (touching.empty()) return contours;
+    struct Spoke {
+        double angle;
+        bool leaving;
+        size_t corner;
+    };
+    std::vector<Vec2> corners;
+    std::vector<size_t> next;
+    std::map<std::pair<double, double>, std::vector<Spoke>> spokes;
+    for (const auto& c : contours) {
+        const size_t first = corners.size(), m = c.size();
+        for (size_t i = 0; i < m; ++i) {
+            const Vec2 p = c[i], out = c[(i + 1) % m] - p, back = c[(i + m - 1) % m] - p;
+            corners.push_back(p);
+            next.push_back(first + (i + 1) % m);
+            if (!touching.contains({p.x, p.y})) continue;
+            spokes[{p.x, p.y}].push_back({std::atan2(out.y, out.x), true, first + i});
+            spokes[{p.x, p.y}].push_back({std::atan2(back.y, back.x), false, first + i});
+        }
+    }
+    const std::vector<size_t> was = next;
+    for (auto& [p, at] : spokes) {
+        // Counter-clockwise round the corner, each wedge of the interior lies
+        // between an edge leaving and the next one, arriving.
+        std::sort(at.begin(), at.end(), [](const Spoke& a, const Spoke& b) { return a.angle < b.angle; });
+        const size_t n = at.size();
+        bool wedges = true;
+        for (size_t i = 0; i < n; ++i) wedges = wedges && at[i].leaving != at[(i + 1) % n].leaving;
+        if (!wedges) continue; // edges along each other: left as they were
+        for (size_t i = 0; i < n; ++i) {
+            if (at[i].leaving) next[at[(i + 1) % n].corner] = was[at[i].corner];
+        }
+    }
+    std::vector<std::vector<Vec2>> parted;
+    std::vector<bool> used(corners.size(), false);
+    for (size_t s = 0; s < corners.size(); ++s) {
+        if (used[s]) continue;
+        parted.emplace_back();
+        for (size_t i = s; !used[i]; i = next[i]) {
+            used[i] = true;
+            parted.back().push_back(corners[i]);
+        }
+    }
+    return parted;
 }
 
 // The outline welded where it touches itself: a union can leave pieces
@@ -1106,13 +1166,16 @@ std::vector<std::vector<Vec2>> weldContours(std::vector<std::vector<Vec2>> conto
     }
     std::vector<std::vector<Vec2>> welded;
     for (const auto& path : Clipper2Lib::Union(paths, Clipper2Lib::FillRule::Positive)) {
-        std::vector<Vec2> c;
-        for (const auto& p : path) c.push_back(Vec2{static_cast<double>(p.x), static_cast<double>(p.y)});
-        dropStraightCorners(c);
-        dropSpikes(c);
-        if (c.size() >= 3) welded.push_back(std::move(c));
+        welded.emplace_back();
+        for (const auto& p : path) welded.back().push_back(Vec2{static_cast<double>(p.x), static_cast<double>(p.y)});
     }
-    return welded;
+    const CornerSet touching = touchingCorners(welded);
+    for (auto& c : welded) {
+        dropStraightCorners(c, touching);
+        dropSpikes(c);
+    }
+    std::erase_if(welded, [](const auto& c) { return c.size() < 3; });
+    return partAtTouchingCorners(welded);
 }
 
 // Each contour rotated to start at its least corner, and the contours sorted:
@@ -1144,6 +1207,10 @@ manifold::Manifold voronoiRoof(const manifold::CrossSection& cs, double fa, doub
         double toGrid = 1;
         std::vector<std::vector<Vec2>> contours = gridContours(cs, toGrid, bits);
         std::vector<std::vector<Vec2>> welded = weldContours(contours);
+        // Boost needs the corners where the outline touches itself, on both
+        // sides: an edge may not run through the end of another.
+        const CornerSet touching = touchingCorners(welded);
+        for (auto& c : welded) dropStraightCorners(c, touching);
         // An outline welding leaves as it was keeps its own order, so its
         // roof is the same, vertex for vertex, as without welding.
         if (canonical(welded) != canonical(contours)) contours = std::move(welded);
@@ -1159,6 +1226,7 @@ manifold::Manifold voronoiRoof(const manifold::CrossSection& cs, double fa, doub
 manifold::Manifold straightRoof(const manifold::CrossSection& cs) {
     double toGrid = 1;
     std::vector<std::vector<Vec2>> contours = weldContours(gridContours(cs, toGrid));
+    for (auto& c : contours) dropStraightCorners(c);
     if (contours.empty()) return manifold::Manifold();
     return StraightSkeletonRoof(contours, 1 / toGrid).build();
 }

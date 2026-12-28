@@ -541,3 +541,73 @@ TEST(ManifoldCache, AHitIsTheSameSolidNotAFloatRoundedCopy) {
         }
     }
 }
+
+namespace {
+// The source line of each part of each drawn body, by its originalID.
+std::vector<int> sourceLines(const Evaluated& e) {
+    std::vector<int> lines;
+    const auto add = [&](uint32_t id) {
+        auto node = e.ev.idToNode.find(id);
+        lines.push_back(node == e.ev.idToNode.end() ? -1 : node->second->position().line);
+    };
+    for (const ColoredBody& b : e.bodies) {
+        if (b.section) add(b.sectionId.value_or(0));
+        else for (uint32_t id : b.body->GetMeshGL().runOriginalID) add(id);
+    }
+    return lines;
+}
+} // namespace
+
+// What a render() expression measures is stored for the drawing to use, so
+// it must be stored as if it were drawn: which node made each part, and the
+// colours of a merge. It was stored without, and the first use of it became
+// the source of every other.
+TEST(ManifoldCache, ShapesFirstBuiltByARenderExpressionMapToTheirOwnLines) {
+    const std::string srcs[] = {
+        "x = render() { sphere(5); };\nsphere(5);\ntranslate([20,0,0])\nsphere(5);\n",
+        "sphere(5);\ntranslate([20,0,0])\nsphere(5);\nx = render() { sphere(5); };\n",
+        "sphere(5);\ntranslate([20,0,0])\nsphere(5);\necho(render() { sphere(5); }.volume);\n",
+        // The parts of one shape, and the same part twice in it.
+        "module m() { union() {\ncube(2);\ntranslate([9,0,0])\nsphere(1);\ntranslate([20,0,0])\nsphere(1);\n} }\n"
+        "x = render_module(\"m\");\nm();\ntranslate([0,9,0]) m();\n",
+        "x = render() { square(5); };\nsquare(5);\ntranslate([20,0,0])\nsquare(5);\n",
+    };
+    for (const std::string& src : srcs) {
+        const std::vector<int> want = sourceLines(evalSrc(src));
+        auto cache = std::make_shared<ManifoldCache>();
+        for (int run = 0; run < 3; ++run)
+            EXPECT_EQ(sourceLines(evalSrcWithCache(src, cache)), want) << src << "run " << run;
+    }
+}
+
+TEST(ManifoldCache, AMergeFirstBuiltByARenderExpressionKeepsItsColours) {
+    const std::string shape = "difference() { color(\"red\") cube(10); color(\"blue\") sphere(5); }";
+    for (const std::string& src : {"x = render() { " + shape + " };\n" + shape,
+                                   std::string("x = render() { difference() { cube(10); sphere(5); } };\n"
+                                               "difference() { cube(10); sphere(5); }")}) {
+        const Evaluated plain = evalSrc(src);
+        const Evaluated cached = evalSrcWithCache(src, std::make_shared<ManifoldCache>());
+        ASSERT_EQ(distinctColors(plain.bodies.at(0)).size(), 2u);
+        EXPECT_EQ(distinctColors(cached.bodies.at(0)), distinctColors(plain.bodies.at(0))) << src;
+    }
+}
+
+// A pause in the debugger builds what there is so far, into the same cache.
+TEST(ManifoldCache, ShapesFirstBuiltAtADebuggerPauseMapToTheirOwnLines) {
+    const std::string src = "sphere(5);\ntranslate([20,0,0])\nsphere(5);\ncube(1);\n";
+    auto cache = std::make_shared<ManifoldCache>();
+    Evaluator* paused = nullptr;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                           const DebugFramesFn&) {
+        if (line == 2) paused->generatePartialTree(); // the first sphere
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, cache, hooks);
+    paused = &ev;
+    auto ast = parseSrc(src);
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.resolveTree(ast, ctx);
+    EXPECT_EQ(sourceLines(evalSrcWithCache(src, cache)), sourceLines(evalSrc(src)));
+}

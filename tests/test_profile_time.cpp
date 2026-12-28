@@ -44,6 +44,30 @@ TEST(ProfileTime, ExpressionFormWorksInsideAFunction) {
     EXPECT_NE(std::find(msgs.begin(), msgs.end(), "ECHO: v = 42"), msgs.end());
 }
 
+// As the statement form, and every other call: the last label counts, and a
+// repeated, unknown or surplus argument warns.
+TEST(ProfileTime, ExpressionFormReadsItsArgumentsAsTheStatementFormDoes) {
+    for (const std::string body : {" 3;", " cube(1);"}) {
+        const bool isExpr = body == " 3;";
+        std::vector<std::string> msgs;
+        auto e = evalSrc((isExpr ? "x = " : "") + std::string("profile_time(label=\"a\", label=\"b\")") + body +
+                             (isExpr ? "y = " : "") + "profile_time(\"c\", 1, label=\"d\", zz=2)" + body,
+                         [&](const std::string& m) { msgs.push_back(m.substr(0, m.find(" in file "))); });
+        std::vector<std::string> warned;
+        for (const std::string& m : msgs)
+            if (m.rfind("WARNING: ", 0) == 0) warned.push_back(m);
+        EXPECT_EQ(warned, (std::vector<std::string>{"WARNING: argument \"label\" supplied more than once",
+                                                    "WARNING: Too many unnamed arguments supplied",
+                                                    "WARNING: argument \"label\" overrides positional argument",
+                                                    "WARNING: variable \"zz\" not specified as parameter"}))
+            << body;
+        auto p = profileLines(msgs);
+        ASSERT_EQ(p.size(), 2u) << body;
+        EXPECT_TRUE(contains(p[0], "PROFILE: b: ")) << p[0];
+        EXPECT_TRUE(contains(p[1], "PROFILE: d: ")) << p[1];
+    }
+}
+
 TEST(ProfileTime, WithoutALabelItNamesTheLine) {
     std::vector<std::string> msgs;
     auto e = evalSrc("\n\nx = profile_time() 1;", [&](const std::string& m) { msgs.push_back(m); });

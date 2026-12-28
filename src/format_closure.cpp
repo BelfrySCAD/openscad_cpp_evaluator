@@ -66,6 +66,20 @@ std::string join(const Seq& items, const char* sep) {
 // parentheses belong to for/if/each rather than to the vector.
 std::string wrapped(const ASTNode& n) { return "(" + fmt(n) + ")"; }
 
+// Whether `n` is a clause: a for, if or each, or a let around one. A let
+// around a plain value is the ordinary let expression.
+bool isClause(const ASTNode& n) {
+    switch (n.kind()) {
+    case NodeKind::ListCompFor:
+    case NodeKind::ListCompCFor:
+    case NodeKind::ListCompIf:
+    case NodeKind::ListCompIfElse:
+    case NodeKind::ListCompEach: return true;
+    case NodeKind::ListCompLet: return isClause(*static_cast<const oscad::ListCompLet&>(n).body);
+    default: return false;
+    }
+}
+
 std::string fmt(const ASTNode& n) {
     switch (n.kind()) {
     case NodeKind::Identifier:
@@ -198,7 +212,7 @@ std::string fmt(const ASTNode& n) {
     }
     case NodeKind::ListCompLet: {
         const auto& l = static_cast<const oscad::ListCompLet&>(n);
-        return "let(" + join(l.assignments, ", ") + ") " + fmt(*l.body);
+        return "let(" + join(l.assignments, ", ") + ") " + (isClause(*l.body) ? wrapped(*l.body) : fmt(*l.body));
     }
 
     case NodeKind::CommentedExpr:

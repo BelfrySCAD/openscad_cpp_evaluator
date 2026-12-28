@@ -249,3 +249,28 @@ TEST(UnexpectedArgs, TheLastRepeatedValueWins) {
             [&](const std::string& msg) { if (msg.rfind("ECHO: ", 0) == 0) echoes.push_back(msg); });
     EXPECT_EQ(echoes, (std::vector<std::string>{"ECHO: 2", "ECHO: 30", "ECHO: true"}));
 }
+
+// Every argument is evaluated, a surplus or unknown one too, and all of them
+// before the call complains about any -- a builtin module's as well.
+TEST(UnexpectedArgs, EveryArgumentIsEvaluatedBeforeTheWarnings) {
+    const auto lines = [](const std::string& code) {
+        std::vector<std::string> out;
+        evalSrc(code, [&](const std::string& m) { out.push_back(m.substr(0, m.find(" in file "))); });
+        return out;
+    };
+    const std::string many = "WARNING: Too many unnamed arguments supplied";
+    const std::string unknown = "WARNING: variable \"zz\" not specified as parameter";
+    EXPECT_EQ(lines("module m(a) echo(a); m(1, 2, echo(\"late\") 3, nope, zz = echo(\"named\") 4);"),
+              (std::vector<std::string>{"ECHO: \"late\"", "WARNING: Ignoring unknown variable \"nope\"", "ECHO: \"named\"",
+                                        many, unknown, "ECHO: 1"}));
+    EXPECT_EQ(lines("module m(a) echo(a); m(1, 2, a = echo(\"last\") 5);"),
+              (std::vector<std::string>{"ECHO: \"last\"", many, "WARNING: argument \"a\" overrides positional argument",
+                                        "ECHO: 5"}));
+    EXPECT_EQ(lines("v = module(a) { echo(a); }; v(1, echo(\"late\") 2);"),
+              (std::vector<std::string>{"ECHO: \"late\"", many, "ECHO: 1"}));
+    for (const std::string call : {"cube(1, true, ", "translate([1, 0, 0], ", "color(\"red\", 1, ", "union(", "hull(",
+                                   "linear_extrude(1, [0, 0, 1], 1, false, 0, 1, 1, 1, 1, "})
+        EXPECT_EQ(lines(call + "echo(\"late\") 3, zz = nope) square(1);"),
+                  (std::vector<std::string>{"ECHO: \"late\"", "WARNING: Ignoring unknown variable \"nope\"", many, unknown}))
+            << call;
+}

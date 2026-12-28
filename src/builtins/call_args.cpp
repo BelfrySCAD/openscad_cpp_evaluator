@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/call_args.hpp"
 
+#include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include "openscad_cpp_parser/ast/module_instantiation.hpp"
@@ -107,6 +108,7 @@ ResolvedCallArgs resolveCallArgs(Evaluator& ev, const std::vector<std::unique_pt
 
 ResolvedCallArgs resolveCallArgs(Evaluator& ev, const oscad::ModularCall& call, EvalContext& ctx) {
     ResolvedCallArgs r = resolveCallArgs(ev, call.arguments, ctx);
+    warnUnexpectedBuiltinArgs(ev, call);  // once all are evaluated
     if (r.args.named.empty() || r.args.positional.empty()) return r;
     const std::vector<std::string>* order = builtinPositionalParams(call.name->name);
     if (!order) return r;

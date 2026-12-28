@@ -224,7 +224,10 @@ no CGAL, and no OpenSCAD roof source read. It simulates the shrinking wavefront 
 by angle), O(n^2 log n): 5000 vertices in ~0.5 s. Its input is welded first (`weldContours`: corners
 within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union), because a 2D
 union often hands back pieces sharing an edge as separate outlines a hairline apart, and spikes
-are cut away (`dropSpikes`). It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
+are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its contours are joined
+up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part of it and no
+collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side, as Boost
+allows no edge to run through the end of another. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
 vertex set on every shape compared that the reference does not crash on -- the reference segfaults
 on many unions of rectangles/triangles that touch along edges, so those were checked only for being
 valid 45-degree roofs (roof area = floor area x sqrt 2). Until this landed both methods built the
@@ -387,7 +390,8 @@ expression-level stops.
 stop begins (`Instruction::stopSite`, chained through `CompiledChunk::stopSites` when several
 nested statements begin at one instruction), and `driveVm` calls `checkDebug` there, per frame, only
 when the line differs from that frame's last stop or the pc did not move forward (a loop came
-round). So the stops are the reference's statement-level ones with repeats on one line collapsed;
+round). A call or a ternary on the line its statement has just stopped on is not a stop either.
+So the stops are the reference's statement-level ones with repeats on one line collapsed;
 the only expr-level stops left are module-level if/for branch markers, which both front ends ignore
 except for Pause and forced stops. `DebugHooksParity` in `tests/test_debug_hooks.cpp` keeps the
 reference-captured `(line, expr_level, forced)` sequences the VM still matches; the ones that
@@ -834,9 +838,9 @@ grep for `ponytail:`.
   `ContextFrame::is_config_variable` — a `$`-name is a dynamic-scope override, never a parameter).
   The check has to be repeated at **every** argument-binding path, since none of them share a
   choke point: `bindArgs` (user modules, `user_calls.cpp`), `buildBoundArgs` (user functions,
-  `bytecode_vm.cpp`), `callBuiltinModule` (builtin modules, `csg_resolve.cpp`) and the VM's own
-  `Op::PushBuiltinWrap`/`Op::PushCsgWrap` handlers — the transform/color/hull/minkowski/render/
-  extrude/projection/offset/roof/CSG family, which never reach `callBuiltinModule`.
+  `bytecode_vm.cpp`) and `resolveCallArgs` (every builtin module, `builtins/call_args.cpp`). Each
+  evaluates **every** argument first, the ones it then warns about included, and warns afterwards,
+  in argument order, as the reference does.
   `tests/test_unexpected_args.cpp` covers each. Builtin
   parameter names live in `builtinParamNames` (`registry.cpp`): each list is the union of real
   OpenSCAD's own `Parameters::parse` declaration and any extra name this port reads via `getArg`,
@@ -1905,7 +1909,7 @@ re-summarised. Bindings: `Evaluator(coverage=True)` → `ev.coverage_result`, a 
   `render()` children). A modifier (`%`/`#`/`!`/`*`) is the statement; the call it wraps is
   not one of its own. The first statement of an if/else arm carries `arm=true`.
 - **branch** — a ternary arm, a comprehension if/else arm, the right operand of `&&`/`||`.
-- **body** — a function, module or function-literal declaration: was it ever entered?
+- **body** — a function or module declaration, or a literal of either: was it ever entered?
 
 Hits are recorded at deliberate points, once per execution: `Op::Cover` (emitted per
 statement by `compileOneStatement` and at every arm, only when the Evaluator was built with
@@ -2059,15 +2063,15 @@ No stored script path is needed to tell the user's file from a library:
 Exposed to Python as `node.call_sites` (innermost-first `_CallFrame`s, each a
 `_Position` plus `is_module`), with `node.call_site` as the innermost.
 
-`Evaluator::measuring_` is set for the whole generate. It suppresses the four
-writes that exist solely to describe *drawn* geometry — `idToNode`/`idToColor`/`idToCallChain` in
-`tagGenerated`, `tagDisplayOnly` and `tagSections`, the `restampCachedIds` call on a cache hit,
-and `cacheProducer_` — because those tables are cleared once per pass, so a leak
-is permanent and surfaces later as wrong click-to-source. It also suppresses
-`checkDebug`, which would otherwise inject stops at the paused statement's own
-`callStack_` depth. The **geometry cache stays on**: `cacheKey` is
-content-addressed, so an entry a measurement stores is genuinely reusable by the
-real render.
+`Evaluator::measuring_` is set for the whole generate. It suppresses `checkDebug`, which
+would otherwise inject stops at the paused statement's own `callStack_` depth, and, with no
+cache (`measuring()`), what exists solely to describe *drawn* geometry —
+`idToNode`/`idToColor`/`idToCallChain` in `tagGenerated`, `tagDisplayOnly` and `tagSections`,
+and the colours of a merge. The **geometry cache stays on**: `cacheKey` is content-addressed,
+so an entry a measurement stores is genuinely reusable by the real render. Such an entry must
+be as complete as a drawn one (attribution, colours, 2D ids), so with a cache all of that is
+recorded, but in tables `measureCsgSubtree` swaps in and throws away: the drawing's own are
+cleared once per pass, so a leak is permanent and surfaces later as wrong click-to-source.
 
 Two details in the mesh conversion are load-bearing and silent when wrong: the
 winding is **reversed** on the way out (Manifold's `triVerts` is CCW), and
@@ -2126,7 +2130,10 @@ call, portable) make the same value. The syntax form is the parser's
 expression, so `(function cos) == c` needs its parentheses. The compiler
 resolves it once, at compile time, to a `PushConst` (an unknown name warns
 `Ignoring unknown function`). Both forms go through
-`functionReference()` (`function_builtins.hpp`).
+`functionReference()` (`function_builtins.hpp`). A reference to a function or
+module declared **in a module** keeps that module's variables, as a literal
+written there does, wherever it is called: `Evaluator::bindReference` sets its
+`capturedLet`, at `Op::BindReference` for the syntax forms.
 
 `function_ref("name")` returns the function `name` as a function value: a user
 function found from the call site's scope as a call there would find it (so a
@@ -2180,7 +2187,7 @@ children(); };` is a module literal. BelfrySCAD #1190.
   literal's `capturedLet` passed down to `callCtxFor`. A builtin runs under its own
   name: `callName(node)` pushes an override for that call node, and the
   resolvers that switch on the name (`computeTransformParams`, `resolve2d`,
-  `resolveCsg`, `warnUnexpectedBuiltinArgs`) read `ev.callName(node)`, never
+  `resolveCsg`, `resolveCallArgs`) read `ev.callName(node)`, never
   `node.name`. A literal's call-stack frame takes the name it was called
   through, so traces read `call of 'm()'` and `parent_module(0)` is `"m"`.
   (`callBuiltinModuleValue`); an unknown name warns `Ignoring unknown module`.
@@ -2192,6 +2199,8 @@ children(); };` is a module literal. BelfrySCAD #1190.
   slots and each enclosing level's (`CompileScope::flatten`, as `render()`'s
   Measure does), since a function keeps its parameters and lets in slots no
   EvalContext can see. Over-capturing is harmless: all are in lexical scope.
+  A function literal around it captures the same of the levels outside itself
+  (`bubbleEscapingCaptures`), since their frames may be gone when it runs.
   The literal's own body compiles as any module body does when it is called.
   `CapturesSlotLocalsOnTheVm` fails without the slot capture.
 - **Calling one as a function** (`m(1)` in an expression) warns `A module
@@ -2470,7 +2479,7 @@ and Manifold later collapsed it with 0.27 of the volume.
 - `cleanShells`: zero-volume shells are dropped, and each remaining shell is probed against the
   definition (in A, in a piece) so a spurious solid or void goes and a real one stays. A void is
   never `Compose`d back (Compose ignores an inside-out shell): solids minus voids turned right side
-  out.
+  out, from the outside in, so that a solid inside a void is added after that void is taken out.
 - `|d|` below `1e-7` of the part's size returns the input: double precision cannot place it.
 
 **Exact contact.** Where parts meet at precisely the offset distance, every contact joins (the

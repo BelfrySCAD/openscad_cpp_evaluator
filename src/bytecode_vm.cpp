@@ -44,6 +44,13 @@ CallArgs& buildCallArgs(const CompiledChunk::CallSite& site, Value* args, size_t
     return callArgs;
 }
 
+// A call whose callee is no function: named if it was written as a name or
+// a member, else described by its type.
+void warnNotAFunction(Evaluator& ev, const CompiledChunk::CallSite& site, const Value& callee, const oscad::Position* pos) {
+    if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", pos);
+    else ev.warn("Can't call function on " + oscTypeName(callee), pos);
+}
+
 // Replays bindArgs' own positional/named matching rule (a positional
 // argument takes the next parameter not already bound, later write for a
 // repeated name wins) against already-evaluated `args`, for a callee whose own parameter
@@ -198,19 +205,23 @@ static void pushVmFrame(Evaluator& ev, std::unique_ptr<VmFrame> frame) {
 // (Instruction::stopSite). Each fires when its line differs from this
 // frame's last stop, or when the pc did not move forward since the last
 // marked instruction (a loop came back round): stopping at every mark
-// would pause several times on one line. A call passes callSite, so
-// checkDebug drops it on its statement's own line.
+// would pause several times on one line. A call or a ternary passes
+// callSite, so checkDebug drops it on its statement's own line -- unless a
+// loop came round to it, or this is a function's body, which no statement's
+// stop came before.
 static void vmStatementStop(Evaluator& ev, VmFrame& f, const Instruction& ins) {
-    bool cameRound = f.pc <= f.stopPc;
+    bool cameRound = f.stopLine >= 0 && f.pc <= f.stopPc; // a fresh frame has not been anywhere
     f.stopPc = f.pc;
+    const bool functionBody = f.chunk->selfDecl && !f.chunk->isModule && f.code == f.chunk->bodyCode.data();
     for (int i = ins.stopSite; i >= 0; i = f.chunk->stopSites[static_cast<size_t>(i)].next) {
         const oscad::ASTNode& node = *f.chunk->stopSites[static_cast<size_t>(i)].node;
         const int line = node.position().line;
         if (line == f.stopLine && !cameRound) continue;
+        const bool callSite = !cameRound && !functionBody && (node.kind() == oscad::NodeKind::PrimaryCall ||
+                                                              node.kind() == oscad::NodeKind::TernaryOp);
         f.stopLine = line;
         cameRound = false;
-        ev.checkDebug(node, f.ctxChain.back(), /*forced=*/false, /*exprLevel=*/false,
-                      /*callSite=*/node.kind() == oscad::NodeKind::PrimaryCall);
+        ev.checkDebug(node, f.ctxChain.back(), /*forced=*/false, /*exprLevel=*/false, callSite);
     }
 }
 
@@ -613,6 +624,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     f.stack.push_back(Value{});
                     ++f.pc;
                     break;
+                case Op::BindReference:
+                    f.stack.back() = Value{ev.bindReference(std::get<ClosurePtr>(f.stack.back()), ctx)};
+                    ++f.pc;
+                    break;
                 case Op::PushBool:
                     f.stack.push_back(Value{ins.a != 0});
                     ++f.pc;
@@ -994,7 +1009,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         pushBracketedCallFrame(ev, *calleeChunk, funcNode, "<function literal>",
                                                 FrameArgs{nullptr, nullptr, 0, &bound}, ctx, fnScope, capturedLetTrail(closure), ins.pos);
                     } else {
-                        if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
+                        warnNotAFunction(ev, site, callee, ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
                         f.stack.push_back(Value{});
                         ++f.pc;
@@ -1117,7 +1132,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                                                     fnScope, capturedLetTrail(closure), ins.pos);
                         }
                     } else {
-                        if (!site.calleeName.empty()) ev.warn("Ignoring unknown function '" + site.calleeName + "'", ins.pos);
+                        warnNotAFunction(ev, site, callee, ins.pos);
                         f.stack.resize(argBase - 1); // arguments and callee both go
                         f.stack.push_back(Value{});
                         ++f.pc;
@@ -1143,6 +1158,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::ProfileTimeStart: {
+                    static const std::vector<std::string> kParams{"label"};
+                    warnUnexpectedArgs(ev, kParams, static_cast<const oscad::ProfileTimeOp&>(*ins.node).arguments);
                     const size_t first = f.stack.size() - static_cast<size_t>(ins.b);
                     Value label;
                     for (int i : {ins.a, ins.c}) {
@@ -1244,9 +1261,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         static_cast<const oscad::ModularCall*>(f.chunk->nativeStatements[static_cast<size_t>(ins.a)]);
                     EvalContext scopedCtx = ctx.withScope(ctx.scopeOf(*callNode) ? ctx.scopeOf(*callNode) : ctx.scope);
                     ev.checkDebug(*callNode, scopedCtx);
-                    // Same order as callBuiltinModule (csg_resolve.cpp):
-                    // warn, then resolve.
-                    warnUnexpectedBuiltinArgs(ev, *callNode);
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     auto [args, effCtx] = resolveCallArgs(ev, *callNode, scopedCtx);
                     std::optional<Evaluator::ChildrenForward> fwd = ev.prepareChildrenForward(args, effCtx, &callNode->position());
@@ -1280,7 +1294,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // uncacheable/ManifoldCache taint tracking for a
                     // rands() call embedded in the wrapper's own args).
                     const std::uint64_t randsBefore = ev.randsCallCount();
-                    warnUnexpectedBuiltinArgs(ev, *site.node);
                     CSGParams params;
                     switch (site.kind) {
                         case CompiledChunk::BuiltinWrapSite::Kind::Transform: {
@@ -1406,7 +1419,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         // that is no longer open.
                         //
                         // measuring_ must stay TRUE across measureCsgSubtree
-                        // -- that flag is what suppresses the four
+                        // -- that flag is what suppresses the
                         // provenance writes in csg_generate.cpp -- so it is
                         // restored by a guard scoped AROUND the call, not
                         // before it. Restoring early would leave those
@@ -1460,7 +1473,6 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // rands-in-args taint reasoning as Op::PushBuiltinWrap.
                     const std::uint64_t randsBefore = ev.randsCallCount();
                     if (site.hasArgs) {
-                        warnUnexpectedBuiltinArgs(ev, *site.node);
                         // union/difference/intersection take no positional
                         // arguments in real OpenSCAD -- `args` is discarded,
                         // exactly mirroring resolveCsg's own `(void)args;`
@@ -1613,6 +1625,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 case Op::CheckDebugStatement: {
                     const oscad::ASTNode* stmt = f.chunk->nativeStatements[static_cast<size_t>(ins.a)];
+                    // Its expressions' stops start afresh: a loop that came
+                    // round to the statement did not come round within it.
+                    f.stopLine = -1;
+                    f.stopPc = f.pc;
                     ev.checkDebug(*stmt, ctx);
                     ++f.pc;
                     break;

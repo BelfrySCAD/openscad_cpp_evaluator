@@ -81,7 +81,6 @@ void Evaluator::callBuiltinModule(ResolveFn fn, const std::string& name, const o
     const bool profiled = name == "profile_time";
     double profileScriptMs = -1.0;
     try {
-        warnUnexpectedBuiltinArgs(*this, node);
         const auto profileStart = profiled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         params = fn(*this, node, ctx);
         if (profiled) {

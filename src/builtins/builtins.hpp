@@ -302,6 +302,17 @@ std::vector<std::vector<size_t>> readIndexLists(Evaluator& ev, const ValueList& 
 
 CSGParams resolveText(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx);
 
+// One parameter of text()/textmetrics()/fontmetrics(): undef when it is not
+// given, or when it is not a `number` (else a string), which warns, naming
+// `caller`. Upstream reads them in the order size, em, text, spacing, font,
+// direction, language, script, halign, valign, and so warns in it.
+Value textArg(Evaluator& ev, const CallArgs& args, std::optional<int> pos, const char* name, bool number,
+              const char* caller, const oscad::Position* where);
+
+// `spacing`, 1 by default.
+double textSpacingArg(Evaluator& ev, const CallArgs& args, std::optional<int> pos, const char* caller,
+                      const oscad::Position* where);
+
 // The font size text()/textmetrics()/fontmetrics() draw at: `size`
 // (default 10), or `em` * 72/100 when `em` is given -- upstream's
 // correction for the 100/72 factor that makes `size` the cap height

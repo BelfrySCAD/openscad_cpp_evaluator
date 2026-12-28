@@ -201,9 +201,7 @@ const std::vector<std::string>* builtinPositionalParams(const std::string& name)
     return it == table.end() ? nullptr : &it->second;
 }
 
-void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ASTNode& callNode) {
-    if (callNode.kind() != oscad::NodeKind::ModularCall) return;
-    const auto& call = static_cast<const oscad::ModularCall&>(callNode);
+void warnUnexpectedBuiltinArgs(Evaluator& ev, const oscad::ModularCall& call) {
     if (const std::vector<std::string>* declared = builtinParamNames(ev.callName(call))) {
         warnUnexpectedArgs(ev, *declared, call.arguments, builtinPositionalParams(call.name->name));
     }

@@ -13,11 +13,14 @@ struct OscRange {
     double step = 1.0;
     double end = 0.0;
 
-    // Yields nothing: a zero step, a direction that disagrees with the
-    // bounds, or a NaN anywhere in it.
+    // Has no elements: a direction that disagrees with the bounds, or a NaN
+    // anywhere in it. A zero step counts as ascending, as in the reference
+    // (RangeType::numValues): `[5:0:0]` has none, `[0:0:0]` one and
+    // `[0:0:5]` too many, though a loop over any of them yields nothing
+    // (rangeElementCount).
     bool isEmpty() const {
         if (std::isnan(start) || std::isnan(step) || std::isnan(end)) return true;
-        if (step == 0.0) return true;
+        if (step == 0.0) return start > end;
         return (end - start) / step < -1e-10;
     }
 

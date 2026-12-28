@@ -422,6 +422,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
 
     std::vector<size_t> component;
     size_t nComponents = 0;
+    std::vector<std::pair<uint64_t, size_t>> edgeTris;  // each edge with a face on it, sorted
 
     // 3. Orientation. Flood-fill from one face per connected component,
     //    reversing any neighbour that shares an edge in the same direction.
@@ -433,7 +434,6 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
         // but it can stop allocating a tree node per edge. Sorted flat, then
         // searched by equal_range. Faces still come back in ascending index
         // order within an edge, which the fill's traversal order depends on.
-        std::vector<std::pair<uint64_t, size_t>> edgeTris;
         edgeTris.reserve(tris.size() * 3);
         for (size_t i = 0; i < tris.size(); ++i) {
             for (int e = 0; e < 3; ++e) {
@@ -484,6 +484,10 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
             ++report.unfilledHoles;
             continue;
         }
+        // The new faces belong with the one that borders the hole.
+        const auto border = std::lower_bound(edgeTris.begin(), edgeTris.end(),
+                                             std::make_pair(edgeKey(undirected(loop[0], loop[1])), size_t{0}));
+        component.resize(component.size() + loop.size() - 2, component[border->second]);
         for (size_t i = 1; i + 1 < loop.size(); ++i) {
             tris.push_back({loop[0], loop[i], loop[i + 1]});
             ++report.filledTriangles;
@@ -497,10 +501,9 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
     //    which way it went, and is only meaningful now that the holes are
     //    closed, so this has to come after step 4.
     if (nComponents) {
-        component.resize(tris.size(), 0);      // filled faces inherit component 0
         std::vector<double> volume(nComponents, 0.0);
         for (size_t i = 0; i < tris.size(); ++i) {
-            const size_t c = component[i] == SIZE_MAX ? 0 : component[i];
+            const size_t c = component[i];
             double a[3], b[3], cpt[3];
             pos(mesh, tris[i][0], a); pos(mesh, tris[i][1], b); pos(mesh, tris[i][2], cpt);
             volume[c] += (a[0] * (b[1] * cpt[2] - b[2] * cpt[1])
@@ -508,7 +511,7 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
                           + a[2] * (b[0] * cpt[1] - b[1] * cpt[0])) / 6.0;
         }
         for (size_t i = 0; i < tris.size(); ++i) {
-            const size_t c = component[i] == SIZE_MAX ? 0 : component[i];
+            const size_t c = component[i];
             if (volume[c] < 0) std::swap(tris[i][1], tris[i][2]);
         }
     }
@@ -701,7 +704,18 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
 
         std::vector<char> dead(tris.size(), 0);
         std::vector<std::array<Vert, 3>> added;
-        std::map<Vert, Vert> merge;      // needle corners to fold together
+        // Needle corners to fold together, each onto a lower one: a
+        // union-find, since any number of corners can sit at one point.
+        std::map<Vert, Vert> merge;
+        const auto resolve = [&merge](Vert v) {
+            while (true) {
+                const auto to = merge.find(v);
+                if (to == merge.end()) return v;
+                const auto next = merge.find(to->second);
+                if (next != merge.end()) to->second = next->second;  // path halving
+                v = to->second;
+            }
+        };
         for (size_t k = 0; k < slivers.size(); ++k) {
             const size_t si = slivers[k];
             if (dead[si]) continue;
@@ -711,9 +725,9 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // the faces on either side already share an edge positionally,
             // and merging the pair makes them share it by index too.
             if (isNeedle[k]) {
-                const Vert keep = keepOf[k], drop = dropOf[k];
+                const Vert p = resolve(keepOf[k]), q = resolve(dropOf[k]);
                 dead[si] = 1;
-                if (keep != drop) merge[drop] = keep;
+                if (p != q) merge[std::max(p, q)] = std::min(p, q);
                 ++report.removed;
                 ++report.needles;
                 continue;
@@ -776,14 +790,6 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
 
         std::vector<std::array<Vert, 3>> next;
         next.reserve(tris.size() + added.size());
-        auto resolve = [&](Vert v) {
-            for (int hop = 0; hop < 8; ++hop) {      // chains are short
-                auto it = merge.find(v);
-                if (it == merge.end()) break;
-                v = it->second;
-            }
-            return v;
-        };
         for (size_t i = 0; i < tris.size(); ++i) {
             if (dead[i]) continue;
             const auto& f = tris[i];
@@ -858,6 +864,13 @@ std::vector<size_t> weldPoints(const T* data, size_t n, size_t stride, double to
                 continue;
             }
             const double s = p[a] * inv;
+            // Too far out for its cell to have a number (or NaN): doubles are
+            // sparser than cells there, so it welds to its equals only. Its
+            // bits are no number a nearer cell has.
+            if (!(std::abs(s) < 0x1p60)) {
+                std::memcpy(&keyed[i].k[a], &s, sizeof s);
+                continue;
+            }
             keyed[i].k[a] = std::llround(s);
             const double f = s - static_cast<double>(keyed[i].k[a]);  // in [-0.5, 0.5]
             lean[a] = f > 0.5 - kNear ? 1 : f < -0.5 + kNear ? -1 : 0;

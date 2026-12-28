@@ -183,6 +183,17 @@ uint32_t utf8DecodeFirst(const std::string& s) {
     return c0; // malformed lead byte -- fall back to the raw byte value
 }
 
+// Whole characters only, each the shortest spelling of a code point that may
+// be written at all -- what g_utf8_validate accepts.
+bool utf8IsValid(const std::string& s) {
+    if (utf8IsAscii(s)) return true;
+    for (const std::string& ch : utf8Chars(s)) {
+        const uint32_t cp = utf8DecodeFirst(ch);
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || utf8Encode(cp) != ch) return false;
+    }
+    return true;
+}
+
 // -- min/max/pow ----------------------------------------------------------
 
 Value builtinMinMax(const CallArgs& args, bool wantMax) {
@@ -768,8 +779,9 @@ Value objectOf(std::vector<std::pair<std::string, Value>> items) {
 // same measureText() the geometry goes through is the point: the numbers
 // a script positions against cannot disagree with what it draws.
 Value builtinTextmetrics(Evaluator& ev, const CallArgs& args, const oscad::Position* pos) {
-    const std::string text = asStringOr(getArg(args, 0, "text", Value{std::string("")}), "");
+    const auto str = [&](int at, const char* name) { return textArg(ev, args, at, name, false, "textmetrics", pos); };
     const double size = textSizeArg(ev, args, 1, 9, "textmetrics", pos);
+    const std::string text = asStringOr(str(0, "text"), "");
     // Positional indices, all of them: OpenSCAD's own signature is
     // textmetrics(text, size, font, direction, language, script, halign,
     // valign, spacing, em) and it honours every one of those positionally --
@@ -777,14 +789,14 @@ Value builtinTextmetrics(Evaluator& ev, const CallArgs& args, const oscad::Posit
     // `font` being name-only here is what made
     // `textmetrics("Hi", 10, "Liberation Sans:style=Bold")` silently
     // measure the default face (BelfrySCAD #381).
-    const std::string halign = asStringOr(getArg(args, 6, "halign", Value{std::string("default")}), "default");
-    const std::string valign = asStringOr(getArg(args, 7, "valign", Value{std::string("default")}), "default");
-    const double spacing = toDoubleLenient(getArg(args, 8, "spacing", Value{1.0}));
-    const std::string fontSpec = asStringOr(getArg(args, 2, "font", Value{std::string("")}), "");
+    const double spacing = textSpacingArg(ev, args, 8, "textmetrics", pos);
+    const std::string fontSpec = asStringOr(str(2, "font"), "");
     ShapeOptions shape;
-    shape.direction = asStringOr(getArg(args, 3, "direction", Value{std::string("")}), "");
-    shape.language = asStringOr(getArg(args, 4, "language", Value{std::string("")}), "");
-    shape.script = asStringOr(getArg(args, 5, "script", Value{std::string("")}), "");
+    shape.direction = asStringOr(str(3, "direction"), "");
+    shape.language = asStringOr(str(4, "language"), "");
+    shape.script = asStringOr(str(5, "script"), "");
+    const std::string halign = asStringOr(str(6, "halign"), "default");
+    const std::string valign = asStringOr(str(7, "valign"), "default");
 
     // An unparseable spec is undef, with the reference's warning (#1161).
     if (!parseFontSpec(fontSpec).valid) {
@@ -813,7 +825,7 @@ Value builtinFontmetrics(Evaluator& ev, const CallArgs& args, const oscad::Posit
     const double size = textSizeArg(ev, args, 0, 2, "fontmetrics", pos);
     // Positional too: fontmetrics(10, "Liberation Sans:style=Bold") is
     // how the bug report was written, and how the real binary reads it.
-    const std::string fontSpec = asStringOr(getArg(args, 1, "font", Value{std::string("")}), "");
+    const std::string fontSpec = asStringOr(textArg(ev, args, 1, "font", false, "fontmetrics", pos), "");
 
     if (!parseFontSpec(fontSpec).valid) {
         ev.warn("Can't get font " + fontSpec, pos);
@@ -1128,7 +1140,7 @@ const std::unordered_map<int, BuiltinCheck>& builtinChecks() {
         // parent_module() with no argument defaults to 1 rather than
         // warning, so only the too-many case is an arity error.
         add(BuiltinFnId::ParentModule, {0, 1, "1", {kNum}});
-        add(BuiltinFnId::HasKey, {-1, -1, nullptr, {{TObj, "object"}, {TStr, "string"}}});
+        add(BuiltinFnId::HasKey, {2, 2, "2", {{TObj, "object"}, {TStr, "string"}}});
         add(BuiltinFnId::SupportedFeature, {1, 1, "1", {}});
         add(BuiltinFnId::LinearSolve, {1, 2, "1 or 2", {kVec}});
         for (BuiltinFnId id : {BuiltinFnId::IsUndef, BuiltinFnId::IsNum, BuiltinFnId::IsBool,
@@ -1451,6 +1463,10 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             const Value s = getArg(args, 0, "s", Value{});
             const SharedString* str = std::get_if<SharedString>(&s);
             if (!str || str->empty()) return Value{};
+            if (!utf8IsValid(*str)) {
+                ev.warn("ord() argument '" + str->str() + "' is not a valid utf8 string", &node.position());
+                return Value{};
+            }
             return Value{static_cast<double>(utf8DecodeFirst(*str))};
         }
         case BuiltinFnId::IsUndef: return Value{std::holds_alternative<std::monostate>(getArg(args, 0, "x", Value{}))};

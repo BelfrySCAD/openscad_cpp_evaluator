@@ -404,8 +404,8 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
     std::optional<std::optional<std::array<float, 4>>> firstColor;
     bool mixedColors = false;
     // keepMinuendColor: the minuend's parts, each differenced on its own
-    // (see Evaluator::keepMinuendColor). Not while measuring: a render()
-    // expression only wants the volume, which is the same either way.
+    // (see Evaluator::keepMinuendColor). Not while only measuring: a
+    // render() expression wants the volume, which is the same either way.
     const bool keeping = op == "difference" && ev.keepMinuendColor && !ev.measuring();
     std::vector<KeepPart> keepParts;
     // ... and a union() built under that mode remembers what it merged, so

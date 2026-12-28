@@ -161,6 +161,23 @@ TEST(Offset3D, FarFromTheOriginIsTheSame) {
     EXPECT_VOL("offset(delta=1, chamfer=true) translate([1e5, 0, 0]) cube(10);", 1000 + 600 + 60 + 8.0 / 6);
 }
 
+TEST(Offset3D, ASolidInsideACavityIsKept) {
+    // Each void was taken out after all solids were joined, and with it
+    // whatever stood in it.
+    const std::string two = "{ difference() { cube(20,center=true); cube(10,center=true); } cube(4,center=true); }";
+    EXPECT_VOL("offset(delta=1) " + two, 22 * 22 * 22 - 8 * 8 * 8 + 6 * 6 * 6);
+    EXPECT_VOL("offset(delta=-1) " + two, 18 * 18 * 18 - 12 * 12 * 12 + 2 * 2 * 2);
+    EXPECT_VOL("offset(r=1) " + two, vol("offset(r=1) difference() { cube(20,center=true); cube(10,center=true); }") +
+                                         vol("offset(r=1) cube(4,center=true);"));
+    // It grows into the wall round it, and fills the cavity.
+    EXPECT_VOL("offset(delta=3.1) " + two, 26.2 * 26.2 * 26.2);
+    // Hollow itself, with another solid in it.
+    const std::string three = "{ difference() { cube(40,center=true); cube(30,center=true); } "
+                              "difference() { cube(20,center=true); cube(10,center=true); } cube(4,center=true); }";
+    EXPECT_VOL("offset(delta=1) " + three, 42 * 42 * 42 - 28 * 28 * 28 + 22 * 22 * 22 - 8 * 8 * 8 + 6 * 6 * 6);
+    EXPECT_VOL("offset(delta=-1) " + three, 38 * 38 * 38 - 32 * 32 * 32 + 18 * 18 * 18 - 12 * 12 * 12 + 2 * 2 * 2);
+}
+
 TEST(Offset3D, FeatureLevel) {
     std::vector<std::string> out;
     evalSrc("echo(supported_feature(\"offset-3d\"));", [&](const std::string& m) { out.push_back(m); });

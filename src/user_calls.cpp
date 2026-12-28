@@ -125,11 +125,15 @@ BoundArgs Evaluator::bindArgs(const std::vector<std::unique_ptr<oscad::Parameter
     const size_t nparams = params.size();
     bool warnedExtra = false;
     ArgWarningTracker tracker;
+    // Every argument is evaluated before any is complained about, one with
+    // no parameter to go to included. None is the surplus positional one.
+    std::vector<std::pair<NamedArgWarning, const oscad::Argument*>> unexpected;
     for (const auto& argPtr : arguments) {
         if (argPtr->kind() == oscad::NodeKind::NamedArgument) {
             auto& a = static_cast<const oscad::NamedArgument&>(*argPtr);
             const std::string& name = a.name->name;
-            warnNamedArg(*this, tracker.named(name, declaresParam(params, name)), name, &argPtr->position());
+            const NamedArgWarning w = tracker.named(name, declaresParam(params, name));
+            if (w != NamedArgWarning::None) unexpected.emplace_back(w, argPtr.get());
             result.set(name, evalExprMaybeCompiled(*a.expr, ctx));
         } else {
             auto& a = static_cast<const oscad::PositionalArgument&>(*argPtr);
@@ -140,13 +144,18 @@ BoundArgs Evaluator::bindArgs(const std::vector<std::unique_ptr<oscad::Parameter
             if (positionalIdx < nparams) {
                 tracker.positional(params[positionalIdx]->name->name);
                 result.set(params[positionalIdx]->name->name, evalExprMaybeCompiled(*a.expr, ctx));
-            } else if (!warnedExtra) {
+            } else {
+                evalExprMaybeCompiled(*a.expr, ctx);
                 // Once per call, like the reference's warned_for_extra_arguments.
-                warnTooManyPositionalArgs(*this, &argPtr->position());
+                if (!warnedExtra) unexpected.emplace_back(NamedArgWarning::None, argPtr.get());
                 warnedExtra = true;
             }
             ++positionalIdx;
         }
+    }
+    for (const auto& [w, arg] : unexpected) {
+        if (w == NamedArgWarning::None) warnTooManyPositionalArgs(*this, &arg->position());
+        else warnNamedArg(*this, w, static_cast<const oscad::NamedArgument&>(*arg).name->name, &arg->position());
     }
     return result;
 }
@@ -493,9 +502,10 @@ void Evaluator::exitUserCallException(const UserCallHandle& handle) {
 }
 
 Value Evaluator::evalUserFunctionFromBound(const std::string& name, const oscad::FunctionDeclaration& decl,
-                                            BoundArgs bound, EvalContext& ctx, const oscad::Position* callPos) {
+                                            BoundArgs bound, EvalContext& ctx, const oscad::Position* callPos,
+                                            const std::shared_ptr<TrailView<Value>>& capturedLet) {
     const oscad::Scope* fnScope = ctx.scopeOf(decl) ? ctx.scopeOf(decl) : ctx.scope;
-    EvalContext childCtx = callCtxFor(decl, ctx, fnScope);
+    EvalContext childCtx = callCtxFor(decl, ctx, fnScope, nullptr, nullptr, nullptr, capturedLet);
     const CompiledChunk* chunk = lookupOrCompileChunk(decl);
     return evalUserFunctionCore(name, decl, childCtx, callPos, [&]() -> Value {
         return runCompiledFunctionFromBound(*this, *chunk, bound, childCtx, ctx);
@@ -527,6 +537,15 @@ ClosurePtr moduleReference(const std::string& name, const oscad::Scope* scope) {
     return std::make_shared<const Closure>(std::move(ref));
 }
 
+ClosurePtr Evaluator::bindReference(ClosurePtr ref, const EvalContext& ctx) {
+    const oscad::ASTNode* decl = ref->decl ? static_cast<const oscad::ASTNode*>(ref->decl) : ref->moduleDecl;
+    const oscad::Scope* declaredIn = decl ? ctx.scopeOf(*decl) : nullptr;
+    if (!declaredIn || !declaredIn->parent()) return ref;
+    Closure bound = *ref;
+    bound.capturedLet = ctx.let_->openChild(/*isolate=*/false);
+    return std::make_shared<const Closure>(std::move(bound));
+}
+
 Value Evaluator::evalModuleRef(const std::vector<std::pair<std::optional<std::string>, Value>>& args,
                                 EvalContext& ctx, const oscad::ASTNode& node, const oscad::Scope* lookupScope) {
     const SharedString* name =
@@ -536,7 +555,7 @@ Value Evaluator::evalModuleRef(const std::vector<std::pair<std::optional<std::st
         return Value{};
     }
     if (!lookupScope) lookupScope = ctx.scope;
-    if (ClosurePtr ref = moduleReference(name->str(), lookupScope)) return Value{std::move(ref)};
+    if (ClosurePtr ref = moduleReference(name->str(), lookupScope)) return Value{bindReference(std::move(ref), ctx)};
     warn("module_ref(): no module named '" + name->str() + "'", &node.position());
     return Value{};
 }
@@ -550,7 +569,7 @@ Value Evaluator::evalFunctionRef(const std::vector<std::pair<std::optional<std::
         return Value{};
     }
     if (!lookupScope) lookupScope = ctx.scope;
-    if (ClosurePtr ref = functionReference(name->str(), lookupScope)) return Value{std::move(ref)};
+    if (ClosurePtr ref = functionReference(name->str(), lookupScope)) return Value{bindReference(std::move(ref), ctx)};
     warn("function_ref(): no function named '" + name->str() + "'", &node.position());
     return Value{};
 }
@@ -564,7 +583,7 @@ Value Evaluator::callFunctionRef(const Closure& ref, std::vector<std::pair<std::
     }
     if (ref.decl) {
         BoundArgs bound = bindValueArgs(ref.decl->parameters, std::move(args), pos);
-        return evalUserFunctionFromBound(ref.decl->name->name, *ref.decl, std::move(bound), ctx, pos);
+        return evalUserFunctionFromBound(ref.decl->name->name, *ref.decl, std::move(bound), ctx, pos, capturedLetTrail(ref));
     }
     if (ref.builtin == "object") return mergeObjectArgs(*this, args, pos);
     if (ref.builtin == "render_module") return evalRenderModule(std::move(args), ctx, callNode, ref.scope);

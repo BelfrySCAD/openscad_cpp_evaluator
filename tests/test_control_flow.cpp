@@ -499,6 +499,14 @@ TEST(Echo, FormatsEveryKindOfExpressionInAFunctionLiteral) {
          "ECHO: function(x) [for(i = [0 : x]) (if((i % 2)) (i))]"},
         {"echo(function(x) [for (i = [0 : x]) if (i % 2) i else -i]);",
          "ECHO: function(x) [for(i = [0 : x]) (if((i % 2)) (i) else (-i))]"},
+        // A let is wrapped around a clause, not around a plain value.
+        {"echo(function(x) [for (i = [0:x]) let(a = i) if (a > 0) a]);",
+         "ECHO: function(x) [for(i = [0 : x]) (let(a = i) (if((a > 0)) (a)))]"},
+        {"echo(function(x) [let(a = 1) let(b = 2) each a]);",
+         "ECHO: function(x) [let(a = 1) (let(b = 2) (each (a)))]"},
+        {"echo(function(x) [for (i = 0; i < x; i = i + 1) let(a = i) for (j = a) j]);",
+         "ECHO: function(x) [for(i = 0;(i < x);i = (i + 1)) let(a = i) (for(j = a) (j))]"},
+        {"echo(function(x) [let(a = 1) let(b = 2) a]);", "ECHO: function(x) [let(a = 1) let(b = 2) a]"},
         {"echo(function(x) [each x, for (i = x) each i]);",
          "ECHO: function(x) [each (x), for(i = x) (each (i))]"},
         {"echo(function(x) [for (i = [0 : x]) let(j = i * i) j]);",
@@ -796,6 +804,16 @@ TEST(ListComprehension, ZeroStepRangeIterationYieldsNothing) {
     EXPECT_TRUE(std::get<ListPtr>(varValue(r, "x"))->items.empty());
 }
 
+// Checked against OpenSCAD: a zero step makes an empty range, equal to any
+// other, only when it starts past its end.
+TEST(ExprEvalComparison, ZeroStepRangeIsEmptyOnlyWhenItStartsPastItsEnd) {
+    std::string captured;
+    runScript("echo([0:0:5] == [5:1:0], [0:0:0] == [5:1:0], [5:0:0] == [5:1:0], [0:0:5] == [0:0:5],\n"
+              "     [0:0:5] == [1:0:6], [0:0:1/0] == [0:0:1/0], [0:0:0] == [0:0:0]);",
+              [&](const std::string& msg) { captured = msg; });
+    EXPECT_EQ(captured, "ECHO: false, false, true, true, false, true, true");
+}
+
 TEST(Echo, FormatsZeroStepRangeValue) {
     std::string captured;
     runScript("echo([1:0:5]);", [&](const std::string& msg) { captured = msg; });
@@ -808,6 +826,29 @@ TEST(ExprEvalFunctionCall, CallingANonFunctionVariableWarnsAndIsUndef) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>(varValue(r, "y")));
     ASSERT_FALSE(warnings.empty());
     EXPECT_NE(warnings.back().find("Ignoring unknown function 'x'"), std::string::npos);
+}
+
+// Checked against OpenSCAD: a callee that is not a name is described by its type.
+TEST(ExprEvalFunctionCall, CallingAComputedNonFunctionNamesItsType) {
+    std::vector<std::string> out;
+    runScript("echo((5)(4), (undef)(4), (\"a\")(4), (true)(4), ([1])(4), ([0:1])(4), (object(a=1))(4));\n"
+              "function f(q) = q ? 3 : [1, 2][0](1);\n"
+              "echo(f(false), (5)(1)(2));",
+              [&](const std::string& msg) { out.push_back(msg.substr(0, msg.find(" in file "))); });
+    EXPECT_EQ(out, (std::vector<std::string>{
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on undefined",
+                       "WARNING: Can't call function on string",
+                       "WARNING: Can't call function on bool",
+                       "WARNING: Can't call function on vector",
+                       "WARNING: Can't call function on range",
+                       "WARNING: Can't call function on object",
+                       "ECHO: undef, undef, undef, undef, undef, undef, undef",
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on number",
+                       "WARNING: Can't call function on undefined",
+                       "ECHO: undef, undef",
+                   }));
 }
 
 TEST(EchoStatement, RendersItsChildren) {

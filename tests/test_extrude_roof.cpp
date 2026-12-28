@@ -170,6 +170,20 @@ TEST(LinearExtrude, BadSlicesWarnAndLeaveTheCountToTheDiscretizer) {
     }
 }
 
+// As OpenSCAD 2026.11-RC1, in volume and vertex for vertex: each axis by
+// itself, twisted (51.633 before) or not (a mesh with open edges before).
+TEST(LinearExtrude, ANegativeScaleCountsAsZero) {
+    const auto body = [](const std::string& args) { return *evalSrc("linear_extrude(height=10, " + args + ") square(4);").bodies.at(0).body; };
+    EXPECT_NEAR(body("scale=-1, twist=40").Volume(), 53.4057, 1e-3);
+    EXPECT_NEAR(body("scale=[1,-1]").Volume(), 80.0, 1e-6);
+    EXPECT_EQ(body("scale=[1,-1]").NumVert(), 51u);
+    for (const auto& [below, zero] : {std::pair{"scale=[1,-1]", "scale=[1,0]"}, {"scale=[-2,1]", "scale=[0,1]"}, {"scale=[-1,-2]", "scale=0"},
+                                      {"scale=-1, twist=40", "scale=0, twist=40"}, {"scale=[-.5,2], twist=90", "scale=[0,2], twist=90"}}) {
+        EXPECT_NEAR(body(below).Volume(), body(zero).Volume(), 1e-9) << below;
+        EXPECT_EQ(body(below).NumTri(), body(zero).NumTri()) << below;
+    }
+}
+
 TEST(LinearExtrude, ArgumentsArePositionalInUpstreamsOrder) {
     // height, v, scale, center, twist, slices, segments
     EXPECT_NEAR(linearExtrude("10, [1,0,1]").box.max.x, 9.0 + 10.0 / std::sqrt(2.0), 1e-3);
@@ -616,6 +630,40 @@ TEST(Roof, VoronoiRetriesWhereTheBuilderFails) {
                       "polygon([[2.1, -0.7], [2.8, -0.7], [2.8, 0.7], [2.1, 0.7]]); "
                       "polygon([[2.8, -1.4], [4.2, -1.4], [4.2, 0.7], [2.8, 0.7]]); }",
                       1.3513906, 0.820101, 1e-5);
+}
+
+// A step far shorter than the edges beside it: the curve between its corner
+// and the edge across it is a needle of a parabola, inside the outline as
+// long as the outline is, outside it 10^5 times that. Cut into pieces $fs
+// long before asking which side it was on, that ran away in time and memory.
+TEST(Roof, VoronoiRoofOverATinyStepStaysBounded) {
+    expectVoronoiRoof("polygon([[0,0],[500,0],[500,.0012],[1000,.0012],[1000,1000],[0,1000]]);", 1.66666e8, 500, 1e-3);
+    // Two squares a hairline apart: 2 (1000 500^2/4 - 500^3/12).
+    expectVoronoiRoof("union() { square([500,1000]); translate([500.0012,.0012]) square([500,1000]); }", 2 * 500.0 * 500 / 4 * (1000 - 500.0 / 3), 250, 1e-3);
+}
+
+// An outline touching itself at a point on one of its straight sides: each
+// drew nothing, as the point was a corner on one side of the touch only.
+// The volumes are the integral of the distance to the outline, on a grid.
+TEST(Roof, VoronoiRoofOfAnOutlineTouchingItself) {
+    // A square hole pinching off the tip of a diamond.
+    expectVoronoiRoof("difference() { circle(10,$fn=4); translate([8.5,-.5]) square(1); }", 469.020, 7.07107, 1e-4);
+    // Four of them.
+    expectVoronoiRoof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.867, 7.07107, 2e-4);
+    // One triangle's tip against another's side.
+    expectVoronoiRoof("union() { polygon([[8,0],[2,5],[6,5]]); polygon([[3,5],[2,8],[8,6]]); }", 6.80221, 1.16310, 1e-5);
+}
+
+// The corners of holes against the outline were collisions before the
+// wavefront had moved, and with four of them it lost its way: 462.174, and
+// near the floor a cut larger than the floor.
+TEST(Roof, StraightRoofOfHolesTouchingTheOutline) {
+    expectRoof("difference() { circle(10,$fn=4); for (i=[0:3]) rotate(i*90) translate([9,0]) square(1,center=true); }", 461.552404, 7.0710678, 1e-6);
+    // Corners of the hole and the outline in one place: 54.611, a fifth of it lost.
+    expectRoof("difference() { square(10); polygon([[10,1],[9,9],[9,0]]); polygon([[3,7],[4,0],[6,4]]); }", 69.398916, 2.636039, 1e-6);
+    // Holes touching a side with a corner: roofed right all along, and the
+    // floor under them must not be filled in either.
+    expectRoof("difference() { square(10); polygon([[7,5],[0,7],[9,8]]); translate([4,9]) square([2,1]); }", 78.824202, 3.0098076, 1e-6);
 }
 
 TEST(Roof, UnknownMethodWarnsAndFallsBackToVoronoi) {

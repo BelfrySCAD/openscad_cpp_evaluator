@@ -499,6 +499,33 @@ TEST(Parity, UnknownVariableIsDoubleQuoted) {
     EXPECT_TRUE(logged(run("echo(nosuch);"), "Ignoring unknown variable \"nosuch\""));
 }
 
+// Each parameter of a wrong type warns, in this order whatever the call's, and
+// reads as its default -- but `em`, which reads as 0.
+TEST(Parity, TextParametersWarnAboutAWrongType) {
+    const std::string bad = "(5, \"r\", font=6, direction=7, language=[1], script=1, halign=true, valign=1, spacing=\"x\")";
+    for (const std::string name : {"textmetrics", "text"}) {
+        std::vector<std::string> got;
+        for (const std::string& m : run(name == "text" ? "text" + bad + ";" : "x = textmetrics" + bad + ";").log)
+            if (m.rfind("WARNING: ", 0) == 0) got.push_back(m.substr(9, m.find(" in file ") - 9));
+        std::vector<std::string> want;
+        for (const std::string w :
+             {"size=\"r\") Invalid type: expected number, found string", "text=5) Invalid type: expected string, found number",
+              "spacing=\"x\") Invalid type: expected number, found string", "font=6) Invalid type: expected string, found number",
+              "direction=7) Invalid type: expected string, found number", "language=[1]) Invalid type: expected string, found vector",
+              "script=1) Invalid type: expected string, found number", "halign=true) Invalid type: expected string, found bool",
+              "valign=1) Invalid type: expected string, found number"})
+            want.push_back(name + "(..., " + w);
+        EXPECT_EQ(got, want);
+    }
+    EXPECT_TRUE(logged(run("x = fontmetrics(\"a\");"), "fontmetrics(..., size=\"a\") Invalid type: expected number, found string"));
+    EXPECT_TRUE(logged(run("x = fontmetrics(font=5);"), "fontmetrics(..., font=5) Invalid type: expected string, found number"));
+    EXPECT_TRUE(logged(run("x = fontmetrics(em=[1]);"), "fontmetrics(..., em=[1]) Invalid type: expected number, found vector"));
+    EXPECT_FALSE(logged(run("x = [textmetrics(size=undef, font=undef), fontmetrics(undef, undef)];"), "Invalid type"));
+    EXPECT_TRUE(logged(run("echo(textmetrics(\"ab\", size=\"x\", spacing=\"x\") == textmetrics(\"ab\"),"
+                           " fontmetrics(size=\"x\") == fontmetrics(), textmetrics(\"ab\", em=\"x\").size);"),
+                       "ECHO: true, true, [0, 0]"));
+}
+
 TEST(Parity, TextWarnsAboutANonStringText) {
     EXPECT_TRUE(logged(run("text(42);"), "text(..., text=42) Invalid type: expected string, found number"));
     EXPECT_FALSE(logged(run("text(undef);"), "Invalid type"));

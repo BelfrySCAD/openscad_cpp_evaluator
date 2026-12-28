@@ -649,6 +649,38 @@ TEST(DebugHooksVm, StopsOncePerVisitToALine) {
     EXPECT_EQ(lineAtDepth(recordVmStops("*\necho(1);\necho(2);\n")), "1@0 3@0 ");
 }
 
+TEST(DebugHooksVm, ATernaryOnItsStatementsLineIsNotASecondStop) {
+    EXPECT_EQ(lineAtDepth(recordVmStops("a = 1;\nb = a > 0 ? 1 : 2;\ncube(b);\n")), "1@0 2@0 3@0 ");
+    // Nested, and holding calls and an echo().
+    EXPECT_EQ(lineAtDepth(recordVmStops("function f(x) = x;\nb = true ? false ? 1 : f(2) : 3;\n")), "2@0 1@1 ");
+    EXPECT_EQ(lineAtDepth(recordVmStops("b = true ? echo(\"hi\") 1 : 2;\n")), "1@0 ");
+    // In arguments, a condition and a loop's range.
+    EXPECT_EQ(lineAtDepth(recordVmStops("cube(true ? 1 : 2);\nif (true ? true : false)\n  cube(1);\n")),
+              "1@0 2@0 3@0 ");
+    // On a line of its own it stops, as any expression does there.
+    EXPECT_EQ(lineAtDepth(recordVmStops("b =\n  true\n    ? 1 : 2;\n")), "1@0 2@0 ");
+    // Each pass of a loop in a module body is one stop too, the second as
+    // the first.
+    EXPECT_EQ(lineAtDepth(recordVmStops("module m() {\n  for (i = [0:2]) {\n    b = i > 0 ? 1 : 2;\n    cube(1);\n"
+                                        "  }\n}\nm();\n")),
+              "7@0 2@1 2@1 3@1 4@1 2@1 3@1 4@1 2@1 3@1 4@1 ");
+}
+
+TEST(DebugHooksVm, ALineReachedAgainStopsAgainWithATernaryOnIt) {
+    // A C-style loop comes back to its condition, on the statement's line.
+    EXPECT_EQ(lineAtDepth(recordVmStops("a = [for (i = 0; i > 2 ? false : true; i = i + 1)\n  i];\n")),
+              "1@0 1@0 1@0 1@0 1@0 ");
+    // The same with a call there.
+    EXPECT_EQ(lineAtDepth(recordVmStops("function n() = 3;\na = [for (i = 0; i < n(); i = i + 1)\n  i];\n")),
+              "2@0 2@0 1@1 2@0 1@1 2@0 1@1 2@0 1@1 ");
+    // Each call of a one-line function stops in it, whatever the last did.
+    EXPECT_EQ(lineAtDepth(recordVmStops("function f(n) = n > 0 ? [for (i = [0:n]) i] : 0;\nx = f(1);\ny = f(0);\n")),
+              "2@0 1@1 1@1 3@0 1@1 ");
+    // Recursion, on one line.
+    EXPECT_EQ(lineAtDepth(recordVmStops("function f(n) = n > 0 ? 1 + f(n - 1) : 0;\nx = f(2);\n")),
+              "2@0 1@1 1@2 1@3 ");
+}
+
 TEST(DebugHooksVm, ShowsCompiledLocalsWhileTheyAreInScope) {
     const auto stops = recordVmStops("function f(a, b) =\n"
                                      "  let(c = a + b)\n"
@@ -662,6 +694,28 @@ TEST(DebugHooksVm, ShowsCompiledLocalsWhileTheyAreInScope) {
     EXPECT_EQ(stops[2].line, 3);
     EXPECT_EQ(stops[2].locals,
               (std::map<std::string, std::string>{{"a", "1"}, {"b", "2"}, {"c", "3"}, {"i", "0"}}));
+}
+
+// A variable of a parameter's default is gone once the parameter is bound:
+// it used to show as undef for the whole of the function's body.
+TEST(DebugHooksVm, ADefaultsOwnVariableIsNotALocalOfTheFunction) {
+    std::vector<DebugFrame> frames;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int line, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                           const DebugFramesFn& getFrame) {
+        if (line == 1) frames = getFrame();
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    auto ast = parseSrc("function g(q) = q;\n"
+                        "function f(b = let(t = 5) t + 1) =\n  let(c = b) g(c) + 1;\ny = f();\n");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_GE(frames.size(), 2u);
+    EXPECT_EQ(fmtValue(frames[1].locals.at("b")), "6");
+    EXPECT_EQ(fmtValue(frames[1].locals.at("c")), "6");
+    EXPECT_FALSE(frames[1].locals.count("t"));
 }
 
 TEST(DebugHooksVm, EditingACompiledLocalWhilePausedChangesTheResult) {

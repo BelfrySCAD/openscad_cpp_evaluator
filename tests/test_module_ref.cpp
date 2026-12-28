@@ -69,6 +69,21 @@ TEST(ModuleLiteral, CapturesItsEnvironment) {
               std::vector<std::string>{"ECHO: 9"});
 }
 
+// Inside two and three function literals: each hands on what the module reads.
+TEST(ModuleLiteral, CapturesTheVariablesOfOuterFunctionLiterals) {
+    EXPECT_EQ(outputOf("f = function(a) function(b) module(s) { echo(a, b, s); };\n"
+                       "m = f(2)(3); m(4);\n"
+                       "g = function(a) function(b) function(c) let(d = 9) module(s) { echo(a, b, c, d, s); };\n"
+                       "n = g(1)(2)(3); n(4);\n"
+                       "h = function(a, b) function(a) module() { echo(a, b); };\n"
+                       "k = h(1, 2)(3); k();"),
+              (std::vector<std::string>{"ECHO: 2, 3, 4", "ECHO: 1, 2, 3, 9, 4", "ECHO: 3, 2"}));
+    // And the module body around them, once that is over.
+    EXPECT_EQ(outputOf("module M(p) { $r = function(a) module() { echo(p, a); }; children(); }\n"
+                       "M(5) { m = $r(1); m(); }"),
+              std::vector<std::string>{"ECHO: 5, 1"});
+}
+
 TEST(ModuleLiteral, SeesItsChildren) {
     EXPECT_EQ(outputOf("m = module() { echo($children); children(1); };\n"
                        "v = render() { m() { cube(1); cube(2); } };\n"
@@ -124,6 +139,15 @@ TEST(ModuleRef, WorksInsideFunctionsAndModules) {
                        "v = render() { run(0); translate([5, 0, 0]) run(1); translate([10, 0, 0]) run(2); };\n"
                        "echo(v.volume);"),
               std::vector<std::string>{"ECHO: 29"});
+}
+
+// Declared in a module and called from outside its body: it still reads the
+// variables of the module call it was taken from.
+TEST(ModuleRef, KeepsTheVariablesOfTheModuleItIsDeclaredIn) {
+    for (const std::string ref : {"module_ref(\"g\")", "module g"})
+        EXPECT_EQ(outputOf("module M(p) { $r = " + ref + "; q = p + 1; module g(x) echo(p, q, x); children(); }\n"
+                           "M(5) M(7) $r(1);\nM(5) { $r(2); }"),
+                  (std::vector<std::string>{"ECHO: 7, 8, 1", "ECHO: 5, 6, 2"}));
 }
 
 TEST(ModuleRef, IsAnnouncedAsAFeature) {

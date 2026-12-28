@@ -1931,8 +1931,10 @@ TEST(BytecodeCompiler, ProfileTimeExpressionRunsCompiled) {
     const std::vector<std::pair<std::string, std::string>> cases = {
         {"x = profile_time(\"sum\") 1 > 0 ? 3 : 0;\necho(x);", "PROFILE: sum: \nECHO: 3"},
         {"x = profile_time(label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"},
-        {"x = profile_time(7, label = \"n\") 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: n: \nECHO: 4"},
-        {"x = profile_time(7, label = undef) 1 > 0 ? 4 : 0;\necho(x);", "PROFILE: 7: \nECHO: 4"},
+        {"x = profile_time(7, label = \"n\") 1 > 0 ? 4 : 0;\necho(x);",
+         "WARNING: argument \"label\" overrides positional argument in file <string>, line 1\nPROFILE: n: \nECHO: 4"},
+        {"x = profile_time(7, label = undef) 1 > 0 ? 4 : 0;\necho(x);",
+         "WARNING: argument \"label\" overrides positional argument in file <string>, line 1\nPROFILE: 7: \nECHO: 4"},
         {"x = profile_time() 1 > 0 ? 5 : 0;\necho(x);", "PROFILE: line 1 of <string>: \nECHO: 5"},
         {"function f(a) = profile_time(\"f\") a > 0 ? a * 2 : 0;\necho(f(3));", "PROFILE: f: \nECHO: 6"},
     };

@@ -1453,11 +1453,14 @@ TEST(ExportModelRouting, FormatOptionExtensionsAndEmptyModels) {
 
 // 2D first: a 2D file, the 3D object dropped and said so.
 TEST(ExportModelRouting, A3dObjectAfterA2dOneIsDroppedFromA2dFile) {
-    const std::string svg = tempPath("mixed.svg").string();
-    const std::vector<std::string> w = exportModel(svg, evalToBodies("square(2); cube(1);"));
-    std::remove(svg.c_str());
-    EXPECT_EQ(w, (std::vector<std::string>{"Mixing 2D and 3D objects is not supported",
-                                           "Ignoring 3D child object for 2D operation"}));
+    for (const char* ext : {".svg", ".dxf", ".pdf"}) {
+        const std::string path = tempPath(std::string("mixed") + ext).string();
+        const std::vector<std::string> w = exportModel(path, evalToBodies("square(2); cube(1);"));
+        std::remove(path.c_str());
+        EXPECT_EQ(w, (std::vector<std::string>{"Mixing 2D and 3D objects is not supported",
+                                               "Ignoring 3D child object for 2D operation"}))
+            << ext;
+    }
 }
 
 // Later bodies claim overlapping volume from earlier ones of another colour.

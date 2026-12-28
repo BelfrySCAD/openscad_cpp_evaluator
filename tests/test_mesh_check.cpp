@@ -5,6 +5,9 @@
 
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace oscadeval;
 
 namespace {
@@ -218,6 +221,23 @@ TEST(MeshRepair, WeldsSplitVerticesThatWereFakingAHole) {
     EXPECT_EQ(checkMesh(fixed).boundaryEdges, 0u) << checkMesh(fixed).summary();
 }
 
+// Faces that fill a hole count towards the volume of the piece they close.
+// They used to count towards the first piece, which turned the second one,
+// or only its faces, the wrong way round.
+TEST(MeshRepair, FillsAHoleInALaterPiece) {
+    manifold::MeshGL m = tetra();
+    for (const float v : {5, 0, 0,  6, 0, 0,  5, 1, 0,  5, 0, 1}) m.vertProperties.push_back(v);
+    for (const uint32_t v : {4, 6, 5,  4, 5, 7,  5, 6, 7}) m.triVerts.push_back(v);  // no {4, 7, 6}
+    MeshRepairReport r;
+    const manifold::MeshGL out = repairMesh(m, r);
+    EXPECT_EQ(r.filledHoles, 1u);
+    EXPECT_EQ(r.reversedFaces, 0u);
+    EXPECT_TRUE(checkMesh(out).ok()) << checkMesh(out).summary();
+    const manifold::Manifold solid(out);
+    ASSERT_EQ(solid.Status(), manifold::Manifold::Error::NoError);
+    EXPECT_NEAR(solid.Volume(), 1.0 / 3, 1e-6);
+}
+
 TEST(MeshRepair, RewindsAReversedFace) {
     manifold::MeshGL m = tetra();
     std::swap(m.triVerts[1], m.triVerts[2]);
@@ -376,6 +396,44 @@ TEST(SliverStrip, ANeedleIsRemovedWithoutSplittingAnything) {
     EXPECT_EQ(d.degenerateFaces, 0u) << d.summary();
     EXPECT_EQ(d.boundaryEdges, 0u) << "removal left holes: " << d.summary();
     EXPECT_TRUE(d.manifold()) << d.summary();
+}
+
+// A pyramid whose apex is a vertex of its own for each side, with a needle
+// between each side and the next. All of those vertices must become one,
+// whatever order the needles come in: a corner folded a second time used to
+// forget the first, and a chain of more than 8 was given up on.
+TEST(SliverStrip, AnApexOfManyCoincidentVerticesBecomesOne) {
+    const auto pyramid = [](const std::vector<uint32_t>& apex) {  // which copy side i has
+        const uint32_t n = static_cast<uint32_t>(apex.size());
+        manifold::MeshGL m = build({}, {});
+        for (uint32_t i = 0; i < n; ++i) {
+            const double a = i * 2 * 3.14159265358979 / n;
+            for (const double v : {std::cos(a), std::sin(a), 0.0}) m.vertProperties.push_back(static_cast<float>(v));
+        }
+        for (uint32_t i = 0; i < n; ++i) m.vertProperties.insert(m.vertProperties.end(), {0, 0, 1});
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t j = (i + 1) % n;
+            m.triVerts.insert(m.triVerts.end(), {i, j, n + apex[i]});
+            m.triVerts.insert(m.triVerts.end(), {j, n + apex[j], n + apex[i]});  // the needle
+            if (i > 1) m.triVerts.insert(m.triVerts.end(), {0, i, i - 1});       // the base
+        }
+        // The needles' third edges close the hole at the apex.
+        for (uint32_t i = 2; i < n; ++i)
+            m.triVerts.insert(m.triVerts.end(), {n + apex[0], n + apex[i - 1], n + apex[i]});
+        return m;
+    };
+    const auto check = [&](const std::vector<uint32_t>& apex) {
+        const manifold::MeshGL m = pyramid(apex);
+        ASSERT_TRUE(checkMesh(m).manifold()) << checkMesh(m).summary();
+        SliverStripReport r;
+        const MeshDiagnosis d = checkMesh(stripSlivers(m, r));
+        EXPECT_EQ(d.boundaryEdges, 0u) << ::testing::PrintToString(apex) << ": " << d.summary();
+        EXPECT_EQ(d.degenerateFaces, 0u) << d.summary();
+    };
+    std::vector<uint32_t> apex = {0, 1, 2, 3, 4};
+    do check(apex);
+    while (std::next_permutation(apex.begin(), apex.end()));
+    check({11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0});
 }
 
 // Three copies of one position is TWO welds, not one, and the survivor is the
@@ -590,6 +648,9 @@ TEST(MeshCheck, WeldPointsExactAndAcrossCellBoundaries) {
     // Tolerance 0.1: x=0.049 rounds into cell 0 and leans toward cell 1,
     // where a point within reach (1/320) on every axis welds to it and one
     // out of reach on any single axis does not.
+    // Too far out for a grid cell to have a number: only equal points weld.
+    const std::vector<double> far{0, 0, 0, 0, 0, 2e13, 0, 0, 3e13, 0, 0, 1e300, 0, 0, 2e13, 0, 0, -1e300};
+    EXPECT_EQ(weldPoints(far.data(), 6, 3, 1e-6), (std::vector<size_t>{0, 1, 2, 3, 1, 5}));
     const auto weldTwo = [](std::vector<double> p) { return weldPoints(p.data(), 2, 3, 0.1); };
     EXPECT_EQ(weldTwo({0.049, 0, 0, 0.051, 0, 0}), (std::vector<size_t>{0, 0}));
     EXPECT_EQ(weldTwo({0.049, 0, 0, 0.055, 0, 0}), (std::vector<size_t>{0, 1}));

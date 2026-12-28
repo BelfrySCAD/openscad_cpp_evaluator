@@ -73,6 +73,21 @@ void Evaluator::touchCachedDescendants(CSGNode& node) {
 
 std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>& tree) {
     std::vector<ColoredBody> topLevelBodies;
+    // Number the tree for cache attribution (CSGNode::preorder). An
+    // explicit stack: the tree may be as deep as kMaxCsgTreeDepth. Not for
+    // an empty tree: a debugger paused while a tree is generated asks for
+    // the partial one, which is empty then.
+    if (manifoldCache_ && !tree.empty()) {
+        preorderNodes_.clear();
+        std::vector<CSGNode*> stack(tree.rbegin(), tree.rend());
+        while (!stack.empty()) {
+            CSGNode* n = stack.back();
+            stack.pop_back();
+            n->preorder = static_cast<uint32_t>(preorderNodes_.size());
+            preorderNodes_.push_back(n);
+            for (auto c = n->children.rbegin(); c != n->children.rend(); ++c) stack.push_back(c->get());
+        }
+    }
     const auto& dispatch = generateDispatch();
 
     // Children before parents, with a heap stack of the nodes under way: a
@@ -146,8 +161,8 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
             // Skipped entirely while measuring: restampCachedIds writes
             // idToNode/idToColor, and geometry that is about to be discarded
             // has no click-to-source identity worth recording. See
-            // Evaluator::measuring_.
-            if (node.node && !measuring_) {
+            // Evaluator::measuring().
+            if (node.node && !measuring()) {
                 auto producer = cacheProducer_.find(*key);
                 restampCachedIds(node.bodies, node,
                                  producer == cacheProducer_.end() ? nullptr : producer->second,
@@ -227,7 +242,7 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
                      &node.node->position());
                 node.bodies.clear();
             }
-            if (!measuring_) tagSections(node.bodies, *node.node, node.callChain);
+            if (!measuring()) tagSections(node.bodies, *node.node, node.callChain);
             generateWarnEntry = savedWarnEntry;
             generateCallChain = savedCallChain;
             generatingNode_ = savedGenerating;
@@ -246,11 +261,11 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
             // skips everything down here.
             if (warnCapture != nullptr)
                 warnCapture->insert(warnCapture->end(), f.subtreeWarnings.begin(), f.subtreeWarnings.end());
-            // The geometry itself is still cached while measuring --
-            // cacheKey is content-addressed, so the real render can
-            // legitimately reuse it. Only the PRODUCER attribution is
-            // suppressed: a node that gets discarded must never be
-            // recorded as the origin of geometry a later render draws.
+            // Also while measuring: cacheKey is content-addressed, so the
+            // real render can legitimately reuse the geometry.
+            // measureCsgSubtree keeps the producer out of the drawing's own
+            // table: a node that gets discarded must never be recorded as
+            // the origin of geometry a later render draws.
             std::vector<std::pair<uint32_t, uint32_t>> attribution;
             if (node.preorder != UINT32_MAX) {
                 for (size_t i = f.mintStart; i < mintLog_.size(); ++i) {
@@ -260,7 +275,7 @@ std::vector<ColoredBody> Evaluator::generateTreeImpl(const std::vector<CSGNode*>
                 }
             }
             manifoldCache_->put(*key, node.bodies, std::move(f.subtreeWarnings), std::move(attribution));
-            if (!measuring_) cacheProducer_[*key] = node.node;
+            cacheProducer_[*key] = node.node;
         }
         // The children's bodies have been consumed (by the dispatch above,
         // or flattened into this node's own) and nothing reads them again:
@@ -452,19 +467,6 @@ std::vector<ColoredBody> Evaluator::generateTree(const std::vector<std::unique_p
     std::vector<CSGNode*> ptrs;
     ptrs.reserve(tree.size());
     for (const std::unique_ptr<CSGNode>& n : tree) ptrs.push_back(n.get());
-    // Number the tree for cache attribution (CSGNode::preorder). An
-    // explicit stack: the tree may be as deep as kMaxCsgTreeDepth.
-    preorderNodes_.clear();
-    if (manifoldCache_) {
-        std::vector<CSGNode*> stack(ptrs.rbegin(), ptrs.rend());
-        while (!stack.empty()) {
-            CSGNode* n = stack.back();
-            stack.pop_back();
-            n->preorder = static_cast<uint32_t>(preorderNodes_.size());
-            preorderNodes_.push_back(n);
-            for (auto c = n->children.rbegin(); c != n->children.rend(); ++c) stack.push_back(c->get());
-        }
-    }
     std::vector<ColoredBody> bodies = generateTreeImpl(ptrs);
     // The top level is an implicit union, so it gets the same Group warning
     // every other group node gets -- but it KEEPS both dimensions.
@@ -690,7 +692,7 @@ void Evaluator::recordRunColors(ColoredBody& b, const std::optional<std::array<f
 }
 
 void Evaluator::noteMinted(uint32_t id, const CSGNode* minter) {
-    if (!manifoldCache_ || measuring_ || minter == nullptr) return;
+    if (!manifoldCache_ || minter == nullptr) return;
     mintLog_.emplace_back(id, minter);
     idToMinter_[id] = minter;
 }
@@ -711,7 +713,7 @@ void Evaluator::tagSections(std::vector<ColoredBody>& bodies, const oscad::ASTNo
 ColoredBody Evaluator::tagGenerated(manifold::Manifold body, const oscad::ASTNode& node, const Value& colorValue) {
     manifold::MeshGL mesh = body.GetMeshGL();
     std::optional<std::array<float, 4>> color = valueToColor(colorValue);
-    if (!measuring_) {
+    if (!measuring()) {
         for (uint32_t originalId : mesh.runOriginalID) {
             idToNode[originalId] = &node;
             idToColor[originalId] = color;
@@ -735,7 +737,7 @@ ColoredBody Evaluator::tagDisplayOnly(manifold::MeshGL mesh, const oscad::ASTNod
     const uint32_t originalId = manifold::Manifold::ReserveIDs(1);
     mesh.runOriginalID = {originalId};
     mesh.runIndex = {0, static_cast<uint32_t>(mesh.triVerts.size())};
-    if (!measuring_) {
+    if (!measuring()) {
         idToNode[originalId] = &node;
         idToColor[originalId] = color;
         idToCallChain[originalId] = generateCallChain;
