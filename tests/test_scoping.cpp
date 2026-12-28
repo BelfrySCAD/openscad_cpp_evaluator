@@ -222,10 +222,10 @@ TEST(Scoping, IndexedChildrenSeeTheirBlocksAssignments) {
 }
 
 namespace {
-// Runs `src` and compares everything it printed, one line per message.
+// Runs `src` and compares everything it printed, TRACE lines dropped.
 void expectPrints(const std::string& src, const std::vector<std::string>& expected) {
     std::vector<std::string> out;
-    evaluateSrc(src, [&](const std::string& m) { out.push_back(m); });
+    evaluateSrc(src, [&](const std::string& m) { out.push_back(m.substr(0, m.find("\nTRACE"))); });
     EXPECT_EQ(out, expected) << src;
 }
 } // namespace
@@ -306,4 +306,104 @@ TEST(Scoping, AReferenceReadsTheVariablesAroundItsDeclaration) {
         expectPrints(std::string("module M(p) { function f() = p; for (p = [7]) { g = ") + ref + "; echo(g()); } }\nM(5);", {"ECHO: 5"});
     for (const char* ref : {"module N", "module_ref(\"N\")"})
         expectPrints(std::string("module M(p) { module N() echo(p); for (p = [7]) { m = ") + ref + "; m(); } }\nM(5);", {"ECHO: 5"});
+}
+
+// The block under an echo(), assert() or let() is a scope of its own, as every
+// other block is. Expected values are OpenSCAD's.
+TEST(Scoping, ABlockUnderEchoAssertOrLetIsItsOwnScope) {
+    expectPrints("a = 1; echo(\"x\") { a = 2; echo(a); } echo(a);", {"ECHO: \"x\"", "ECHO: 2", "ECHO: 1"});
+    expectPrints("a = 1; assert(a == 1) { a = 2; echo(a); } echo(a);", {"ECHO: 2", "ECHO: 1"});
+    expectPrints("a = 1; let(a = 3) { a = a + 1; echo(a); } echo(a);", {"ECHO: 4", "ECHO: 1"});
+    expectPrints("a = 1; echo(\"x\") assert(true) { a = a + 5; echo(a); } echo(a);", {"ECHO: \"x\"", "ECHO: 6", "ECHO: 1"});
+    expectPrints("$x = 1; module s() echo($x); assert(true) { $x = 2; s(); } s();", {"ECHO: 2", "ECHO: 1"});
+    // A function of the module reads the module's variable, not the block's.
+    expectPrints("module m() { a = 1; function f() = a; assert(true) { a = 2; echo(a, f()); } echo(a, f()); } m();",
+                 {"ECHO: 2, 1", "ECHO: 1, 1"});
+    expectPrints("module w() { a = 9; assert(true) { a = 7; children(); echo(a); } echo(a); } a = 1; w() echo(a);",
+                 {"ECHO: 1", "ECHO: 7", "ECHO: 9"});
+}
+
+// A nested function called before a variable of its module is assigned does
+// not see that variable: the name is unknown, or the file's variable of that
+// name. Expected values are OpenSCAD's.
+TEST(Scoping, ANestedFunctionDoesNotSeeAVariableAssignedLater) {
+    const std::string unknown = "WARNING: Ignoring unknown variable \"v\" in file <string>, line 1";
+    expectPrints("module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m();", {unknown, "ECHO: undef, 3"});
+    expectPrints("v = 9; module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m();", {"ECHO: 9, 3"});
+    expectPrints("module m(v = 5) { a = f(); v = 3; function f() = v; echo(a, f()); } m();", {"ECHO: 5, 3"});
+    expectPrints("module o() { v = 7; module m() { a = f(); v = 3; function f() = v; echo(a, f()); } m(); } o();",
+                 {"ECHO: 7, 3"});
+    expectPrints("module m() { a = f(); v = 3; function f(x = v) = x; echo(a, f()); } m();", {unknown, "ECHO: undef, 3"});
+    expectPrints("module m() { a = f(); v = 3; function f() = is_undef(v); echo(a, f()); } m();", {"ECHO: true, false"});
+    expectPrints("module m() { f = function() v; a = f(); v = 3; echo(a, f()); } m();", {unknown, "ECHO: undef, 3"});
+    expectPrints("module m() { a = f(); v = function() 5; function f() = v(); echo(a, f()); } m();",
+                 {"WARNING: Ignoring unknown function 'v' in file <string>, line 1", "ECHO: undef, 5"});
+    // It used to call itself until it ran out of stack.
+    expectPrints("module m() { v = f(); function f() = v; echo(v); } m();", {unknown, "ECHO: undef"});
+    // A literal in a block, called before a variable of the block is assigned.
+    expectPrints("q = 7; translate([0,0,0]) { f = function() q; a = f(); q = 1; echo(a, f()); }", {"ECHO: 7, 1"});
+    expectPrints("module m() { q = 7; if (true) { a = (function() q)(); q = 1; echo(a); } } m();", {"ECHO: 7"});
+    expectPrints("module m() { let(f = function() v, a = f(), v = 4) echo(a, f()); } m();", {unknown, "ECHO: undef, 4"});
+    // At file level it was right already.
+    expectPrints("a = f(); v = 3; function f() = v; echo(a, f());", {unknown, "ECHO: undef, 3"});
+}
+
+// A literal in a let() list may use the names the list assigns, its own too.
+// Expected values are OpenSCAD's.
+TEST(Scoping, ALiteralInALetListUsesTheNamesOfTheList) {
+    expectPrints("echo(let(a = [function(n) n == 0 ? 0 : 1 + a[0](n - 1)]) a[0](3));", {"ECHO: 3"});
+    expectPrints("module m(q) { x = let(a = [function(n) b + n + q], b = 4) a[0](3); echo(x); } m(7);", {"ECHO: 14"});
+    expectPrints("echo([for (i = [1:2]) let(z = [function() y + i], y = 5) z[0]()]);", {"ECHO: [6, 7]"});
+    expectPrints("i = 7; echo([for (f = [function() i], i = 0; i < 2; i = i + 1) f[0]()]);", {"ECHO: [0, 0]"});
+    expectPrints("echo(let(f = [function() g(1)], g = function(x) x + 1) f[0]());", {"ECHO: 2"});
+    expectPrints("echo(let(f = [function() b], b = 4) let(b = 5) [f[0](), b]);", {"ECHO: [4, 5]"});
+}
+
+// A module literal may use any name of the list. A $-name is no such variable:
+// it is the caller's.
+TEST(Scoping, AModuleLiteralInALetListUsesTheNamesOfTheList) {
+    expectPrints("x = let(m = module() { echo($x, k); }, $x = 3, k = 2) m; $x = 1; x();", {"ECHO: 1, 2"});
+    expectPrints("x = let(m = module(n) { echo(n); if (n > 0) m(n - 1); }) m; x(1);", {"ECHO: 1", "ECHO: 0"});
+}
+
+// Until the list assigns a name, it means what it does outside. Expected
+// values are OpenSCAD's.
+TEST(Scoping, ALiteralInALetListDoesNotSeeANameBeforeItIsAssigned) {
+    const std::string unknown = "WARNING: Ignoring unknown variable \"b\" in file <string>, line 1";
+    // The name being assigned: this used to call itself until the stack ran out.
+    expectPrints("echo(let(b = (function() b)()) b);", {unknown, "ECHO: undef"});
+    expectPrints("b = 1; echo(let(b = (function() b + 1)()) b);", {"ECHO: 2"});
+    expectPrints("function f(b) = let(b = (function() b + 1)()) b; echo(f(1));", {"ECHO: 2"});
+    expectPrints("function f(b) = let(h = function(n) let(b = (function() b + n)()) b) h(10); echo(f(1));", {"ECHO: 11"});
+    expectPrints("echo([for (i = [1:3]) let(i = (function() i * 2)()) i]);", {"ECHO: [2, 4, 6]"});
+    // One further on, read before and after.
+    expectPrints("echo(let(f = [function() b], x = f[0](), b = 4, y = f[0]()) [x, y]);", {unknown, "ECHO: [undef, 4]"});
+    expectPrints("b = 1; echo(let(f = [function() b], x = f[0](), b = 4, y = f[0]()) [x, y]);", {"ECHO: [1, 4]"});
+    expectPrints("function f(b) = let(a = [function() b], b = 4) a[0](); echo(f(9));", {"ECHO: 4"});
+    expectPrints("g = function() 5; echo(let(f = function() g(), v = f(), g = function() 6) [v, f()]);", {"ECHO: [5, 6]"});
+}
+
+// A render()'s statements in a literal read what is around the literal.
+TEST(Scoping, ARenderInALiteralReadsTheVariablesAroundIt) {
+    expectPrints("function f(k) = let(m = [function() render() { cube(l); }.volume], l = k + 1) m[0](); echo(f(2));", {"ECHO: 27"});
+    expectPrints("function f(k) = let(m = function() render() { q = k + 1; cube([k, q, 1]); }.volume) m(); echo(f(2));", {"ECHO: 6"});
+}
+
+// Only one of the ternary's literals names the function after it.
+TEST(Scoping, OneLiteralOfATernaryUsesTheNextFunctionOfTheList) {
+    const std::string list = "echo(let(a = k > 1 ? function() 1 : function() d(), d = function() 2) a());";
+    expectPrints("k = 3; " + list, {"ECHO: 1"});
+    expectPrints("k = 0; " + list, {"ECHO: 2"});
+}
+
+// The condition of a ternary of literals runs before any of the list's later names is assigned.
+TEST(Scoping, TheConditionBeforeALiteralDoesNotSeeTheNamesOfTheList) {
+    expectPrints("b = 7; echo(let(a = b == 7 ? function() 1 : function() 2, b = function() 1) a());", {"ECHO: 1"});
+    expectPrints("a = 7; echo(let(a = a == 7 ? function(n) n == 0 ? 0 : 1 + a(n - 1) : function() 2) a(4));", {"ECHO: 4"});
+    expectPrints("g = function() 5; echo(let(f = function() g(), h = f() == 5 ? function() 1 : function() 2, "
+                 "g = function() 3) [h(), f()]);", {"ECHO: [1, 3]"});
+}
+
+TEST(Scoping, ALiteralInAComprehensionsLetUsesTheNextFunctionOfTheList) {
+    expectPrints("echo([for(q = [1, 2]) let(a = [function() b()], b = function() q) each [a[0]()]]);", {"ECHO: [1, 2]"});
 }

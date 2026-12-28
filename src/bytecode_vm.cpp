@@ -259,7 +259,6 @@ void applyCompiledDefaultsToFrame(Evaluator& ev, const CompiledChunk& chunk, VmF
             defaultFrame->ctxChain.push_back(frame.ctxChain.back());
             EvalContext& dc = defaultFrame->ctxChain.back();
             dc.dyn = callerCtx.dyn;
-            dc.dynPositions = callerCtx.dynPositions;
             dc.dynExplicit = callerCtx.dynExplicit;
             defaultFrame->tailHopGuard = 0;
             defaultFrame->hopEligible = false; // call-boundary-free, see VmFrame::hopEligible
@@ -645,6 +644,14 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ++f.pc;
                     break;
                 }
+                case Op::StoreLetLocal: {
+                    Value& slot = f.slots[static_cast<size_t>(ins.a)];
+                    slot = std::move(f.stack.back());
+                    f.stack.pop_back();
+                    ctx.let_->set(f.chunk->names[static_cast<size_t>(ins.b)], slot);
+                    ++f.pc;
+                    break;
+                }
                 case Op::LoadDyn: {
                     const std::string& name = f.chunk->names[static_cast<size_t>(ins.a)];
                     if (const Value* v = ctx.let_->find(name)) {
@@ -687,7 +694,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::LoadUpvalue: {
                     const CompiledChunk::UpvalueRef& uv = f.chunk->upvalues[static_cast<size_t>(ins.a)];
                     const Value* v = ctx.let_->find(uv.name);
-                    f.stack.push_back(v ? *v : Value{});
+                    // Whatever made the closure captured every name it needs, set or not.
+                    f.stack.push_back(OSCAD_ALWAYS(v) ? *v : Value{});
                     ++f.pc;
                     break;
                 }
@@ -713,7 +721,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             continue;
                         }
                         const Value* v = ctx.let_->find(cap.name);
-                        capturedTrail->set(cap.name, v ? *v : Value{});
+                        capturedTrail->set(cap.name, OSCAD_ALWAYS(v) ? *v : Value{});
                     }
                     auto closure = std::make_shared<const Closure>(Closure{site.node, capturedTrail, ctx.scopeOf(*site.node)});
                     for (const std::string* selfName : selfNames) {
@@ -731,7 +739,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         const Value* v = cap.targetDecl == f.chunk->selfDecl
                                              ? &f.slots[static_cast<size_t>(cap.slot)]
                                              : ctx.let_->find(cap.name);
-                        capturedTrail->set(cap.name, v ? *v : Value{});
+                        capturedTrail->set(cap.name, OSCAD_ALWAYS(v) ? *v : Value{});
                     }
                     Closure c{nullptr, capturedTrail, ctx.scopeOf(*site.node)};
                     c.moduleDecl = site.node->decl.get();
@@ -741,11 +749,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::PatchClosureCapture: {
-                    // Always a closure: only a literal, or a ternary of them, is patched.
+                    // Always a closure that captures: only a literal is patched.
                     const ClosurePtr& consumer = std::get<ClosurePtr>(f.slots[static_cast<size_t>(ins.a)]);
-                    if (auto trail = capturedLetTrail(*consumer)) {
-                        trail->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
-                    }
+                    capturedLetTrail(*consumer)->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
                     ++f.pc;
                     break;
                 }
@@ -839,6 +845,13 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 }
                 case Op::OpenLocalScope: {
                     for (int i = 0; i < ins.b; ++i) f.slots[static_cast<size_t>(ins.a + i)] = Value{};
+                    if (ins.c) {
+                        EvalContext inner = ctx;
+                        inner.let_ = ctx.let_->openChild(/*isolate=*/false);
+                        for (const auto& [name, slot] : f.chunk->lateLetSites[static_cast<size_t>(ins.c - 1)].outer)
+                            inner.let_->set(name, f.slots[static_cast<size_t>(slot)]);
+                        f.ctxChain.push_back(std::move(inner));
+                    }
                     ++f.pc;
                     break;
                 }
@@ -1122,8 +1135,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // reference renders them; same tail as
                     // Op::AssertPass below. Null node = the expression
                     // form (`echo(...) 1+1`), which has none.
-                    if (site.node && !site.node->children.empty())
-                        ev.evalChildren(site.node->children, ctx);
+                    if (site.node && !site.node->children.empty()) {
+                        EvalContext blockCtx = ev.blockScope(ctx);
+                        ev.evalChildren(site.node->children, blockCtx);
+                    }
                     ++f.pc;
                     break;
                 }
@@ -1605,14 +1620,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         ctx.dyn->set(name, std::move(v));
                         ctx.dynExplicit->set(name, true);
                     } else {
-                        if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
-                            const oscad::Position* firstPos = *firstPosEntry;
-                            const int firstLine = firstPos ? firstPos->line : 0;
-                            ev.warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten",
-                                    ins.pos);
-                        }
                         ctx.let_->set(name, std::move(v));
-                        ctx.dynPositions->set(name, ins.pos);
                     }
                     ++f.pc;
                     break;
@@ -1623,8 +1631,10 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     // Rare (assert(...) translate(...) children();-shaped) --
                     // not worth its own compiled path; evalChildren already
                     // tries ITS OWN compiled fast path internally regardless.
-                    if (site.statement && !site.statement->children.empty())
-                        ev.evalChildren(site.statement->children, ctx);
+                    if (site.statement && !site.statement->children.empty()) {
+                        EvalContext blockCtx = ev.blockScope(ctx);
+                        ev.evalChildren(site.statement->children, blockCtx);
+                    }
                     ++f.pc;
                     break;
                 }

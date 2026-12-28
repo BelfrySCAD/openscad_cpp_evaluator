@@ -27,6 +27,12 @@
 //    onto it), whose new cells are inside, or marks the cell outside.
 //  - When no gate is left, the faces between inside and outside are the skin.
 //
+// It ends because no new point is nearer to another than alpha or offset,
+// whichever is less: a rule 1 point is the centre of an empty ball wider than
+// alpha; a rule 2 point is `offset` nearer the input than its cell's
+// circumcentre, whose empty ball reaches the input. Only so many fit round
+// the input. Rounding can break that, so insert() checks it.
+//
 // Four far "super" vertices stand in for the triangulation's infinite
 // vertex: a cell using one is "infinite", always outside, never entered.
 
@@ -43,6 +49,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -64,6 +71,8 @@ constexpr double kDefaultAlphaSpacing = 1.5;
 // A runaway guard, not a quality knob: a tiny alpha on a big model asks for
 // tens of millions of points, which would exhaust memory long before ending.
 constexpr size_t kMaxSteinerPoints = 5'000'000;
+const char* const kTooMany = "alpha or offset is too small for this model: it takes more than 5000000 points";
+const char* const kTooFine = "alpha or offset is too small for the precision of numbers this large";
 // The skin's flat sides are cut into many small coplanar triangles, its
 // points all lying on the offset surface. Merging at a tolerance this small
 // next to the offset leaves the rounded edges' shape and the volume alone
@@ -79,6 +88,16 @@ V3 cross(V3 a, V3 b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b
 double len(V3 a) { return std::sqrt(dot(a, a)); }
 
 struct Tri { V3 a, b, c; };
+// The square of a triangle's height over its length: below this it is a
+// sliver, and below the next its corners are in line as far as a float says.
+constexpr double kSliver2 = 1e-6;
+constexpr double kInLine2 = 1e-14;
+// How well a distance is known, in the unit generateAlphaWrap() works in.
+constexpr double kPrecision = 1e-15;
+// An offset less than this, in the same unit, is refused: Manifold merges
+// points 1e-12 of the size apart, and before that rounding decides where the
+// Steiner points go, which may take any number of them.
+constexpr double kLeastOffset = 1e-11;
 
 // Closest point on a triangle (Ericson, Real-Time Collision Detection 5.1.5).
 V3 closestOnTri(V3 p, const Tri& t) {
@@ -94,19 +113,37 @@ V3 closestOnTri(V3 p, const Tri& t) {
     double d5 = dot(ab, cp), d6 = dot(ac, cp);
     if (d6 >= 0 && d5 <= d6) return t.c;
     double vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) return t.a + ac * (d2 / (d2 - d6));
+    if (vb <= 0 && d6 <= 0) return t.a + ac * (d2 / (d2 - d6));
     double va = d3 * d6 - d5 * d4;
-    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
-        return t.b + (t.c - t.b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    if (va <= 0) return t.b + (t.c - t.b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
     double den = 1.0 / (va + vb + vc);
+    // A sliver's weights are off by far more than its width, so only the one
+    // across it is used: the place along it is measured afresh.
+    if (const double ab2 = dot(ab, ab); va + vb + vc < kSliver2 * ab2 * ab2) {
+        const V3 q = t.a + ac * (vc * den);
+        return q + ab * (dot(ab, p - q) / ab2);
+    }
     return t.a + ab * (vb * den) + ac * (vc * den);
+}
+
+// What closestOnTri() needs of a triangle much longer than it is wide: its
+// longest side first. One whose corners are in line but for rounding is that
+// side alone, as the sums there would be nothing but rounding.
+Tri tidied(const Tri& t) {
+    const std::array<Tri, 3> turns{t, Tri{t.b, t.c, t.a}, Tri{t.c, t.a, t.b}};
+    const Tri& l = *std::max_element(turns.begin(), turns.end(), [](const Tri& x, const Tri& y) {
+        return dot(x.b - x.a, x.b - x.a) < dot(y.b - y.a, y.b - y.a);
+    });
+    const V3 ab = l.b - l.a, n = cross(ab, l.c - l.a);
+    const double ab4 = dot(ab, ab) * dot(ab, ab);
+    if (dot(n, n) <= kInLine2 * ab4) return {l.a, l.b, l.a};
+    return dot(n, n) < kSliver2 * ab4 ? l : t;
 }
 
 // Separating-axis test: does the tetrahedron overlap the triangle?
 bool tetTriOverlap(const V3 q[4], const Tri& t) {
     const V3 tp[3] = {t.a, t.b, t.c};
     auto separated = [&](V3 axis) {
-        if (dot(axis, axis) < 1e-30) return false;
         double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
         for (int i = 0; i < 4; ++i) { double d = dot(axis, q[i]); a0 = std::min(a0, d); a1 = std::max(a1, d); }
         for (int i = 0; i < 3; ++i) { double d = dot(axis, tp[i]); b0 = std::min(b0, d); b1 = std::max(b1, d); }
@@ -128,7 +165,10 @@ bool tetTriOverlap(const V3 q[4], const Tri& t) {
 // whether a tetrahedron overlaps any of them.
 class Oracle {
 public:
-    explicit Oracle(std::vector<Tri> t) : tris_(std::move(t)) { build(0, static_cast<int>(tris_.size())); }
+    explicit Oracle(std::vector<Tri> t) : tris_(std::move(t)) {
+        for (Tri& tri : tris_) tri = tidied(tri);
+        build(0, static_cast<int>(tris_.size()));
+    }
 
     V3 lo() const { return nodes_[0].lo; }
     V3 hi() const { return nodes_[0].hi; }
@@ -259,13 +299,12 @@ struct Cell {
 
 class Wrapper {
 public:
-    Wrapper(const Oracle& oracle, double alpha, double offset, Evaluator& ev)
-        : oracle_(oracle), alpha2_(alpha * alpha), offset_(offset), ev_(ev) {}
+    Wrapper(const Oracle& oracle, double alpha, double offset, size_t maxPoints, Evaluator& ev)
+        : oracle_(oracle), alpha_(alpha), alpha2_(alpha * alpha), offset_(offset), maxPoints_(maxPoints), ev_(ev) {}
 
-    // False if the runaway guard stopped it; the skin is then incomplete.
-    bool run(V3 lo, V3 hi);
+    // Null when done; else why it stopped, with the skin incomplete.
+    const char* run();
     manifold::MeshGL64 skin() const;
-    size_t steinerCount() const { return steiner_; }
 
 private:
     struct Gate {
@@ -274,12 +313,14 @@ private:
     };
 
     const Oracle& oracle_;
-    double alpha2_, offset_;
+    double alpha_, alpha2_, offset_;
+    size_t maxPoints_;
     Evaluator& ev_;
     std::vector<V3> pts_;
     std::vector<Cell> cells_;
     std::vector<int> free_;
     std::priority_queue<Gate> queue_;
+    std::vector<int> inCavity_;   // per cell: the last point whose cavity it was in
     int hint_ = 0;
     size_t steiner_ = 0;
 
@@ -289,7 +330,15 @@ private:
         c.infinite = c.v[0] < 4 || c.v[1] < 4 || c.v[2] < 4 || c.v[3] < 4;
         V3 a = pts_[c.v[0]], b = pts_[c.v[1]] - a, d = pts_[c.v[2]] - a, e = pts_[c.v[3]] - a;
         const double den = 2 * dot(b, cross(d, e));
-        V3 o = (cross(d, e) * dot(b, b) + cross(e, b) * dot(d, d) + cross(b, d) * dot(e, e)) * (1.0 / den);
+        const auto solve = [&](double x, double y, double z) {
+            return (cross(d, e) * x + cross(e, b) * y + cross(b, d) * z) * (1.0 / den);
+        };
+        V3 o = solve(dot(b, b), dot(d, d), dot(e, e));
+        // In a thin cell rounding can leave the corners unequally far from
+        // that, by as much as counts next to the offset: correct it once.
+        const auto left = [&](V3 v) { return dot(v, v - o * 2); };
+        const double x = left(b), y = left(d), z = left(e), most = std::max({std::abs(x), std::abs(y), std::abs(z)});
+        if (most * most > 1e-6 * offset_ * offset_ * dot(o, o)) o = o + solve(x, y, z);
         c.cc = a + o;
         c.r2 = dot(o, o);
     }
@@ -312,7 +361,8 @@ private:
     // The cell containing p, by walking from the last insertion.
     int locate(V3 p) const {
         int t = hint_;
-        for (size_t steps = 0; steps < cells_.size() + 16; ++steps) {
+        // In a Delaunay triangulation such a walk never comes back to a cell.
+        for (size_t steps = 0; OSCAD_ALWAYS(steps < cells_.size() + 16); ++steps) {
             const Cell& c = cells_[t];
             int next = -1;
             for (int f = 0; f < 4 && next < 0; ++f) {
@@ -326,22 +376,24 @@ private:
         return t;
     }
 
-    // Bowyer-Watson insertion of p; returns the cells made.
+    // Bowyer-Watson insertion of p; returns the cells made. None: p is so near
+    // another point that only rounding can have put it there, and the
+    // triangulation is no longer good for anything.
     std::vector<int> insert(V3 p) {
         const int c0 = locate(p);
         const int pi = static_cast<int>(pts_.size());
         pts_.push_back(p);
         std::vector<int> cavity{c0};
-        std::vector<char> inCavity(cells_.size(), 0);
-        inCavity[c0] = 1;
+        inCavity_.resize(cells_.size(), 0);
+        inCavity_[c0] = pi;
         for (size_t k = 0; k < cavity.size(); ++k) {
             const Cell& c = cells_[cavity[k]];
             for (int f = 0; f < 4; ++f) {
                 const int nb = c.n[f];
-                if (nb < 0 || inCavity[nb]) continue;
+                if (nb < 0 || inCavity_[nb] == pi) continue;
                 const Cell& N = cells_[nb];
                 if (insphere(P(N.v[0]), P(N.v[1]), P(N.v[2]), P(N.v[3]), p.data()) > 0) {
-                    inCavity[nb] = 1;
+                    inCavity_[nb] = pi;
                     cavity.push_back(nb);
                 }
             }
@@ -351,10 +403,14 @@ private:
         for (int c : cavity)
             for (int f = 0; f < 4; ++f) {
                 const int nb = cells_[c].n[f];
-                if (nb >= 0 && inCavity[nb]) continue;
+                if (nb >= 0 && inCavity_[nb] == pi) continue;
                 Boundary b{c, f, nb, {}};
                 std::memcpy(b.v.data(), cells_[c].v, sizeof cells_[c].v);
                 b.v[f] = pi;                     // keeps the cell's orientation
+                // The nearest point of all is a corner here, and the least gap
+                // should be 1 of these, not 1/100. False for a NaN too.
+                for (int i = 0; i < 4; ++i)
+                    if (i != f && !(len(pts_[b.v[i]] - p) > std::min(alpha_, offset_) / 100)) return {};
                 bound.push_back(b);
             }
         for (int c : cavity) {
@@ -433,12 +489,13 @@ private:
         V3 d = b - a;
         const double L = len(d);
         d = d * (1.0 / L);
-        const double eps = offset_ * 1e-6;
+        // No less than what moves the point on.
+        const double eps = std::max({offset_ * 1e-6, kPrecision, L * 3e-16});
         double g = oracle_.dist(a) - offset_;
-        // Also when a == b (L = 0): steinerPoint() asks only with b nearer than the offset.
-        if (g <= eps) return false;
+        // Also when a == b (L = 0), as b is nearer than the offset; or for a NaN.
+        if (!(g > eps)) return false;
         double s = g;
-        for (int it = 1; it < 100000 && s <= L; ++it) {
+        for (int it = 1; it < 100000; ++it) {
             const V3 p = a + d * s;
             g = oracle_.dist(p) - offset_;
             if (g <= eps) {
@@ -458,7 +515,6 @@ private:
         if (oracle_.overlapsTet(q)) {
             const V3 c = oracle_.closest(N.cc), dir = N.cc - c;
             const double l = len(dir);
-            if (l < 1e-12) return false;
             sp = c + dir * (offset_ / l);
             return true;
         }
@@ -466,17 +522,21 @@ private:
     }
 };
 
-bool Wrapper::run(V3 lo, V3 hi) {
+const char* Wrapper::run() {
+    if (offset_ < kLeastOffset) return kTooFine;
+    // The box must leave room for the skin, which sits `offset` out, and for
+    // a ball of radius alpha to pass all round it.
+    const double margin = 2 * (alpha_ + offset_);
+    const V3 lo = oracle_.lo() - V3{margin, margin, margin}, hi = oracle_.hi() + V3{margin, margin, margin};
     const V3 ctr = (lo + hi) * 0.5;
     const double R = len(hi - lo) * 1000;
     pts_ = {ctr + V3{R, R, R}, ctr + V3{-R, -R, R}, ctr + V3{-R, R, -R}, ctr + V3{R, -R, -R}};
-    int v0[4] = {0, 1, 2, 3};
-    if (orient3d(P(0), P(1), P(2), P(3)) < 0) std::swap(v0[2], v0[3]);
+    const int v0[4] = {0, 1, 3, 2};   // the way round that orient3d() calls positive
     newCell(v0);
     // The loose box's corners, jittered a hair so no four are cospherical.
     unsigned seed = 12345;
     auto jitter = [&] { seed = seed * 1103515245u + 12345u; return ((seed >> 8) % 1000) * 1e-9; };
-    const double diag = len(hi - lo);
+    const double diag = std::min(len(hi - lo), 1e5 * margin);   // so a corner keeps outside the skin
     for (int i = 0; i < 8; ++i) {
         V3 p{i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]};
         insert(p + V3{jitter(), jitter(), jitter()} * diag);
@@ -495,15 +555,18 @@ bool Wrapper::run(V3 lo, V3 hi) {
         if (OSCAD_NEVER(into < 0) || cells_[into].outside) continue;
         V3 sp;
         if (steinerPoint(g.cell, into, sp)) {
-            if (++steiner_ > kMaxSteinerPoints) return false;
+            if (++steiner_ > maxPoints_) return kTooMany;
+            hint_ = into;   // sp is a step or two away
             const std::vector<int> made = insert(sp);
+            if (made.empty()) return kTooFine;
             // New gates can only touch the new cells: theirs, and their
             // outside neighbours' faces onto them.
             for (int c : made) {
                 pushGatesOf(c);
                 for (int f = 0; f < 4; ++f) {
                     const int nb = cells_[c].n[f];
-                    if (nb >= 0 && cells_[nb].outside) pushGatesOf(nb);
+                    // Only the box's corners are in the spheres of the outermost cells.
+                    if (OSCAD_ALWAYS(nb >= 0) && cells_[nb].outside) pushGatesOf(nb);
                 }
             }
         } else {
@@ -511,7 +574,7 @@ bool Wrapper::run(V3 lo, V3 hi) {
             pushGatesOf(into);
         }
     }
-    return true;
+    return nullptr;
 }
 
 // MeshGL64: the Steiner points are placed in double precision, and rounding
@@ -628,57 +691,90 @@ std::vector<ColoredBody> generateAlphaWrap(Evaluator& ev, const CSGParams& param
     if (sawSection) ev.warn("alpha_wrap: 2D children are not wrapped", &node.position());
     if (tris.empty()) return out;
 
+    const auto given = [&](const char* name) {   // 0: not given; below 0: no good
+        const Value& v = params.at(name);
+        if (std::holds_alternative<std::monostate>(v)) return 0.0;
+        const double* d = std::get_if<double>(&v);
+        if (d && *d > 0 && std::isfinite(*d)) return *d;
+        ev.warn(std::string("alpha_wrap: ") + name + " must be a positive number", &node.position());
+        return -1.0;
+    };
+    double alpha = given("alpha");
+    if (alpha < 0) return bodies;
+    double offset = given("offset");
+    if (offset < 0) return bodies;
+
+    const bool noAlpha = alpha == 0, noOffset = offset == 0;
+
+    // Worked in a unit just above the largest number there is, so that powers
+    // of it neither overflow nor vanish; a power of two, so that nothing is rounded.
+    double largest = std::max(alpha, offset);
+    for (const Tri& t : tris)
+        for (const V3& p : {t.a, t.b, t.c})
+            for (double c : p) largest = std::max(largest, std::abs(c));
+    if (std::isinf(largest)) {
+        ev.warn("alpha_wrap: the children are too large to wrap", &node.position());
+        return bodies;
+    }
+    int unit;
+    std::frexp(largest, &unit);
+    alpha = std::ldexp(alpha, -unit);
+    offset = std::ldexp(offset, -unit);
+    double area = 0;   // of the largest triangle
+    for (Tri& t : tris) {
+        for (V3* p : {&t.a, &t.b, &t.c})
+            for (double& c : *p) c = std::ldexp(c, -unit);
+        area = std::max(area, len(cross(t.b - t.a, t.c - t.a)) / 2);
+    }
+
     std::vector<V3> cloud;
     if (!std::holds_alternative<std::monostate>(points))
         for (const Tri& t : tris) cloud.push_back(t.a);
     Oracle oracle(std::move(tris));
-    const V3 d = oracle.hi() - oracle.lo();
-    const double diag = len(d);
-    double defaultAlpha = kDefaultAlphaFraction * diag;
-    if (cloud.size() > 1) {
-        std::vector<double> nn;
-        nn.reserve(cloud.size());
-        for (const V3& p : cloud) {
-            const double r = oracle.nearestOther(p);
-            if (r < 1e299) nn.push_back(r);
+    const double diag = len(oracle.hi() - oracle.lo());
+    if (noAlpha) {
+        // The offset is the size of an input that has next to none itself.
+        alpha = kDefaultAlphaFraction * std::max(diag, offset);
+        if (alpha == 0) {
+            ev.warn("alpha_wrap: the input has no size to work alpha out from, so alpha or offset must be given",
+                    &node.position());
+            return bodies;
         }
-        if (!nn.empty()) {
+        if (!cloud.empty() && diag > 0) {
+            std::vector<double> nn;
+            nn.reserve(cloud.size());
+            for (const V3& p : cloud) nn.push_back(oracle.nearestOther(p));
             std::nth_element(nn.begin(), nn.begin() + nn.size() / 2, nn.end());
-            defaultAlpha = std::max(defaultAlpha, kDefaultAlphaSpacing * nn[nn.size() / 2]);
+            alpha = std::max(alpha, kDefaultAlphaSpacing * nn[nn.size() / 2]);
         }
     }
-
-    auto number = [&](const char* name, double fallback) -> std::optional<double> {
-        const Value& v = params.at(name);
-        if (std::holds_alternative<std::monostate>(v)) return fallback;
-        if (std::holds_alternative<double>(v) && std::get<double>(v) > 0 && std::isfinite(std::get<double>(v)))
-            return std::get<double>(v);
-        ev.warn(std::string("alpha_wrap: ") + name + " must be a positive number", &node.position());
-        return std::nullopt;
-    };
-    const std::optional<double> alpha = number("alpha", defaultAlpha);
-    if (!alpha) return bodies;
-    const std::optional<double> offset = number("offset", kDefaultOffsetFraction * *alpha);
-    if (!offset) return bodies;
+    if (noOffset) offset = kDefaultOffsetFraction * alpha;
 
     static std::once_flag predicatesReady;
     std::call_once(predicatesReady, [] { exactinit(); });
 
-    // The box must leave room for the skin, which sits `offset` out, and for
-    // a ball of radius alpha to pass all round it.
-    const double margin = 2 * (*alpha + *offset);
-    Wrapper wrap(oracle, *alpha, *offset, ev);
-    if (!wrap.run(oracle.lo() - V3{margin, margin, margin}, oracle.hi() + V3{margin, margin, margin})) {
-        ev.warn("alpha_wrap: stopped after " + std::to_string(kMaxSteinerPoints) +
-                    " points; alpha is too small for this model",
-                &node.position());
+    // A face of the skin fits in a circle of radius alpha, so its area is under
+    // 1.3 alpha^2, and there are two faces to a point. The skin goes round the
+    // largest triangle and a ball of the offset: if that alone takes too many
+    // points, the first one is one too many.
+    const double least = (2 * area + 4 * std::numbers::pi * offset * offset) / (2.6 * alpha * alpha);
+    Wrapper wrap(oracle, alpha, offset, least > kMaxSteinerPoints ? 0 : kMaxSteinerPoints, ev);
+    const char* why = wrap.run();
+    if (why) {
+        ev.warn(std::string("alpha_wrap: ") + why, &node.position());
         return bodies;
     }
-    manifold::Manifold body(wrap.skin());
+    manifold::MeshGL64 skin = wrap.skin();
+    for (double& c : skin.vertProperties) c = std::ldexp(c, unit);
+    manifold::Manifold body(skin);
     if (body.Status() != manifold::Manifold::Error::NoError) {
         ev.warn("alpha_wrap: the skin is not manifold", &node.position());
     } else {
-        body = body.Simplify(kMergeFraction * *offset);
+        body = body.Simplify(kMergeFraction * std::ldexp(offset, unit));
+        // Manifold merges what is within its own precision.
+        if (body.IsEmpty())
+            ev.warn("alpha_wrap: alpha or offset is too small or too large: the skin is lost to rounding",
+                    &node.position());
     }
     ColoredBody cb = ev.tagGenerated(std::move(body), node, Value{});
     cb.color = color;

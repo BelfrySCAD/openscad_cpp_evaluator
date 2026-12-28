@@ -457,10 +457,7 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
                     byPath.emplace(key, j);
                 }
             } catch (const std::exception& e) {
-                const std::string msg = e.what();
-                if (msg.find("not found") == std::string::npos && msg.find("No such file") == std::string::npos) {
-                    if (logFn) logFn(std::string("use error: ") + msg);
-                }
+                if (logFn) logFn(std::string("use error: ") + e.what());
                 continue;
             }
             // SourceFile::registerUse: a repeated use moves to the front.

@@ -163,6 +163,18 @@ TEST(TailCalls, InfiniteTailRecursionHitsTheCapInBoundedWallTime) {
     EXPECT_LT(ms, kCeilingMs) << "took " << ms << "ms -- possible O(N^2) regression, see issue #50";
 }
 
+TEST(TailCalls, ReadingADollarVariableTakesNoLongerInADeepRecursion) {
+    // Each read walked up through every call still running: half a minute here,
+    // and hours for a runaway recursion before its error.
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(runCapturingEcho("$x = 1;\n"
+                               "function tail(n, d = $x) = n == 0 ? d : tail(n - 1);\n"
+                               "function deep(n) = n == 0 ? 0 : $x + deep(n - 1);\n"
+                               "echo(tail(200000), deep(100000));"),
+              "ECHO: 1, 100000");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(8));
+}
+
 TEST(TailCalls, ErrorThrownDeepInATailChainProducesABoundedTrace) {
     Evaluator ev;
     // assert() past n==0 always fails -- the error fires after a real tail

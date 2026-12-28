@@ -300,13 +300,15 @@ TEST(BcovCompile, AFunctionPrintsEveryKindOfComprehension) {
 TEST(BcovCompile, ALetVariableIsUnknownToAFunctionCalledBeforeItsAssignment) {
     // The literal reads b, assigned after x: called for x it is not there yet.
     for (const char* code : {"echo(let(a = function() b(), x = a(), b = function() 5) x);",
-                             "echo(let(a = function() function() b(), x = a()(), b = function() 5) x);",
-                             "m = let(a = function() module() { echo(b); }, x = a(), b = function() 5) x; m();"}) {
+                             "echo(let(a = function() function() b(), x = a()(), b = function() 5) x);"}) {
         const Log log = logOf(code);
         EXPECT_EQ(log.back(), "ECHO: undef") << code;
     }
     EXPECT_TRUE(anyContains(logOf("echo(let(a = function() b(), x = a(), b = function() 5) x);"),
                             "WARNING: Ignoring unknown function 'b' in file <string>, line 1"));
+    // Made for x, but called after b was assigned.
+    EXPECT_EQ(logOf("m = let(a = function() module() { echo(b); }, x = a(), b = function() 5) x; m();"),
+              Log{"ECHO: function() 5"});
     // Of two literals only one reads b, whichever is chosen.
     expectLogs({{"function f(c) = let(a = c ? function() b() : function() 1, b = function() 5) a(); echo(f(true), f(false));",
                  {"ECHO: 5, 1"}}});
@@ -844,10 +846,11 @@ TEST(BcovApi, IdentifiersReadOutsideACall) {
     const auto& decl = static_cast<const oscad::FunctionDeclaration&>(*ast[0]);
     Log log;
     Evaluator ev([&](const std::string& m) { log.push_back(m); });
-    // f's own scope, with f not running: p is known but has no value.
+    // f's own scope, with f not running: there is no p.
     EvalContext ctx = EvalContext::makeRoot(scope->rootTable()->get(*decl.expr), scope->rootTable());
     EXPECT_TRUE(std::holds_alternative<std::monostate>(ev.evalIdentifier("p", &decl.position(), ctx, true)));
-    EXPECT_TRUE(log.empty());
+    EXPECT_EQ(log, Log{"WARNING: Ignoring unknown variable \"p\" in file <string>, line 1"});
+    log.clear();
     // Nor is a variable's scope known without the table: its expression is evaluated.
     auto file = parseSrc("k = 3;");
     auto fileScope = oscad::buildScopes(file);

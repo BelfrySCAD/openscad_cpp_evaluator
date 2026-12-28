@@ -133,6 +133,21 @@ TEST(UseStatement, SyntaxErrorInUsedFileLogsAndContinues) {
     std::filesystem::remove(main);
 }
 
+// Whatever its name: only a file that is not there is passed over in silence.
+TEST(UseStatement, AnErrorInAUsedFileNamedNotFoundIsReported) {
+    for (const char* name : {"part not found.scad", "No such file.scad"}) {
+        auto bad = writeFile(name, "x = ;\n");
+        auto main = writeFile("mainnf.scad", "use <" + bad.string() + ">\ncube(2);\n");
+        std::vector<std::string> echoed;
+        UseEvaluated e = evalFile(main, [&](const std::string& m) { echoed.push_back(m); });
+        ASSERT_EQ(echoed.size(), 1u) << name;
+        EXPECT_EQ(echoed[0].find("use error: Syntax error in "), 0u) << echoed[0];
+        EXPECT_EQ(e.bodies.size(), 1u);
+        std::filesystem::remove(bad);
+        std::filesystem::remove(main);
+    }
+}
+
 TEST(UseStatement, NoUseStatementsLeavesOwnNodesUnchanged) {
     auto main = writeFile("main5.scad", "cube(3);\n");
     UseEvaluated e = evalFile(main);

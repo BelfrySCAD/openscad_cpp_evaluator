@@ -2,7 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 
 #include "test_helpers.hpp"
 
@@ -26,6 +28,20 @@ std::vector<std::string> warningsOf(const std::string& src) {
 }
 
 const manifold::Manifold& soleBody(const Evaluated& e) { return *e.bodies.at(0).body; }
+
+// How far the skin's corners are from the line a-b: the least and the most.
+std::pair<double, double> distancesFrom(const manifold::Manifold& skin, manifold::vec3 a, manifold::vec3 b) {
+    const manifold::MeshGL64 m = skin.GetMeshGL64();
+    double least = 1e300, most = 0;
+    for (size_t v = 0; v < m.vertProperties.size(); v += m.numProp) {
+        const manifold::vec3 p(m.vertProperties[v], m.vertProperties[v + 1], m.vertProperties[v + 2]), ab = b - a;
+        const double t = std::clamp(manifold::la::dot(p - a, ab) / manifold::la::dot(ab, ab), 0.0, 1.0);
+        const double d = manifold::la::length(p - (a + ab * t));
+        least = std::min(least, d);
+        most = std::max(most, d);
+    }
+    return {least, most};
+}
 
 } // namespace
 
@@ -194,4 +210,170 @@ TEST(AlphaWrap, FeatureLevelTwoMeansPoints) {
     evalSrc("echo(supported_feature(\"alpha-wrap\"));", [&](const std::string& m) { out.push_back(m); });
     ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0], "ECHO: 2");
+}
+
+TEST(AlphaWrap, ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs) {
+    struct Case { const char* call; double offset; manifold::vec3 a, b; };
+    const Case cases[] = {
+        {"alpha_wrap(0.3, 0.0006568) polyhedron([[0,0,0],[0.421875,-0.5625,1.265625],[-0.1875,0.25,-0.5625]], [[0,2,1]]);",
+         0.0006568, {0.421875, -0.5625, 1.265625}, {-0.1875, 0.25, -0.5625}},
+        {"alpha_wrap(0.1, 2.53e-06) polyhedron([[0,0,0],[0.125,0.75,-0.75],[-0.125,-0.75,0.75]], [[0,1,2]]);",
+         2.53e-6, {0.125, 0.75, -0.75}, {-0.125, -0.75, 0.75}},
+        {"alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.125,0.75,-0.75],[1,6,-6]], [[1,2,0]]);", 1e-3, {0, 0, 0}, {1, 6, -6}},
+        // Not quite in line, by 1e-6 of the length: far less than the offset.
+        {"alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.375,0.75,-0.75],[0.5,1,-1.000002]], [[2,0,1]]);", 1e-3, {0, 0, 0},
+         {0.5, 1, -1}},
+        {"alpha_wrap(0.1, 1e-4) polyhedron([[0,0,0],[0.25,-0.375,0.75],[0.5000005,-0.75,1.5]], [[1,2,0]]);", 1e-4, {0, 0, 0},
+         {0.5, -0.75, 1.5}},
+    };
+    for (const Case& c : cases) {
+        const Evaluated e = evalSrc(c.call);
+        ASSERT_EQ(e.bodies.size(), 1u) << c.call;
+        const manifold::Manifold& skin = soleBody(e);
+        ASSERT_EQ(skin.Status(), manifold::Manifold::Error::NoError) << c.call;
+        EXPECT_EQ(skin.Decompose().size(), 1u) << c.call;
+        const auto [least, most] = distancesFrom(skin, c.a, c.b);
+        EXPECT_NEAR(least, c.offset, 0.03 * c.offset) << c.call;
+        EXPECT_NEAR(most, c.offset, 0.03 * c.offset) << c.call;
+        // A rod with round ends holds it; its corners are all on that surface.
+        const double length = manifold::la::length(c.b - c.a), area = std::numbers::pi * c.offset * c.offset;
+        EXPECT_LT(skin.Volume(), area * (length + 4 * c.offset / 3)) << c.call;
+        EXPECT_GT(skin.Volume(), 0.3 * area * length) << c.call;
+    }
+}
+
+TEST(AlphaWrap, PointsInOnePlaceMakeABallOfTheOffset) {
+    // They have no size to work the default alpha out from; the offset has.
+    for (const char* cloud : {"[[1,2,3]]", "[[1,2,3],[1,2,3],[1,2,3.000001]]"}) {
+        const Evaluated e = evalSrc(std::string("alpha_wrap(offset=1, points=") + cloud + ");");
+        ASSERT_EQ(e.bodies.size(), 1u) << cloud;
+        const manifold::Manifold& ball = soleBody(e);
+        EXPECT_EQ(ball.Decompose().size(), 1u) << cloud;
+        EXPECT_LT(ball.Volume(), 4 * std::numbers::pi / 3 + 1e-5) << cloud;
+        EXPECT_GT(ball.Volume(), 4.1) << cloud;
+    }
+}
+
+TEST(AlphaWrap, PointsInOnePlaceNeedAnAlphaOrAnOffset) {
+    for (const char* cloud : {"[[1,2,3]]", "[[1,2,3],[1,2,3]]", "[[0,0,0]]"}) {
+        const std::string call = std::string("alpha_wrap(points=") + cloud + ");";
+        const std::vector<std::string> w = warningsOf(call);
+        ASSERT_EQ(w.size(), 1u) << call;
+        EXPECT_NE(w[0].find("alpha or offset must be given"), std::string::npos) << w[0];
+        EXPECT_TRUE(evalSrc(call).bodies.empty()) << call;
+    }
+    EXPECT_FALSE(evalSrc("alpha_wrap(1, points=[[1,2,3],[1,2,3]]);").bodies.empty());
+}
+
+TEST(AlphaWrap, AnOffsetFinerThanItsNumbersWarns) {
+    for (const char* call :
+         {"alpha_wrap(1, 1e-14, points=[[1000,1000,1000],[1050,1000,1000]]);",
+          "alpha_wrap(1e-14, 1e-14, points=[[1000,1000,1000]]);", "alpha_wrap(2, 1e-300) cube(10);",
+          "alpha_wrap(10, 1e-10, points=[[1050,1000,1003],[1005,1000,1005]]);",
+          "alpha_wrap(2, 1e-15) rotate([10,20,30]) cube(10);"}) {
+        const std::vector<std::string> w = warningsOf(call);
+        ASSERT_EQ(w.size(), 1u) << call;
+        EXPECT_NE(w[0].find("alpha or offset is too small"), std::string::npos) << w[0];
+    }
+    // The children are left as they were.
+    EXPECT_NEAR(soleBody(evalSrc("alpha_wrap(2, 1e-300) cube(10);")).Volume(), 1000, 1e-9);
+}
+
+TEST(AlphaWrap, AnOffsetNearThePrecisionOfItsNumbersEnds) {
+    // Rounding decides whether these can be wrapped; if not, that is said at once.
+    for (const char* call : {"alpha_wrap(5, 1e-9, points=[[10,50,0],[70,70,90]]);",
+                             "alpha_wrap(30, 1e-9, points=[[85,0,30],[30,55,20],[100,10,50]]);",
+                             "alpha_wrap(2, 3e-8, points=[[5.5,9,9.5],[7.5,3.5,0.5],[9.5,9.5,1],[9.5,0.5,6.5],[6.5,9,1]]);"}) {
+        const std::vector<std::string> w = warningsOf(call);
+        const Evaluated e = evalSrc(call);
+        if (w.empty()) {
+            EXPECT_EQ(soleBody(e).Status(), manifold::Manifold::Error::NoError) << call;
+            EXPECT_LT(soleBody(e).Volume(), 1e-12) << call;
+        } else {
+            EXPECT_NE(w[0].find("alpha or offset is too small"), std::string::npos) << w[0];
+        }
+    }
+}
+
+TEST(AlphaWrap, AnAlphaThatTakesTooManyPointsIsRefusedAtOnce) {
+    for (const char* call : {"alpha_wrap(1e-5) cube(10);", "alpha_wrap(1e-300, 1) cube(10);",
+                             "alpha_wrap(1e-5, 1, points=[[0,0,0]]);"}) {
+        const std::vector<std::string> w = warningsOf(call);
+        ASSERT_EQ(w.size(), 1u) << call;
+        EXPECT_NE(w[0].find("more than 5000000 points"), std::string::npos) << w[0];
+    }
+    EXPECT_NEAR(soleBody(evalSrc("alpha_wrap(1e-5) cube(10);")).Volume(), 1000, 1e-9);
+}
+
+TEST(AlphaWrap, ABallThatOnlyJustPassesBetweenTwoPlatesEnds) {
+    // Two plates 2 apart with something in the middle, and an offset 35e-6 short of 1: the first ball comes in
+    // half way between, that near the offset for a length of 0.5, which is too many steps to take.
+    const Evaluated e = evalSrc(
+        "alpha_wrap(2, 1 - 35e-6) polyhedron([for(z=[-1,1]) each [[-1.5,-8,z],[1.5,-8,z],[1.5,8,z],[-1.5,8,z]],"
+        " [0,0,0],[0,1e-3,0],[0,0,1e-3],[0,0,-1e-3],[0,-1e-3,0], [0,0,8],[0,1,8],[0,-1,8],[0,0,-8],[0,1,-8],[0,-1,-8]],"
+        " [[0,1,2],[0,2,3],[4,5,6],[4,6,7],[8,9,10],[8,11,12],[13,14,15],[16,17,18]]);");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_EQ(soleBody(e).Status(), manifold::Manifold::Error::NoError);
+    // The slab of the plates with their gap, which alpha bridges, and a blob above and below.
+    EXPECT_EQ(soleBody(e).Decompose().size(), 3u);
+    const manifold::Box box = soleBody(e).BoundingBox();
+    EXPECT_NEAR(box.max.z, 9, 0.2);
+    EXPECT_NEAR(box.max.y, 9, 0.2);
+    EXPECT_NEAR(box.max.x, 2.5, 0.2);
+}
+
+TEST(AlphaWrap, FarApartPointsWithASmallOffsetAreBothWrapped) {
+    // The box round them was moved by up to a millionth of their distance,
+    // which left the first point outside it.
+    const Evaluated e = evalSrc("alpha_wrap(1e-4, 1e-4, points=[[0,0,0],[1000,1000,1000]]);");
+    std::vector<manifold::Manifold> specks = soleBody(e).Decompose();
+    ASSERT_EQ(specks.size(), 2u);
+    if (specks[0].BoundingBox().min.x > 1) std::swap(specks[0], specks[1]);
+    for (int i = 0; i < 2; ++i) {
+        const auto [least, most] = distancesFrom(specks[i], manifold::vec3(1000.0 * i), manifold::vec3(1000.0 * i + 1e-9));
+        EXPECT_NEAR(least, 1e-4, 1e-6);
+        EXPECT_NEAR(most, 1e-4, 1e-6);
+    }
+}
+
+TEST(AlphaWrap, TheSameWrapAtAnySize) {
+    // Powers of two, so that nothing but the size differs.
+    const std::string shape = "alpha_wrap(points=S*[[0,0,0],[4,1,0],[1,5,1],[2,2,6],[5,5,5]]);";
+    const Evaluated at1 = evalSrc("S=1; " + shape);
+    ASSERT_GT(soleBody(at1).Volume(), 10);
+    for (int n : {-60, -40, 40, 200}) {
+        const Evaluated e = evalSrc("S=pow(2," + std::to_string(n) + "); " + shape);
+        ASSERT_EQ(e.bodies.size(), 1u) << n;
+        EXPECT_NEAR(std::ldexp(soleBody(e).Volume(), -3 * n), soleBody(at1).Volume(), 1e-9) << n;
+        EXPECT_EQ(soleBody(e).NumTri(), soleBody(at1).NumTri()) << n;
+    }
+}
+
+TEST(AlphaWrap, SmallSpecksFarApartAreAllWrapped) {
+    // Some corners of many cells are 1e-5 apart and the others 50: a sphere
+    // through them is hard to work out, and the new points came to coincide.
+    for (const char* seed : {"100", "200", "500"}) {
+        const Evaluated e = evalSrc(std::string("p=[for(x=[0:2],y=[0:2],z=[0:2]) 40*[x,y,z]+rands(-10,10,3,") + seed +
+                                    "+x*9+y*3+z)]; alpha_wrap(8, 2e-5, points=p);");
+        ASSERT_EQ(e.bodies.size(), 1u) << seed;
+        const std::vector<manifold::Manifold> specks = soleBody(e).Decompose();
+        EXPECT_EQ(specks.size(), 27u) << seed;
+        for (const manifold::Manifold& s : specks) EXPECT_LT(manifold::la::length(s.BoundingBox().Size()), 7e-5) << seed;
+    }
+}
+
+TEST(AlphaWrap, ASkinTooLargeForADoubleWarns) {
+    const std::vector<std::string> w = warningsOf("alpha_wrap(1e307, 1e307, points=[[1.79e308,0,0]]);");
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_NE(w[0].find("alpha_wrap: the skin is not manifold"), std::string::npos) << w[0];
+    // Its volume is, here.
+    const std::vector<std::string> v = warningsOf("alpha_wrap(1e200) cube(1);");
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_NE(v[0].find("too small or too large"), std::string::npos) << v[0];
+}
+
+TEST(AlphaWrap, ChildrenTooLargeForAFloatWarn) {
+    const std::vector<std::string> w = warningsOf("alpha_wrap() cube(1e60);");
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_NE(w[0].find("too large to wrap"), std::string::npos) << w[0];
 }

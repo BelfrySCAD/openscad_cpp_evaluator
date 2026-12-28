@@ -51,6 +51,17 @@ TEST(OscEqual, BoolIsDistinctFromNumber) {
     EXPECT_TRUE(oscEqual(Value{true}, Value{true}));
 }
 
+TEST(OscEqual, ANullListOrObjectEqualsNothing) {
+    // Only a C++ host can make one; a null is never followed.
+    for (const Value& null : {Value{ListPtr{}}, Value{ObjectPtr{}}}) {
+        EXPECT_FALSE(oscEqual(null, null));
+        EXPECT_FALSE(oscEqual(null, Value{makeList({})}));
+        EXPECT_FALSE(oscEqual(Value{makeList({})}, null));
+        EXPECT_FALSE(oscEqual(Value{makeList({null})}, Value{makeList({null})}));
+        EXPECT_FALSE(oscEqual(Value{std::make_shared<ValueObject>()}, null));
+    }
+}
+
 TEST(OscEqual, NumbersAndStrings) {
     EXPECT_TRUE(oscEqual(num(1.0), num(1.0)));
     EXPECT_FALSE(oscEqual(num(1.0), num(2.0)));

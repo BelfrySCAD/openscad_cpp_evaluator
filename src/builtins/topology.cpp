@@ -671,9 +671,15 @@ namespace {
 // centre (#744 on BelfrySCAD) -- but it cannot be used as is: the trilinear
 // sampler weights corners, and 0 * INF is NaN. So it becomes a huge FINITE
 // value, which is the limit BOSL2's isosurface() takes (an edge to an INF
-// corner crosses at the other end). A quarter of DBL_MAX so that sums of
-// weighted corners and bandDistance's subtraction cannot overflow. NaN, or
-// anything not a number, has no meaning and is nullopt.
+// corner crosses at the other end). NaN, or anything not a number, has no
+// meaning and is nullopt.
+std::optional<double> fieldSample(const Value& item) {
+    const double* d = std::get_if<double>(&item);
+    if (!d || std::isnan(*d)) return std::nullopt;
+    constexpr double kMax = std::numeric_limits<double>::max();
+    return std::clamp(*d, -kMax, kMax);
+}
+
 // The most samples one levelset() grid may hold: with the marcher's edge
 // table that is about 32 bytes each, so ~3 GB. Checked in double, before any
 // size_t product, so huge, infinite or denormal bounds and edges are refused
@@ -683,13 +689,6 @@ bool gridTooBig(std::initializer_list<double> dims) {
     double p = 1;
     for (const double d : dims) p *= d;
     return !(p <= kMaxLevelsetSamples);   // NaN too
-}
-
-std::optional<double> fieldSample(const Value& item) {
-    const double* d = std::get_if<double>(&item);
-    if (!d || std::isnan(*d)) return std::nullopt;
-    constexpr double kHuge = std::numeric_limits<double>::max() / 4;
-    return std::clamp(*d, -kHuge, kHuge);
 }
 
 // bounds for a field ARRAY given edge= and no bounds (#749 on BelfrySCAD):
@@ -822,7 +821,9 @@ double bandDistance(double v, double lo, double hi, bool invert) {
     else if (hiFinite) d = hi - v;      // [-INF, hi] -- a scalar isovalue
     else if (loFinite) d = v - lo;      // [lo, INF] -- BOSL2's idiom
     else d = 1.0;                        // unbounded both ways: everything is inside
-    return invert ? -d : d;
+    // So that the marchers can add four of them and stay finite.
+    constexpr double kHuge = std::numeric_limits<double>::max() / 8;
+    return std::clamp(invert ? -d : d, -kHuge, kHuge);
 }
 
 } // namespace
@@ -1170,10 +1171,10 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         return {};
     }
     const bool is2d = bLo->size() == 2;
-    std::optional<std::array<double, 3>> lo, hi;
+    std::array<double, 3> origin{}, hi{};   // of a solid's box
     if (!is2d) {
-        lo = std::array<double, 3>{(*bLo)[0], (*bLo)[1], (*bLo)[2]};
-        hi = std::array<double, 3>{(*bHi)[0], (*bHi)[1], (*bHi)[2]};
+        origin = {(*bLo)[0], (*bLo)[1], (*bLo)[2]};
+        hi = {(*bHi)[0], (*bHi)[1], (*bHi)[2]};
     }
     for (size_t a = 0; a < bLo->size(); ++a) {
         if (!((*bHi)[a] > (*bLo)[a])) {
@@ -1210,7 +1211,6 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     }
     const bool invert = truthy(params.at("invert"));
 
-    const std::array<double, 3> origin = *lo;
     std::array<double, 3> spacing{1.0, 1.0, 1.0};
     double edge = 0.0;
     // edge may also be one spacing per axis, as BOSL2's isosurface() takes
@@ -1448,7 +1448,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     std::array<double, 3> h = spacing;
     double c[3];
     for (int a = 0; a < 3; ++a) {
-        const double w = (*hi)[a] - origin[a];
+        const double w = hi[a] - origin[a];
         const double e = edgeVec ? edgeV[a] : edge;
         c[a] = marchGrid ? std::round(w / spacing[a]) : std::max(1.0, std::ceil(w / e - 1e-9));
     }
@@ -1459,7 +1459,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     size_t cells[3];
     for (int a = 0; a < 3; ++a) {
         cells[a] = static_cast<size_t>(c[a]);
-        if (!marchGrid) h[a] = ((*hi)[a] - origin[a]) / c[a];
+        if (!marchGrid) h[a] = (hi[a] - origin[a]) / c[a];
     }
     // One "outside" node beyond the box on every side, so every surface
     // closes; the clip below cuts that overhang back to the box.
@@ -1479,16 +1479,19 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     const std::array<double, 3> org{origin[0] - h[0], origin[1] - h[1], origin[2] - h[2]};
     manifold::Manifold solid(marchingCubes(d, n, org, h));
     if (solid.Status() != manifold::Manifold::Error::NoError) {
-        // Never expected: marchingCubes closes by construction.
+        // marchingCubes closes by construction, so this is a coordinate past
+        // the largest double: the overhang of a box that nearly reaches it.
         ev.warn("levelset(): could not build a closed mesh from this field", &node.position());
         return {};
     }
 
     if (solid.IsEmpty()) return {};
     solid = solid ^ manifold::Manifold::Cube(
-                        manifold::vec3((*hi)[0] - origin[0], (*hi)[1] - origin[1], (*hi)[2] - origin[2]))
+                        manifold::vec3(hi[0] - origin[0], hi[1] - origin[1], hi[2] - origin[2]))
                         .Translate(manifold::vec3(origin[0], origin[1], origin[2]));
-    if (solid.IsEmpty()) return {};
+    // A sample inside by less than rounding can show, 1e-300 say, leaves a
+    // point or a sheet of no thickness.
+    if (solid.IsEmpty() || solid.Volume() == 0) return {};
     ColoredBody b;
     b.body = std::move(solid);
     std::vector<ColoredBody> out;

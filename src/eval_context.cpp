@@ -68,7 +68,6 @@ EvalContext EvalContext::makeRoot(const oscad::Scope* rootScope, const oscad::Sc
                                                                     Value{double{OSCAD_EVAL_VERSION_MINOR}},
                                                                     Value{double{OSCAD_EVAL_VERSION_PATCH}}})});
     ctx.let_ = TrailView<Value>::makeRoot();
-    ctx.dynPositions = TrailView<const oscad::Position*>::makeRoot();
     ctx.childrenNodes = emptyChildrenNodes();
     ctx.childrenCallerCtx = nullptr;
     return ctx;
@@ -93,7 +92,6 @@ EvalContext EvalContext::childCtx(const oscad::Scope* newScope, std::optional<st
     result.dyn = DynValueView(newDynTrail);
     result.dynExplicit = DynExplicitView(newDynTrail);
     result.let_ = let_->openChild(false);
-    result.dynPositions = dynPositions->openChild(/*isolate=*/true); // fresh -- the reference's asymmetric rule
     result.color = newColor.has_value() ? newColor : color;
     result.childrenNodes = newChildrenNodes ? newChildrenNodes : childrenNodes;
     result.childrenCallerCtx = newChildrenCallerCtx ? newChildrenCallerCtx : childrenCallerCtx;
@@ -114,7 +112,6 @@ EvalContext EvalContext::callCtx(const oscad::Scope* newScope, std::optional<std
     result.dyn = DynValueView(newDynTrail);
     result.dynExplicit = DynExplicitView(newDynTrail);
     result.let_ = let_->openChild(/*isolate=*/true); // isolated call scope
-    result.dynPositions = dynPositions->openChild(true);
     result.color = newColor.has_value() ? newColor : color;
     result.childrenNodes = newChildrenNodes ? newChildrenNodes : emptyChildrenNodes();
     result.childrenCallerCtx = newChildrenCallerCtx; // not inherited, see header comment
@@ -143,7 +140,6 @@ EvalContext EvalContext::callCtxFromCapturedLet(const std::shared_ptr<TrailView<
     // rooting at capturedLet instead of at `this->let_` in the first
     // place).
     result.let_ = capturedLet->openChild(/*isolate=*/false);
-    result.dynPositions = dynPositions->openChild(true);
     result.color = newColor.has_value() ? newColor : color;
     result.childrenNodes = newChildrenNodes ? newChildrenNodes : emptyChildrenNodes();
     result.childrenCallerCtx = newChildrenCallerCtx;
@@ -156,7 +152,6 @@ EvalContext EvalContext::letChildCtx() const {
     result.dyn = DynValueView(newDynTrail);
     result.dynExplicit = DynExplicitView(newDynTrail);
     result.let_ = let_->openChild(false);
-    result.dynPositions = dynPositions->openChild(false);
     return result;
 }
 

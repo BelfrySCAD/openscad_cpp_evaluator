@@ -42,6 +42,7 @@ enum class Op {
     BindReference,  // the reference on top (`function f`, f declared in a module) keeps ctx.let_
     LoadLocal,      // a = slot index
     StoreLocal,     // a = slot index (pops)
+    StoreLetLocal,  // StoreLocal that also binds names[b] in ctx.let_: see LateLetSite
     LoadDyn,        // a = name pool index ($-prefixed)
     StoreDyn,       // a = name pool index (pops; also marks dynExplicit)
     WarnDuplicateLet, // a = name pool index (pops; warns, binds nothing -- see Evaluator::warnDuplicateLet)
@@ -64,7 +65,10 @@ enum class Op {
     Jump,           // a = target pc
     JumpIfFalse,    // pops; if !truthy(v), pc = a
     JumpIfTrue,     // pops; if truthy(v), pc = a
-    OpenLocalScope, // a = slotStart, b = slotCount -- resets slots[a, a+b) to undef
+    // a = slotStart, b = slotCount -- resets slots[a, a+b) to undef. c = 1 +
+    // an index into CompiledChunk::lateLetSites, or 0: opens a level of
+    // ctx.let_ too, which a CloseExprScope after the body closes.
+    OpenLocalScope,
     BuildList,      // a = element count; pops that many values (in reverse push order), pushes a fresh ValueList
     CallFn,         // a = index into CompiledChunk::callSites, b = argument count (pops that many, in push order)
 
@@ -525,10 +529,8 @@ enum class Op {
     // discoverable statement-scope variable) instead of a
     // slot, and -- critically -- pushing a FRESH child EvalContext onto
     // f.ctxChain for the upcoming iteration rather than mutating the
-    // current one in place, so an ordinary local assignment made
-    // inside the loop body doesn't trip StoreModuleVar's own "was
-    // assigned on line N but overwritten" warning on iteration 2 onward,
-    // and so a value bound in one iteration never leaks into the next.
+    // current one in place, so a value bound in one iteration never
+    // leaks into the next.
     // a = name-pool index (the loop variable's own name), b = iterList id,
     // c = jump target on exhaustion (taken WITHOUT pushing a new ctx --
     // mirrors the cartesian loop simply not entering the body once that
@@ -563,13 +565,11 @@ enum class Op {
     // Assignment's own compiled form -- pops one Value (already evaluated
     // via an ordinary inline compileExpr, NOT native evalExprMaybeCompiled)
     // and stores it as Evaluator::evalAssignment does: a `$`-prefixed name
-    // goes to ctx.dyn (+ dynExplicit), everything else checks
-    // ctx.dynPositions for the "assigned but overwritten" warning, then
-    // writes ctx.let_ and records this position. Never slot-addressed --
+    // goes to ctx.dyn (+ dynExplicit), everything else to ctx.let_ (a
+    // name is assigned once per list: see mergedStatementList). Never slot-addressed --
     // module-level/top-level assignments are always ctx-visible, dynamic-
     // scope writes, exactly like today. a = name pool index, pos = the
-    // Assignment node's own position (for both the overwritten warning and
-    // the position recorded into dynPositions).
+    // Assignment node's own position.
     StoreModuleVar,
 
     // ModularEcho/ModularAssert's own statement form share Op::Echo and
@@ -621,10 +621,7 @@ enum class Op {
 
     // Op::StoreLetVar -- pops one value and writes it into the CURRENT ctx
     // (by then, the child Op::OpenLetScope just pushed) via the same
-    // `$`-prefix branch Op::StoreModuleVar uses, but WITHOUT its
-    // dynPositions "assigned but overwritten" bookkeeping (a let-block's
-    // own child scope is always fresh, so "reassigning the same name in the same scope"
-    // can never happen the way a module-body Assignment's own can). a =
+    // `$`-prefix branch Op::StoreModuleVar uses. a =
     // name pool index, pos = the Assignment node's own position (unused by
     // the handler itself, kept for consistency/future debugging only).
     StoreLetVar,
@@ -1004,6 +1001,16 @@ struct CompiledChunk {
     std::vector<CallSite> callSites;
     std::vector<UpvalueRef> upvalues;
     std::vector<ClosureSite> closureSites;
+    // A let() list with a literal that names a variable the list assigns only
+    // later, or the one being assigned: `let(a = [function(n) n == 0 ? 0 :
+    // a[0](n - 1)]) ...`. There is nothing to capture when the literal is
+    // made, so the list binds those names in ctx.let_ as well, and the literal
+    // captures that. Until then such a name means what it does outside the
+    // list: `outer` are the slots of this frame it means there.
+    struct LateLetSite {
+        std::vector<std::pair<std::string, int>> outer;
+    };
+    std::vector<LateLetSite> lateLetSites;
     // Op::MakeModuleClosure's sites. `captures` holds each visible name once,
     // its innermost binding; a capture whose targetDecl is the chunk's own
     // selfDecl reads this frame's slot.

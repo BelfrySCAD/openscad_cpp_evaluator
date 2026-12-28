@@ -449,6 +449,40 @@ TEST(PolyhedronFaces, ADegenerateFaceDoesNotThrowOrHang) {
     EXPECT_EQ(e.bodies.size(), 1u);
 }
 
+TEST(PolyhedronFaces, FacesTooLargeForSinglePrecisionAreSplit) {
+    // libtess2 works in floats: at 1e39 it was given infinities and crashed,
+    // and at 1e25 its products overflow.
+    for (const char* s : {"1e10", "1e25", "1e39", "1e150"}) {
+        std::vector<std::string> said;
+        evalSrc(std::string("s = ") + s + ";" + R"(
+            L = [[0,0],[2,0],[2,1],[1,1],[1,2],[0,2]];
+            r = render() { polyhedron([for (z=[0,1], p=L) [p.x, p.y, z] * s],
+                [[0,1,2,3,4,5], [11,10,9,8,7,6], for (i=[0:5]) let(j=(i+1)%6) [i, i+6, j+6, j]]); };
+            echo(r.genus, r.dim, len(r.faces), abs(r.boundingbox[1].x / s - 2) < 1e-9);)",
+                [&](const std::string& m) { said.push_back(m); });
+        ASSERT_EQ(said.size(), 1u) << s;
+        EXPECT_EQ(said[0], "ECHO: 0, 3, 20, true") << s;
+    }
+}
+
+TEST(PolyhedronFaces, AThinFaceFarFromTheOriginKeepsItsSide) {
+    // Tetrahedra with one edge split into a face 1e-12 wide, which libtess2
+    // cannot cover. Rounding at 1e4 gave the ear clipper a normal of its own
+    // making, and the face came out backwards. |det| / 6, as OpenSCAD has it.
+    const std::string solid =
+        "module v(o,A,B,C,d,e,w) let(m = o + A/2)"
+        " polyhedron([o,m+w*d,o+A,m+w*e,o+B,o+C], [[4,2,3,0],[5,0,1,2],[3,2,1,0],[5,4,0],[4,5,2]]);";
+    for (const auto& [args, want] : {
+             std::pair{"[1e4+12,1e4-18,1e4+4], [-8,2,-14], [-8,16,6], [16,-8,10], [2,0,-1], [1,0,-3], pow(2,-36)", 1376.0 / 6},
+             {"[1e4+11,1e4+14,1e4-5], [-16,-18,-16], [-12,-10,-10], [14,-8,-4], [1,1,3], [-1,-1,-1], pow(2,-40)", 248.0 / 6},
+             {"[1e3,1e3,1e3], [14,6,2], [0,20,0], [0,0,20], [0,-1,0], [0,0,1], pow(2,-40)", 5600.0 / 6}}) {
+        Evaluated e = evalSrc(solid + "v(" + args + ");");
+        ASSERT_EQ(e.bodies.size(), 1u);
+        ASSERT_FALSE(e.bodies[0].isDisplayOnly()) << args;
+        EXPECT_NEAR(e.bodies[0].body->Volume(), want, 1e-6) << args;
+    }
+}
+
 // -- 2D minkowski ---------------------------------------------------------
 
 // minkowski() used to drop 2D sections on the floor, silently: this
@@ -1318,6 +1352,41 @@ TEST(LevelSet, AFunctionReturningMinusInfinityIsFarBelowNotFarAbove) {
     ASSERT_EQ(e.bodies.size(), 1u);
     const double analytic = 4.0 / 3.0 * 3.14159265358979 * 6 * 6 * 6;
     EXPECT_NEAR(soleBody(e).Volume(), analytic, 0.1 * analytic);
+}
+
+TEST(LevelSet, AnIsovalueNearTheLargestNumberStillCounts) {
+    // The distance to it overflowed, and the mesh had points that were no
+    // numbers. A corner sample of -INF, or one of INF, in a field of 0.
+    const std::string box = "bounds=[[0,0,0],[1,1,1]]";
+    const auto field = [](const std::string& corner) {
+        return "[for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) i+j+k==6 ? " + corner + " : 0]]], ";
+    };
+    Evaluated all = evalSrc("levelset(" + field("-1/0") + box + ", isovalue=1.7e308);");
+    ASSERT_EQ(all.bodies.size(), 1u);
+    EXPECT_NEAR(soleBody(all).Volume(), 1.0, 1e-12);
+    // Outside at the corner only. Half way at least, so at most a tetrahedron
+    // of side 1/2 is cut off, and it is not nothing.
+    Evaluated most = evalSrc("levelset(" + field("1/0") + box + ", isovalue=1.5e308);");
+    ASSERT_EQ(most.bodies.size(), 1u);
+    EXPECT_LT(soleBody(most).Volume(), 1.0 - 1e-6);
+    EXPECT_GE(soleBody(most).Volume(), 1.0 - 1.0 / 48 - 1e-12);
+}
+
+TEST(LevelSet, ASampleInsideByNextToNothingIsNoSolid) {
+    // The surface goes round the sample at no distance from it: a body of one
+    // point, or a sheet, without volume.
+    for (const char* in : {"i==0&&j==0&&k==0", "i==1&&j==1&&k==1", "k==1"}) {
+        Evaluated e = evalSrc(std::string("levelset([for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) ") + in +
+                              " ? -1e-300 : 1]]], bounds=[[0,0,0],[1,1,1]]);");
+        EXPECT_TRUE(e.bodies.empty()) << in;
+    }
+}
+
+TEST(LevelSet, ABoxThatNearlyReachesTheLargestNumberWarns) {
+    const std::vector<std::string> w =
+        levelsetWarnings("levelset([[[-1,-1],[-1,-1]],[[-1,-1],[-1,-1]]], bounds=[[0,0,0],[1.7e308,1,1]]);");
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_NE(w[0].find("could not build a closed mesh"), std::string::npos) << w[0];
 }
 
 // -- levelset, function form ----------------------------------------------

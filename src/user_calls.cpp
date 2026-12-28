@@ -253,7 +253,6 @@ void Evaluator::applyDefaults(const std::vector<std::unique_ptr<oscad::Parameter
             // declaration, which for a nested one is its module's variables.
             const TrailView<Value>* around = childCtx.let_->parent();
             dc.let_ = around ? around->openChild(/*isolate=*/false) : childCtx.let_->openChild(/*isolate=*/true);
-            dc.dynPositions = callerCtx.dynPositions;
             dc.dynExplicit = callerCtx.dynExplicit;
             dc.color = childCtx.color;
             dc.childrenNodes = childCtx.childrenNodes;

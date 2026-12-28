@@ -155,6 +155,88 @@ TEST(Offset3D, SplitEdgesGiveTheSameOffset) {
     }
 }
 
+// A cube(2) of 3x3x3 points, each side four squares, with every coordinate
+// moved by up to 2e: what a part made with rotate() or trigonometry is like.
+std::string uneven(const std::string& e) {
+    return "D=[[1,0,0],[0,1,0],[0,0,1]]; e=" + e + ";"
+           "function j(q)=let(k=q.x+8*q.y+32*q.z+103)[k%5-2,floor(k/5)%5-2,floor(k/25)%5-2]*e;"
+           "Q=[for(x=[0:1],y=[0:1],z=[0:1],a=[0:2]) let(c=[x,y,z],s=c[a],u=D[(a+1)%3],v=D[(a+2)%3],o=c+s*D[a])"
+           "   s==1?[o,o+v,o+u+v,o+u]:[o,o+u,o+u+v,o+v]];"
+           "module part() polyhedron([for(x=[0:2],y=[0:2],z=[0:2])[x,y,z]+j([x,y,z])],"
+           "                         [for(q=Q)[for(p=q)p.x*9+p.y*3+p.z]]);";
+}
+
+TEST(Offset3D, SidesFlatToRoundingKeepTheirSlabs) {
+    // Points along a side sort by their rounding, and one that came before a
+    // corner took the corner out of the slab: 32.94 at 1e-13.
+    for (const char* e : {"1e-15", "1e-13", "1e-11"}) {
+        const Manifold grown = solid(uneven(e) + "offset(delta=0.75, chamfer=true) part();");
+        EXPECT_NEAR(grown.Volume(), 8 + 18 + 12 * 0.75 * 0.75 + 8 * std::pow(0.75, 3) / 6, 1e-6) << e;
+        EXPECT_NEAR(solid(uneven(e) + "offset(delta=-0.5, chamfer=true) part();").Volume(), 1, 1e-6) << e;
+    }
+}
+
+TEST(Offset3D, SidesFlatToAHairKeepTheirCorners) {
+    // A neighbour 1e-9 in front of a side made the corner a saddle, which has
+    // no miter: the corner came out cut off, 0.04 short.
+    for (const char* e : {"3e-10", "3e-9", "3e-8"})
+        EXPECT_NEAR(vol(uneven(e) + "offset(delta=0.5) part();"), 27, 1e-5) << e;
+}
+
+TEST(Offset3D, AHairlineStepIsNotAFaceOfItsOwn) {
+    // Steps of 1e-13 to 1e-8 along an edge: too narrow to have a normal, and
+    // the miter on what rounding made of it reached 1e10.
+    EXPECT_NEAR(vol("offset(delta=0.5) difference() { cube([2,3,4]);"
+                    " translate([2e-11,0,1.5]) rotate(15) translate([-9,-20,0]) cube([9,40,5.5]);"
+                    " translate([2,0,0]) mirror([1,0,0]) translate([1e-08,0,3.5]) rotate(70)"
+                    " translate([-9,-20,0]) cube([9,40,3.5]); }"),
+                3 * 4 * 5, 1e-4);
+    for (const char* h : {"1e-13", "2e-12", "3e-11", "4e-10"})
+        EXPECT_NEAR(vol(std::string("h=") + h + "; offset(delta=0.5) union() { cube([2,3,4]);"
+                        " translate([1.5,h,-h]) cube([1.5,3,4]); translate([2.5,-2*h,3*h]) cube([1.5,3,4]); }"),
+                    5 * 4 * 5, 1e-4) << h;
+}
+
+TEST(Offset3D, AHairlineStepIsLeftWhereTakingItOutCostsAFeature) {
+    // Beside the step a slot, or a sheet, no wider than what has to go with it.
+    const std::string step = "cube([2,3,4]); translate([2,1e-10,-1e-10]) cube([1,3,4]);";
+    EXPECT_NEAR(vol("offset(delta=0.5) difference() { union() { " + step + " } translate([0.5,0.5,-1]) cube([2e-8,1,9]); }"),
+                4 * 4 * 5, 1e-4);
+    EXPECT_NEAR(vol("offset(delta=0.5) union() { " + step + " translate([4,0.5,0]) cube([5e-9,1,1]); }"),
+                4 * 4 * 5 + 1 * 2 * 2, 1e-4);
+}
+
+TEST(Offset3D, ConesAHairApartShrinkAsOne) {
+    // Some of the steps between them have an outline without width, and some of
+    // the corners planes without a common point.
+    const double a = 2 * std::cos(M_PI / 9), in = 3 * a / (a + std::sqrt(a * a + 9));   // apothem, inscribed ball
+    for (const char* at : {"[[0,0,0], [1e-14,3e-13,-1e-14], [7e-11,2e-14,-6e-14]]",
+                           "[[0,0,0], [-2e-12,3e-11,-1e-11], [-3e-13,6e-13,3e-12]]"})
+        EXPECT_NEAR(vol(std::string("offset(delta=-0.1) union() for (p = ") + at +
+                        ") translate(p) cylinder(r1=2, r2=0, h=3, $fn=9);"),
+                    18 * a * std::sin(M_PI / 9) * std::pow(1 - 0.1 / in, 3), 1e-4) << at;
+}
+
+TEST(Offset3D, CavitiesInOneWallAreKept) {
+    EXPECT_VOL("offset(delta=0.1) rotate([30,40,20]) difference() { cube(10);"
+               " for (p = [[1,1,1],[3,1,1],[1,3,1],[1,1,3]]) translate(p) cube(1); }",
+               std::pow(10.2, 3) - 4 * std::pow(0.8, 3));
+}
+
+TEST(Offset3D, APartOfAnySizeIsOffsetTheSame) {
+    // Below 1e-7 the distance was taken for nothing, whatever it is of the part,
+    // and from 1e77 the squares of lengths overflow.
+    for (const char* s : {"1e-3", "1e-8", "1e-30", "1e90"})
+        for (const std::string& at : {"[0,0,0]", "[5,0,3]"}) {
+            const std::string S = std::string("s=") + s + ";";
+            const double unit = std::pow(std::stod(s), 3);
+            EXPECT_NEAR(vol(S + "offset(delta=s) translate(s*" + at + ") cube(4*s);") / unit, 216, 1e-3) << s;
+            EXPECT_NEAR(vol(S + "offset(delta=-s) translate(s*" + at + ") cube(4*s);") / unit, 8, 1e-3) << s;
+        }
+    // Still nothing: a billionth of the part.
+    EXPECT_EQ(vol("offset(delta=1e-9) cube(1);"), 1);
+}
+
 TEST(Offset3D, FarFromTheOriginIsTheSame) {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.

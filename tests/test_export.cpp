@@ -90,6 +90,44 @@ TEST(ExportStl, NoGeometryThrows) {
     EXPECT_THROW(writeStl(tempPath("empty.stl").string(), empty), std::runtime_error);
 }
 
+TEST(ExportStl, SolidsWithoutVolumeAreNoGeometry) {
+    // Their union is empty: STL and OFF wrote a file with nothing in it.
+    const std::vector<ColoredBody> flat = evalToBodies(
+        "scale([1,1,1e-300]) sphere(1,$fn=8); translate([.5,0,0]) scale([1,1,1e-300]) sphere(1,$fn=8);");
+    const std::vector<ColoredBody> speck = evalToBodies("cube(1e-9);");
+    for (const char* name : {"flat.stl", "flat.off", "flat.3mf"}) {
+        const std::string path = tempPath(name).string();
+        for (const auto& bodies : {flat, speck}) {
+            try {
+                exportModel(path, bodies);
+                ADD_FAILURE() << name;
+            } catch (const std::runtime_error& e) {
+                EXPECT_STREQ(e.what(), "No geometry to export") << name;
+            }
+        }
+        EXPECT_FALSE(std::filesystem::exists(path)) << name;
+    }
+    EXPECT_THROW(writeStl(tempPath("flat.stl").string(), flat), std::runtime_error);
+}
+
+TEST(ExportStl, CoordinatesPastSinglePrecisionAreRefused) {
+    // The file would hold infinities. The union of touching parts whose size
+    // has no square never ended.
+    for (const char* src : {"cube(1e39);", "cube(1e155); translate([1e155,0,0]) cube(1e155);",
+                            "cube(1e300); translate([1e300,0,0]) cube(1e300);"}) {
+        const std::vector<ColoredBody> bodies = evalToBodies(src);
+        for (const char* name : {"big.stl", "big.off", "big.3mf"}) {
+            try {
+                exportModel(tempPath(name).string(), bodies);
+                ADD_FAILURE() << src << name;
+            } catch (const std::runtime_error& e) {
+                EXPECT_STREQ(e.what(), "The model is too large to export: a coordinate is past 3.4e38") << src << name;
+            }
+        }
+    }
+    EXPECT_NO_THROW(exportModel(tempPath("big.stl").string(), evalToBodies("cube(3e38);")));
+}
+
 // -- toRenderableBodies (Phase 6) ------------------------------------------
 
 TEST(ToRenderableBodies, ThinExtrudesABareTopLevel2dShapeSoItCanExportAsStl) {

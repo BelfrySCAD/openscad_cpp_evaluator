@@ -222,12 +222,20 @@ Felkel & Obdržálek 1998's event-driven wavefront) and the reference binary's b
 no CGAL, and no OpenSCAD roof source read. It simulates the shrinking wavefront event by event
 (edge, split and vertex events; a vertex event reconnects every wavefront edge at the meeting point
 by angle), O(n^2 log n): 5000 vertices in ~0.5 s. Its input is welded first (`weldContours`: corners
-within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union), because a 2D
-union often hands back pieces sharing an edge as separate outlines a hairline apart, and spikes
-are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its contours are joined
-up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part of it and no
-collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side, as Boost
-allows no edge to run through the end of another. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
+within 2^-19 of the extent snapped together or onto edges, then a Clipper2 union, again until nothing
+moves), because a 2D union often hands back pieces sharing an edge as separate outlines a hairline
+apart, and spikes are cut away (`dropSpikes`). Where the outline then touches itself at a corner, its
+contours are joined up afresh by angle (`partAtTouchingCorners`), so a hole touching the outline is part
+of it and no collision waits at height 0; the Voronoi roof keeps such a corner even on a straight side,
+as Boost allows no edge to run through the end of another. **Neither method is trusted**:
+`RoofMesh::build` gives an empty solid unless the facets close and cover the floor just once seen from
+above (and, for `straight`, have the area of 45-degree planes), and `roofOver` then tries the outline
+again turned by 37 degrees, up to nine times. Boost's builder goes wrong where edges are a hair off one
+line (their common vertex is 10^5 times as far off as the outline is wide), the wavefront where events
+all but coincide: without the retry, 1 in 200 random outlines with steps near 2^-20 of their size
+(`straight`: 1 in 5000). About 1 in 40,000 (`straight` only) still fails, which **warns and draws
+nothing**, as does an outline thinner than the grid. A curve is cut into at most 2^12 pieces: `$fs` on a
+huge outline asked for all of memory. It matches OpenSCAD 2026.02.01 (`--enable=roof`) in volume, height and
 vertex set on every shape compared that the reference does not crash on -- the reference segfaults
 on many unions of rectangles/triangles that touch along edges, so those were checked only for being
 valid 45-degree roofs (roof area = floor area x sqrt 2). Until this landed both methods built the
@@ -510,7 +518,7 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    in the file reads one, and keeps it for the run. `ResolvedUseScopes::usedFileGlobals` carries
    the per-file assignment lists and every entry point hands them over with
    `Evaluator::setUsedFileGlobals` (CLI, both binding paths, the tests); a caller that skips that
-   keeps the old per-read fallback. Before this, `evalIdentifier`'s scope fallback re-evaluated the
+   has the expression evaluated on each read. Before this, `evalIdentifier` re-evaluated the
    assignment's expression on EVERY read from inside a function -- `callCtx()` isolates `let_` so the
    root level was invisible -- which made `r = rands(0,1,1); function g() = r;` give `g() != g()`
    (OpenSCAD: equal) and a 20K-element global list read 2000 times from a function cost 9.7s
@@ -520,6 +528,15 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    per call); and a global read from a function BEFORE its assignment has run is `undef` with an
    "Ignoring unknown variable" warning, exactly as upstream, where the old fallback had quietly
    computed the not-yet-assigned value.
+   **A module's, block's or let()'s variable read before its assignment has run** is not computed
+   early either: `module m() { a = f(); v = 3; function f() = v; }` gives `a` the `v` outside `m`, or
+   `undef` and the warning. Nothing but a global is ever looked up in the static scope: whatever else
+   has a value is in `let_`, a slot or a capture. The one case that needs help is a literal in an
+   expression `let()` list that names a variable of the list with no slot yet, `let(a = [function(n)
+   n == 0 ? 0 : a[0](n - 1)]) a[0](9)`: `CompileScope::expect`/`bindLateNames` find it, and that list
+   then also binds those names in a `let_` level of its own, which the literal captures
+   (`CompiledChunk::LateLetSite`). Function literals one after another in a list still go through
+   `Op::PatchClosureCapture`.
 **Each name's stack stays ascending by level.** `lookup()` is a merge walk that depends on it, so
 every write goes through `bindAtLevel` (`scope_trail.hpp`), which inserts in order rather than
 pushing. They differ when an older level sets a name after a newer one that is still alive: an
@@ -537,7 +554,10 @@ numbers `openLevel` then hands out again. Every invariant `lookup()`'s sorted-me
 holds: a reused number is greater than every level still holding an entry (all higher levels were
 dead and `popLevel` had already removed their entries), so a name's push-stack stays ascending,
 and a live level's number never changes -- an escaping closure that keeps a level alive simply
-stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The ancestry walk now stops at
+stops the shrink at it (`tests/test_scope_trail.cpp` covers both). The indexed twin (`dyn`), whose
+chains run through every call still open, also keeps a jump per level (`Level::jump`), so a read of a
+`$`-variable bound far out takes O(log depth) steps and a deep recursion that reads one is not
+quadratic. The ancestry walk now stops at
 `ancestor > 0` rather than `!= 0`. Same PR: driveVm's completion branch no longer copies the finished frame's name. Anklet
 74 -> 63MB, a 4M-call synthetic 380 -> 258MB, fractal_tree -3.4% wall.
 
@@ -797,16 +817,15 @@ grep for `ponytail:`.
   dynamic value type) and its free-function arithmetic/comparison helpers. See the plan's §1 for
   the type-mapping table and why there's no numpy-equivalent library.
 - `include/openscad_cpp_evaluator/eval_context.hpp`, `src/eval_context.cpp` — `EvalContext`, the
-  mutable state threaded through recursive evaluation. `dyn`/`let_`/`dynPositions`/`dynExplicit`
+  mutable state threaded through recursive evaluation. `dyn`/`let_`/`dynExplicit`
   are `shared_ptr`-wrapped, not plain value members — `withScope()` relies on that aliasing to
   give sibling statements in the same block correct assignment visibility (see the header comment
   before reworking this; it's not an arbitrary choice). **An `if`/`else` branch body is its own
   scope**: assignments (including `$`-var assignments) inside it are visible for the rest of the
   branch but must not survive the closing brace, so the compiler brackets each branch with
   `Op::OpenLetScope`/`Op::CloseExprScope`. `let_`/`dyn` open a non-isolated child (the branch
-  reads everything outside, writes only inside) while `dynPositions` opens an **isolated** one, so
-  shadowing an outer name is not mistaken for reassigning it — two assignments to the same name
-  *within* one branch still warn, because they share that fresh level. Getting this wrong is not
+  reads everything outside, writes only inside); two assignments to the same name *within* one
+  branch still warn, when the statement list is merged. Getting this wrong is not
   just a spurious warning: before the fix a branch's writes escaped and silently changed later
   geometry (BOSL2's `half_of()` reassigns `v` inside an `else if`, clobbering the outer `v`).
   **A builtin operator's braced child block (`translate() { a = 1; }`) is its own scope by the
@@ -1095,6 +1114,8 @@ grep for `ponytail:`.
   `GeometryUtils::tessellatePolygonWithHoles`: odd winding, constrained Delaunay, float input,
   libtess2 picks the plane, a triangle running an input edge backwards is flipped. A triangle
   passes straight through; a face libtess2 does not cover whole falls back to the ear clipper.
+  A face with a coordinate past 1e15 is handed over scaled by a power of two: libtess2 multiplies
+  coordinates in floats, and an overflow there made it crash or flip one edge forever.
   Flat regions may still be split differently from OpenSCAD's STL (Manifold re-splits coplanar
   triangles), which changes nothing: the dovetail matches it to 7e-8.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
@@ -2349,6 +2370,10 @@ alpha/30. All Normal 3D children are wrapped together into one body taking the f
 **including an open `polyhedron()`'s raw triangles** (`ColoredBody::rawMesh`) -- wrapping geometry
 too broken for Manifold is half the point. 2D children and `%`/`#` bodies pass through (2D with a
 warning). A non-positive or non-numeric `alpha`/`offset` warns and leaves the children as they were.
+Where the offset is larger than the diagonal, alpha is 1/20 of the offset instead: an input of next to no
+size (one point, or several in one place) becomes a ball of the offset. With neither given and no size, a
+warning and nothing drawn. An `alpha`/`offset` too small for the coordinates' precision, or for 5M points,
+warns too.
 
 **`alpha_wrap(alpha, offset, points=[...])`** wraps a point cloud instead (BelfrySCAD #1037;
 `supported_feature("alpha-wrap")` is **2** from this version): a list of `[x, y, z]` points, with no
@@ -2375,8 +2400,24 @@ spacing. A 20,000-point cloud wraps in 0.16 s, all in.
   which MSVC lacks). They are K&R C, so the project enables `C`; `predicates.c` is compiled with
   warnings off and must never see fast-math. `exactinit()` runs once (`std::call_once`).
 - Four far "super" vertices stand in for the infinite vertex; a cell using one is outside and never
-  entered. The loose box's 8 corners are jittered by 1e-9 of the diagonal so no four are
-  cospherical; Steiner points are not jittered, and a tie (`insphere == 0`) counts as no conflict.
+  entered. The loose box's 8 corners are jittered by up to 1e-6 of the diagonal so no four are
+  cospherical, but by no more than a tenth of the box's margin, or a corner cuts off part of the input;
+  Steiner points are not jittered, and a tie (`insphere == 0`) counts as no conflict.
+- **What ends the loop**: every Steiner point is at least min(alpha, offset) from every other vertex (the
+  proof is at the top of the file; measured over 500 clouds, never under 1.00004 of it), so only finitely
+  many fit. That needs circumcentres right to well within the offset, hence the correction step in
+  `setGeometry()`: a cell between specks 2e-5 wide and 50 apart was off by more than that, and most such
+  clouds failed or never ended. Rounding still breaks it from an offset of about 1e-7 of the coordinates down, and coincident
+  points would then be added for ever (or, by luck of rounding, until the 5M guard); `insert()` refuses a
+  point nearer than 1/100 of it, and the wrap stops with a warning. An offset under 1e-11 of the largest
+  coordinate is refused outright: below that the points are placed by rounding alone and it could take 10 s
+  and 500,000 of them to find out. Check such cases with `-ffp-contract=off` too.
+- **All of it works in a unit just above the largest coordinate** (a power of two, so no digit changes):
+  sizes from 1e-150 to 1e150 wrap alike, and `kPrecision` can be a constant.
+- **Slivers**: Ericson's nearest-point formula divides by the squared area, so for a triangle 1e-7 as wide as
+  long, or with its corners in line, it answers with rounding noise. `tidied()` puts the longest side first
+  and turns a triangle in line but for `float` rounding into that side (`{a, b, a}`; `{a, a, b}` divides by
+  zero); `closestOnTri()` measures the place along a sliver afresh.
 - Gates are ordered by the smallest empty sphere through the face (its centre on the dual Voronoi
   edge, nearest the face's circumcentre). Rule 1 finds where the Voronoi edge first meets the offset
   surface by **sphere tracing** -- the distance to the input is 1-Lipschitz, so stepping by
@@ -2387,7 +2428,11 @@ spacing. A 20,000-point cloud wraps in 0.16 s, all in.
 - The finished skin is `Simplify(offset / 100)`ed: its points all lie on the offset surface, so its
   flat sides are many coplanar triangles. Measured 1.05-3.3x fewer triangles (two cubes 7,284 ->
   2,238; bracket at alpha 0.5 11,858 -> 4,134), volume within 0.001%, no measurable time (#941).
-- `checkCancel()` every 256 gates; a 5M-Steiner-point runaway guard warns and returns the children.
+- `checkCancel()` every 256 gates; a 5M-Steiner-point runaway guard warns and returns the children. Where
+  the largest triangle or a ball of the offset alone needs that many faces of radius alpha, it stops at the
+  first point. An open sheet needs about 0.25 area/(alpha*offset) points, a wire 1.2 length/sqrt(alpha*offset).
+- The walk to a new point starts at the cell that asked for it: from the last insertion it crossed the whole
+  model, as gates go widest first.
 - Measured: a 242-triangle bracket wraps in 5 ms at alpha 3 (362 faces) and 137 ms at alpha 0.5
   (11.9k faces); extruded text, 2,468 triangles, 0.7 s at alpha 0.5 and 4 s at alpha 0.2 (102k
   faces). Time follows OUTPUT size. Not done: CGAL's manifold post-pass for very thin features
@@ -2501,7 +2546,18 @@ and Manifold later collapsed it with 0.27 of the volume.
   definition (in A, in a piece) so a spurious solid or void goes and a real one stays. A void is
   never `Compose`d back (Compose ignores an inside-out shell): solids minus voids turned right side
   out, from the outside in, so that a solid inside a void is added after that void is taken out.
-- `|d|` below `1e-7` of the part's size returns the input: double precision cannot place it.
+- **Lengths are told apart against a size of at least 1**, so a smaller part is scaled up by a power
+  of two (no digit changes) and back; one past 1e15 is scaled down, as squares of lengths overflow
+  from 1e154. `|d|` below `1e-7` of the part's size returns the input:
+  double precision cannot place it.
+- **A face narrower than the hair has no normal worth the name.** Outward, `Simplify` takes such
+  steps out of the input first (`hasHairline`): a miter on a 2e-11 nick reached 1e10. It tries 1e-9,
+  1e-8 and 1e-7 of the size and keeps the first that leaves nothing up to 30 times as wide;
+  collapsing only some of a cluster of steps leaves worse normals than leaving all of them.
+- **Flat means flat to `kFlat`'s angle, everywhere.** A side made of several squares, each off by
+  rounding, is one side: `corners2D` finds the exact hull first and drops points on a side after
+  (dropping them in the walk lost real corners), and a neighbour in front of a face by less than
+  that angle does not make a corner a saddle.
 
 **Exact contact.** Where parts meet at precisely the offset distance, every contact joins (the
 growth by `1e-9·scale` above), so the result is the one just past contact. Do not check that

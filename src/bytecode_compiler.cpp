@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -139,31 +141,9 @@ void bubbleEscapingCaptures(const std::vector<CompiledChunk::UpvalueRef>& captur
 // True if any instruction in `chunk`'s own body/defaults is Op::LoadFree --
 // i.e. an identifier that resolved to neither a local, a statically-known
 // enclosing upvalue, nor a dyn ($-prefixed) name at compile time (see
-// compileExpr's own Identifier case). A `let(a = function(...) ...
-// a(...) ...)` self-reference, mutual recursion between two-or-more
-// sibling `let`-bound closures (fnliterals.scad-style isEven/isOdd, each
-// calling the other), and either of those wrapped in a ternary (`let(a =
-// cond ? function(...) ...a(...)... : function(...) ...)`, every reachable
-// branch unambiguously a closure) no longer hit this -- see the LetOp
-// case's own letrec pre-declare, below, and collectLetrecCandidateLiterals'
-// own doc comment for exactly which RHS shapes qualify. Anything the
-// pre-declare doesn't cover still does: a reference buried in something
-// other than a direct-or-ternary closure RHS (`let(a = some_call() ?
-// function(...) ...a(...)... : function(...) ...)`, a non-ternary
-// conditional shape, etc.), or any other free variable this phase simply
-// can't resolve statically. For any of those, Evaluator::evalIdentifier's
-// own ctx.scope->lookupVariable() fallback re-evaluates the let-binding's
-// RHS FRESH on every single call, producing a new Closure whose
-// capturedLet is THIS invocation's own ctx.let_ rather than a stable
-// snapshot -- registering such
-// a chunk for compiled invocation would still be functionally correct,
-// but each recursive call's own capturedLet->openChild() then nests ONE
-// level deeper than the last (confirmed empirically: an O(n) list
-// reduce() degrading to O(n^2) once compiled, before the letrec pre-
-// declare existed), since nothing about that repeated fresh-derivation
-// ever re-roots the trail. Literals are registered regardless now: the
-// names that still compile to LoadFree are globals and module locals,
-// plain bound values that are never re-derived.
+// compileExpr's own Identifier case): a global, a module's variable, one of a
+// let() list that is not declared yet (CompiledChunk::LateLetSite), or an
+// unknown name.
 bool containsLoadFree(const std::vector<Instruction>& code) {
     for (const Instruction& ins : code) {
         if (ins.op == Op::LoadFree) return true;
@@ -179,36 +159,12 @@ bool containsLoadFree(const CompiledChunk& chunk) {
     return false;
 }
 
-// Recursively collects every FunctionLiteral `expr` could actually
-// evaluate to at runtime -- a bare literal, or a ternary (or nested
-// ternaries) whose branches ALL recursively qualify, e.g. `cond ?
-// function(...) ...a(...)... : function(...) ...` (the ternary-wrapped
-// self/mutual-reference case the direct-RHS-only letrec pre-declare,
-// below, doesn't reach on its own). Returns std::nullopt -- not just an
-// empty vector -- the moment ANY reachable branch ISN'T reliably a
-// closure (a plain value, a call, anything else): letrec pre-declaration
-// only makes sense when EVERY runtime path through `expr` really does
-// produce a fresh closure that might reference the let-binding's own
-// name, never a mix. A CommentedExpr wrapper is transparent, matching
-// compileExpr's own handling of it everywhere else.
-std::optional<std::vector<const oscad::FunctionLiteral*>> collectLetrecCandidateLiterals(const oscad::ASTNode& expr) {
-    using oscad::NodeKind;
-    if (expr.kind() == NodeKind::CommentedExpr) {
-        return collectLetrecCandidateLiterals(*static_cast<const oscad::CommentedExpr&>(expr).expr);
-    }
-    if (expr.kind() == NodeKind::FunctionLiteral) {
-        return std::vector<const oscad::FunctionLiteral*>{static_cast<const oscad::FunctionLiteral*>(&expr)};
-    }
-    if (expr.kind() == NodeKind::TernaryOp) {
-        auto& t = static_cast<const oscad::TernaryOp&>(expr);
-        auto trueLits = collectLetrecCandidateLiterals(*t.trueExpr);
-        if (!trueLits) return std::nullopt;
-        auto falseLits = collectLetrecCandidateLiterals(*t.falseExpr);
-        if (!falseLits) return std::nullopt;
-        trueLits->insert(trueLits->end(), falseLits->begin(), falseLits->end());
-        return trueLits;
-    }
-    return std::nullopt;
+// The literal that `expr` is, or null. Not the literals of a ternary: its
+// condition runs before any of them is made.
+const oscad::FunctionLiteral* asFunctionLiteral(const oscad::ASTNode& expr) {
+    if (expr.kind() == oscad::NodeKind::CommentedExpr)
+        return asFunctionLiteral(*static_cast<const oscad::CommentedExpr&>(expr).expr);
+    return expr.kind() == oscad::NodeKind::FunctionLiteral ? static_cast<const oscad::FunctionLiteral*>(&expr) : nullptr;
 }
 
 // Compile-time name -> slot resolution, mirroring the LetOp/nested-scope
@@ -217,8 +173,8 @@ std::optional<std::vector<const oscad::FunctionLiteral*>> collectLetrecCandidate
 // wins. A parameter-default expression is compiled against a scope with
 // ZERO initial frames (see tryCompileFunction) -- deliberately unable to see
 // ANY parameter, including its own -- so any parameter-name reference inside
-// a default falls through to LOAD_FREE, which resolves via
-// Evaluator::evalIdentifier's own ParameterDeclaration -> undef rule. This
+// a default falls through to LOAD_FREE, which finds what the name means
+// around the declaration (Evaluator::evalIdentifier). This
 // reproduces applyDefaults()'s existing `let_->openChild(isolate=true)`
 // sibling-isolation (and the self-referential-default-doesn't-recurse case)
 // by construction, with no special-casing needed here.
@@ -226,13 +182,46 @@ class CompileScope {
 public:
     void push() { frames_.emplace_back(); }
     void pop() { frames_.pop_back(); }
-    void declare(const std::string& name, int slot) { frames_.back()[name] = slot; }
-    std::optional<int> resolve(const std::string& name) const {
-        for (auto it = frames_.rbegin(); it != frames_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) return found->second;
+    void declare(const std::string& name, int slot) { frames_.back().slots[name] = slot; }
+    std::optional<int> resolve(const std::string& name, int skipFrames = 0) const {
+        for (auto it = frames_.rbegin() + skipFrames; it != frames_.rend(); ++it) {
+            auto found = it->slots.find(name);
+            if (found != it->slots.end()) return found->second;
         }
         return std::nullopt;
+    }
+
+    // The names a let() list is going to declare in this frame. Its own
+    // expressions do not see one before it is declared; a literal in them
+    // means that variable by it (CompiledChunk::LateLetSite).
+    void expect(const std::vector<std::unique_ptr<oscad::Assignment>>& list) { frames_.back().list = &list; }
+    // resolve() for a literal made here: a slot, or `late`, which is noted.
+    std::optional<int> resolveForLiteral(const std::string& name, bool& late) const {
+        for (auto it = frames_.rbegin(); it != frames_.rend() && !late; ++it) {
+            auto found = it->slots.find(name);
+            if (found != it->slots.end()) return found->second;
+            late = it->list && std::any_of(it->list->begin(), it->list->end(),
+                                           [&](const auto& a) { return a->name->name == name; });
+            if (late) it->late.insert(name);
+        }
+        return std::nullopt;
+    }
+    // The names of the innermost list that a literal has used late.
+    std::map<std::string, int> lateNames() const {
+        std::map<std::string, int> names;
+        for (const std::string& name : frames_.back().late)
+            if (auto slot = frames_.back().slots.find(name); slot != frames_.back().slots.end()) names.insert(*slot); // not a $-name
+        return names;
+    }
+    // Every name a literal made here can see.
+    std::set<std::string> names() const {
+        std::set<std::string> names;
+        for (const auto& frame : frames_) {
+            for (const auto& [name, slot] : frame.slots) names.insert(name);
+            if (!frame.list) continue;
+            for (const auto& a : *frame.list) names.insert(a->name->name);
+        }
+        return names;
     }
 
     // Every local visible right now, as (name, slot), OUTERMOST frame first
@@ -246,13 +235,18 @@ public:
     std::vector<std::pair<std::string, int>> flatten() const {
         std::vector<std::pair<std::string, int>> out;
         for (const auto& frame : frames_) {
-            for (const auto& [name, slot] : frame) out.emplace_back(name, slot);
+            for (const auto& [name, slot] : frame.slots) out.emplace_back(name, slot);
         }
         return out;
     }
 
 private:
-    std::vector<std::unordered_map<std::string, int>> frames_;
+    struct Frame {
+        std::unordered_map<std::string, int> slots;
+        const std::vector<std::unique_ptr<oscad::Assignment>>* list = nullptr; // see expect()
+        mutable std::set<std::string> late; // those of its names that a literal has used
+    };
+    std::vector<Frame> frames_;
 };
 
 // One level of compile-time lexical nesting a FunctionLiteral being
@@ -396,7 +390,7 @@ public:
             size_t start = startPc;
             for (size_t pc = startPc; pc < out.size(); ++pc) {
                 const Op op = out[pc].op;
-                if ((op == Op::StoreLocal || op == Op::IterNext) &&
+                if ((op == Op::StoreLocal || op == Op::StoreLetLocal || op == Op::IterNext) &&
                     out[pc].a == static_cast<int>(i)) {
                     start = pc + 1;
                     break;
@@ -437,10 +431,51 @@ public:
     // a level whose own CompileScope resolves `name` -- the first (most
     // deeply nested, i.e. most recently active at runtime) match wins.
     std::optional<CompiledChunk::UpvalueRef> resolveEnclosing(const std::string& name) const {
-        for (auto it = enclosing_.rbegin(); it != enclosing_.rend(); ++it) {
-            if (auto slot = it->scope->resolve(name)) return CompiledChunk::UpvalueRef{it->decl, *slot, name};
+        bool late = false;
+        for (auto it = enclosing_.rbegin(); it != enclosing_.rend() && !late; ++it) {
+            if (auto slot = it->scope->resolveForLiteral(name, late)) return CompiledChunk::UpvalueRef{it->decl, *slot, name};
         }
         return std::nullopt;
+    }
+
+    // After the expressions of a let() list, which an OpenLocalScope at `open`
+    // began: if a literal among them uses a name of the list before it is
+    // declared, the list binds that name in ctx.let_ too. True if any did; a
+    // CloseExprScope must then follow the body.
+    bool bindLateNames(const CompileScope& scope, size_t open, std::vector<Instruction>& out) {
+        CompiledChunk::LateLetSite site;
+        bool any = false;
+        for (const auto& [name, slot] : scope.lateNames()) {
+            any = true;
+            for (size_t pc = open; OSCAD_ALWAYS(pc < out.size()); ++pc) { // the list stores every slot it declares
+                if (out[pc].op != Op::StoreLocal || out[pc].a != slot) continue;
+                out[pc].op = Op::StoreLetLocal;
+                out[pc].b = internName(name);
+                break;
+            }
+            if (auto around = scope.resolve(name, /*skipFrames=*/1)) site.outer.emplace_back(name, *around);
+            else if (auto up = resolveEnclosing(name)) chunk_.upvalues.push_back(*up);
+        }
+        if (!any) return false;
+        chunk_.lateLetSites.push_back(std::move(site));
+        out[open].c = static_cast<int>(chunk_.lateLetSites.size());
+        return true;
+    }
+
+    // What a literal or render() whose statements are compiled apart could
+    // read of the calls around this one, each name once.
+    void captureVisible(const oscad::ASTNode* decl, const CompileScope& locals, std::set<std::string>& seen,
+                        std::vector<CompiledChunk::UpvalueRef>& into) const {
+        for (const std::string& name : locals.names()) {
+            if (!seen.insert(name).second) continue;
+            bool late = false;
+            if (auto slot = locals.resolveForLiteral(name, late))
+                into.push_back(CompiledChunk::UpvalueRef{decl, *slot, name});
+        }
+    }
+    void captureEnclosing(std::set<std::string>& seen, std::vector<CompiledChunk::UpvalueRef>& into) const {
+        for (auto level = enclosing_.rbegin(); level != enclosing_.rend(); ++level)
+            captureVisible(level->decl, *level->scope, seen, into);
     }
 
     int internConst(Value v) {
@@ -594,16 +629,9 @@ public:
                 // literal either way.
                 auto& n = static_cast<const oscad::ModuleLiteral&>(node);
                 CompiledChunk::ModuleClosureSite site{&n, {}};
-                std::unordered_set<std::string> seen;
-                const auto capture = [&](const oscad::ASTNode* decl, const CompileScope& locals) {
-                    const auto visible = locals.flatten();
-                    for (auto it = visible.rbegin(); it != visible.rend(); ++it)
-                        if (seen.insert(it->first).second)
-                            site.captures.push_back(CompiledChunk::UpvalueRef{decl, it->second, it->first});
-                };
-                capture(selfDecl_, scope);
-                for (auto level = enclosing_.rbegin(); level != enclosing_.rend(); ++level)
-                    capture(level->decl, *level->scope);
+                std::set<std::string> seen;
+                captureVisible(selfDecl_, scope, seen, site.captures);
+                captureEnclosing(seen, site.captures);
                 chunk_.moduleClosureSites.push_back(std::move(site));
                 out.push_back({Op::MakeModuleClosure, static_cast<int>(chunk_.moduleClosureSites.size()) - 1, 0,
                                &n.position()});
@@ -924,45 +952,34 @@ public:
             case NodeKind::LetOp: {
                 auto& n = static_cast<const oscad::LetOp&>(node);
                 scope.push();
+                scope.expect(n.assignments);
                 size_t placeholderIdx = out.size();
                 out.push_back({Op::OpenLocalScope, 0, 0, nullptr});
                 int slotStart = nextSlot_;
-                // Letrec pre-pass: every assignment whose RHS is GUARANTEED
-                // to evaluate to a closure -- a direct `name =
-                // function(...) ...`, or `name = cond ? function(...) ... :
-                // function(...) ...` (or nested ternaries of the same
-                // shape) -- gets its own slot declared up front, before ANY
-                // of them are compiled -- not just so a closure can
-                // reference itself (see the self-reference handling
-                // below), but so an EARLIER one can also reference a LATER
-                // sibling (mutual recursion, e.g. fnliterals.scad-style
-                // isEven/isOdd calling each other). `letrecSlot[i]` stays
-                // -1 for anything else, which keeps the existing after-the-
-                // fact declareLocal path below completely unchanged
-                // (`let(x = x + 1)` must still see the OUTER x, not a
-                // fresh, not-yet-assigned local shadowing it -- only an
-                // RHS that's UNAMBIGUOUSLY always a closure has "see
-                // myself/a sibling" as a sensible reading at all; see
-                // collectLetrecCandidateLiterals' own doc comment, above,
-                // for why a mixed/uncertain RHS shape doesn't qualify).
-                // `letrecCandidates[i]` is every FunctionLiteral node `i`'s
-                // own RHS could actually construct at runtime -- more than
-                // one for a ternary -- each independently checked for a
-                // self/sibling reference below, since either one might be
-                // the value `name` ends up holding.
+                // Letrec: every `name = function(...) ...` in an unbroken run
+                // of them gets its slot declared before ANY of the run is
+                // compiled -- not just so a closure can reference itself
+                // (see the self-reference handling below), but so an
+                // EARLIER one can also reference a LATER sibling (mutual
+                // recursion, e.g. fnliterals.scad-style isEven/isOdd
+                // calling each other). Nothing runs between the first and
+                // the last of them, so none can be read while still unset.
+                // `letrecSlot[i]` stays -1 for anything else, which is
+                // declared after its expression (`let(x = x + 1)` must
+                // still see the OUTER x); a literal in that expression
+                // finds the names of the list by bindLateNames.
                 std::vector<int> letrecSlot(n.assignments.size(), -1);
-                std::vector<std::vector<const oscad::FunctionLiteral*>> letrecCandidates(n.assignments.size());
                 std::unordered_set<int> pendingLetrecSlots;
-                for (size_t i = 0; i < n.assignments.size(); ++i) {
-                    const auto& assign = n.assignments[i];
-                    const std::string& name = assign->name->name;
-                    if (name[0] == '$' || Evaluator::repeatsEarlierLetName(n.assignments, i)) continue;
-                    if (auto candidates = collectLetrecCandidateLiterals(*assign->expr)) {
+                const auto declareRun = [&](size_t i) {
+                    for (; i < n.assignments.size() && letrecSlot[i] < 0; ++i) {
+                        const auto& assign = n.assignments[i];
+                        const std::string& name = assign->name->name;
+                        if (name[0] == '$' || Evaluator::repeatsEarlierLetName(n.assignments, i)) return;
+                        if (!asFunctionLiteral(*assign->expr)) return;
                         letrecSlot[i] = declareLocal(scope, name);
-                        letrecCandidates[i] = std::move(*candidates);
                         pendingLetrecSlots.insert(letrecSlot[i]);
                     }
-                }
+                };
                 // consumerSlot/name pairs an EARLIER closure's own
                 // Op::MakeClosure left unresolved because they targeted a
                 // sibling that didn't exist yet at that point -- resolved
@@ -972,25 +989,22 @@ public:
                 for (size_t i = 0; i < n.assignments.size(); ++i) {
                     const auto& assign = n.assignments[i];
                     const std::string& name = assign->name->name;
+                    declareRun(i);
                     const int preDeclaredSlot = letrecSlot[i];
                     const bool selfBinding = preDeclaredSlot >= 0;
                     const size_t assignAt = out.size();
                     compileExpr(*assign->expr, out, scope); // RHS is never tail
                     markStop(out, assignAt, *assign);
-                    for (const oscad::FunctionLiteral* candidate : letrecCandidates[i]) {
-                        CompiledChunk::ClosureSite* site = nullptr;
-                        for (auto& s : chunk_.closureSites) {
-                            if (s.node == candidate) {
-                                site = &s;
-                                break;
-                            }
-                        }
-                        // No entry at all means this particular candidate
-                        // (e.g. one branch of a ternary) never referenced
-                        // itself/a sibling/anything else -- zero captures,
-                        // still the cheaper Op::PushConst path, nothing
-                        // here to patch.
-                        if (!site) continue;
+                    CompiledChunk::ClosureSite* site = nullptr;
+                    if (selfBinding) {
+                        const auto* literal = asFunctionLiteral(*assign->expr);
+                        for (auto& s : chunk_.closureSites)
+                            if (s.node == literal) site = &s;
+                    }
+                    // No entry at all means the literal never referenced
+                    // itself/a sibling/anything else -- zero captures, still
+                    // the cheaper Op::PushConst path, nothing here to patch.
+                    if (site) {
                         auto& captures = site->captures;
                         for (auto it = captures.begin(); it != captures.end();) {
                             if (it->targetDecl != selfDecl_ || !pendingLetrecSlots.count(it->slot)) {
@@ -1043,7 +1057,9 @@ public:
                 }
                 out[placeholderIdx].a = slotStart;
                 out[placeholderIdx].b = nextSlot_ - slotStart;
+                const bool late = bindLateNames(scope, placeholderIdx, out);
                 compileExpr(*n.body, out, scope, tail); // body inherits
+                if (late) out.push_back({Op::CloseExprScope, 0, 0, nullptr});
                 closeSlotRanges(slotStart, placeholderIdx, out);
                 scope.pop();
                 return;
@@ -1167,6 +1183,9 @@ public:
                 std::vector<const oscad::ASTNode*> kids;
                 kids.reserve(n.children.size());
                 for (const auto& c : n.children) kids.push_back(c.get());
+                // In a literal they may also read what is around that.
+                std::set<std::string> seen;
+                captureEnclosing(seen, chunk_.upvalues);
                 emitBuiltinWrap(CompiledChunk::BuiltinWrapSite::Kind::Measure, "render", n, kids, out,
                                  /*emitCheckDebug=*/false, scope.flatten());
                 return;
@@ -1253,6 +1272,8 @@ public:
                 scope.push();
                 const int cforFirstSlot = nextSlot_;
                 const size_t cforStart = out.size();
+                scope.expect(n.inits);
+                out.push_back({Op::OpenLocalScope, 0, 0, nullptr}); // for bindLateNames
                 // One shared scope for the WHOLE loop (not per-iteration),
                 // so a c-style for's own variables persist/mutate across
                 // iterations instead of getting a fresh binding each time.
@@ -1266,6 +1287,7 @@ public:
                     int slot = declareLocal(scope, assign->name->name);
                     out.push_back({Op::StoreLocal, slot, 0, &assign->position()});
                 }
+                const bool late = bindLateNames(scope, cforStart, out);
                 // Pre-declare every incr-list name NOW, before compiling the
                 // condition/body/incr expressions below -- an incr name
                 // introduced fresh (not in the init list, e.g. BOSL2's
@@ -1319,6 +1341,7 @@ public:
                 }
                 out.push_back({Op::Jump, static_cast<int>(loopStart), 0, nullptr});
                 out[jend].a = static_cast<int>(out.size());
+                if (late) out.push_back({Op::CloseExprScope, 0, 0, nullptr});
                 closeSlotRanges(cforFirstSlot, cforStart, out);
                 scope.pop();
                 return;
@@ -1355,6 +1378,7 @@ public:
             case NodeKind::ListCompLet: {
                 auto& n = static_cast<const oscad::ListCompLet&>(elem);
                 scope.push();
+                scope.expect(n.assignments);
                 size_t placeholderIdx = out.size();
                 out.push_back({Op::OpenLocalScope, 0, 0, nullptr});
                 int slotStart = nextSlot_;
@@ -1375,7 +1399,9 @@ public:
                 }
                 out[placeholderIdx].a = slotStart;
                 out[placeholderIdx].b = nextSlot_ - slotStart;
+                const bool late = bindLateNames(scope, placeholderIdx, out);
                 compileListCompBody(*n.body, out, scope);
+                if (late) out.push_back({Op::CloseExprScope, 0, 0, nullptr});
                 closeSlotRanges(slotStart, placeholderIdx, out);
                 scope.pop();
                 return;
