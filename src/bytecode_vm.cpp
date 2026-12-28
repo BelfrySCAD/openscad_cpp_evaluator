@@ -1154,6 +1154,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::ProfileTimeStart: {
+                    static const std::vector<std::string> kParams{"label"};
+                    warnUnexpectedArgs(ev, kParams, static_cast<const oscad::ProfileTimeOp&>(*ins.node).arguments);
                     const size_t first = f.stack.size() - static_cast<size_t>(ins.b);
                     Value label;
                     for (int i : {ins.a, ins.c}) {

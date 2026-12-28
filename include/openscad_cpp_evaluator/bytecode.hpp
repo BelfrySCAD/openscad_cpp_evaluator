@@ -209,7 +209,8 @@ enum class Op {
     // there's no branch to emit here).
     Echo,
     // `profile_time(args) body`: ProfileTimeStart pops its b evaluated
-    // arguments, keeps the label (argument a, the named one, unless it is
+    // arguments, warns about any not expected (node, the ProfileTimeOp),
+    // keeps the label (argument a, the named one, unless it is
     // undef, then argument c, the first positional; -1 for none) and
     // pushes it with the clock's start time; ProfileTimeEnd, after the
     // body, pops body/start/label, prints the PROFILE line and pushes the

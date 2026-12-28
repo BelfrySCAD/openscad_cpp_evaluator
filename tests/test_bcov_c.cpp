@@ -791,10 +791,12 @@ TEST(BcovExtensions, SeparateChildrenFalseyPositionalAndOutOfRange) {
 TEST(BcovExtensions, ProfileTimeLabelFromNamedOrFirstPositional) {
     std::vector<std::string> log = run("x = profile_time(z = 1, label = \"L\") 5;\ny = profile_time(\"P\", \"Q\") 6;\n"
                                        "echo(x, y);");
-    ASSERT_EQ(log.size(), 3u) << ::testing::PrintToString(log);
-    EXPECT_EQ(log[0].rfind("PROFILE: L: ", 0), 0u) << log[0];
-    EXPECT_EQ(log[1].rfind("PROFILE: P: ", 0), 0u) << log[1];
-    EXPECT_EQ(log[2], "ECHO: 5, 6");
+    ASSERT_EQ(log.size(), 5u) << ::testing::PrintToString(log);
+    EXPECT_EQ(log[0], "WARNING: variable \"z\" not specified as parameter");
+    EXPECT_EQ(log[1].rfind("PROFILE: L: ", 0), 0u) << log[1];
+    EXPECT_EQ(log[2], "WARNING: Too many unnamed arguments supplied");
+    EXPECT_EQ(log[3].rfind("PROFILE: P: ", 0), 0u) << log[3];
+    EXPECT_EQ(log[4], "ECHO: 5, 6");
 }
 
 TEST(BcovValues, ObjectKeyQuotingSmallNumbersZeroStepRangesAndCallableNames) {

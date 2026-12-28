@@ -1072,15 +1072,15 @@ public:
 
             case NodeKind::ProfileTimeOp: {
                 // Every argument is evaluated, as resolveArgs does; the
-                // label is getArg(args, 0, "label"): the named one unless
-                // it is undef, then the first positional.
+                // label is getArg(args, 0, "label"): the last named one
+                // unless it is undef, then the first positional.
                 auto& n = static_cast<const oscad::ProfileTimeOp&>(node);
                 int label = -1, named = -1;
                 for (size_t i = 0; i < n.arguments.size(); ++i) {
                     const auto& arg = *n.arguments[i];
                     if (arg.kind() == NodeKind::NamedArgument) {
                         auto& a = static_cast<const oscad::NamedArgument&>(arg);
-                        if (named < 0 && a.name->name == "label") named = static_cast<int>(i);
+                        if (a.name->name == "label") named = static_cast<int>(i);
                         compileExpr(*a.expr, out, scope);
                     } else {
                         if (label < 0) label = static_cast<int>(i);
@@ -1088,6 +1088,7 @@ public:
                     }
                 }
                 Instruction start{Op::ProfileTimeStart, named, static_cast<int>(n.arguments.size()), nullptr};
+                start.node = &n;
                 start.c = label;
                 out.push_back(start);
                 compileExpr(*n.body, out, scope); // not tail: the clock stops after it
