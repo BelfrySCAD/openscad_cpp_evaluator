@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/export.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
 #include "openscad_cpp_evaluator/css_colors.hpp"
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -49,10 +51,10 @@ Vec3f normalized(const Vec3f& v) {
     return {v.x / len, v.y / len, v.z / len};
 }
 
+// printf's %.6g, whatever the locale: a comma would break every text format.
 std::string formatG6(float v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(v));
-    return std::string(buf);
+    char buf[32];
+    return {buf, std::to_chars(buf, buf + sizeof buf, static_cast<double>(v), std::chars_format::general, 6).ptr};
 }
 
 // ponytail: writes raw host-endian bytes for float/uint32/uint16, assuming
@@ -390,7 +392,7 @@ std::vector<std::string> checkExportBodies(const std::vector<ColoredBody>& bodie
         ++n;
         if (!b.body || b.body->IsEmpty()) continue;
         const MeshDiagnosis d = checkMesh(b.body->GetMeshGL());
-        if (d.ok()) continue;
+        if (OSCAD_ALWAYS(d.ok())) continue;  // Manifold keeps every solid closed; one it cannot is empty
         out.push_back("part " + std::to_string(n) + " is not a closed manifold solid -- "
                       + d.summary());
     }
@@ -557,7 +559,7 @@ static manifold::Manifold tagRunsByColor(const manifold::Manifold& m,
         runIds.push_back(id);
         for (size_t t : groups[g]) {
             for (int k = 0; k < 3; ++k) tris.push_back(mesh.triVerts[3 * t + k]);
-            if (mesh.faceID.size() == n) faceID.push_back(mesh.faceID[t]);
+            faceID.push_back(mesh.faceID[t]);
         }
     }
     runIndex.push_back(tris.size());
@@ -596,8 +598,7 @@ static std::vector<std::array<float, 4>> runColors(const manifold::MeshGL& mesh,
 // ponytail: a fixed 1e-6 model units; such slivers measure ~1e-10, and the
 // thinnest printable wall is ~0.1 mm.
 static bool isSliver(const manifold::Manifold& m) {
-    const double area = m.SurfaceArea();
-    return area > 0 && 2 * std::abs(m.Volume()) / area < 1e-6;
+    return 2 * std::abs(m.Volume()) < 1e-6 * m.SurfaceArea();
 }
 
 std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& bodies, std::vector<int>* openParts,
@@ -651,7 +652,6 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
         s.owners = cb.exportOwners;
         if (cb.triColors) s.triColors = resolveThemeColors(*cb.triColors);
         s.tris = s.man.GetMeshGL().triVerts;
-        if (s.tris.empty()) continue;
         solids.push_back(std::move(s));
     }
 
@@ -841,7 +841,6 @@ std::vector<ExportObject> splitBodiesForExport(const std::vector<ColoredBody>& b
             ExportObject obj;
             const manifold::MeshGL mesh = part.GetMeshGL();
             meshToArrays(mesh, obj.verts, obj.tris);
-            if (obj.tris.empty()) continue;
             obj.color = g.color.value_or(kDefaultExportColor);
             if (!g.idColor.empty()) {
                 std::vector<std::array<float, 4>> colors =
@@ -1194,7 +1193,7 @@ bool isMultiObject(const std::string& ext) {
 // Bodies Manifold rejected (an open shell is not a solid) cannot join the
 // union, but their triangles are real geometry the user can see, so they are
 // concatenated on rather than dropped and their index is reported.
-std::optional<manifold::MeshGL> mergeBodies(const std::vector<ColoredBody>& bodies, std::vector<int>* openParts) {
+manifold::MeshGL mergeBodies(const std::vector<ColoredBody>& bodies, std::vector<int>& openParts) {
     std::vector<manifold::Manifold> solids;
     std::vector<const manifold::MeshGL*> loose;
     int index = 0;
@@ -1204,7 +1203,7 @@ std::optional<manifold::MeshGL> mergeBodies(const std::vector<ColoredBody>& bodi
         if (b.isDisplayOnly()) {
             if (!b.rawMesh->triVerts.empty()) {
                 loose.push_back(&*b.rawMesh);
-                if (openParts) openParts->push_back(index);
+                openParts.push_back(index);
             }
             continue;
         }
@@ -1212,7 +1211,6 @@ std::optional<manifold::MeshGL> mergeBodies(const std::vector<ColoredBody>& bodi
         if (b.flatPreview || b.section) continue;
         if (b.body && !b.body->IsEmpty()) solids.push_back(*b.body);
     }
-    if (solids.empty() && loose.empty()) return std::nullopt;
 
     manifold::MeshGL out;
     out.numProp = 3;
@@ -1236,9 +1234,8 @@ std::optional<manifold::MeshGL> mergeBodies(const std::vector<ColoredBody>& bodi
 }
 
 void writeStlMesh(const std::string& path, const manifold::MeshGL& mesh, bool ascii) {
-    const size_t numProp = mesh.numProp ? mesh.numProp : 3;
     const auto vertexAt = [&](uint32_t vertIndex) -> Vec3f {
-        const size_t base = static_cast<size_t>(vertIndex) * numProp;
+        const size_t base = static_cast<size_t>(vertIndex) * mesh.numProp;
         return {mesh.vertProperties[base], mesh.vertProperties[base + 1], mesh.vertProperties[base + 2]};
     };
     const size_t triCount = mesh.triVerts.size() / 3;
@@ -1282,12 +1279,11 @@ void writeStlMesh(const std::string& path, const manifold::MeshGL& mesh, bool as
 void writeOffMesh(const std::string& path, const manifold::MeshGL& mesh) {
     std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
-    const size_t numProp = mesh.numProp ? mesh.numProp : 3;
-    const size_t vertCount = mesh.vertProperties.size() / numProp;
+    const size_t vertCount = mesh.vertProperties.size() / mesh.numProp;
     const size_t triCount = mesh.triVerts.size() / 3;
     out << "OFF\n" << vertCount << " " << triCount << " 0\n";
     for (size_t v = 0; v < vertCount; ++v) {
-        const size_t base = v * numProp;
+        const size_t base = v * mesh.numProp;
         out << formatG6(mesh.vertProperties[base]) << " " << formatG6(mesh.vertProperties[base + 1]) << " "
             << formatG6(mesh.vertProperties[base + 2]) << "\n";
     }
@@ -1354,7 +1350,6 @@ Flat2d collect2d(const std::vector<ColoredBody>& bodies) {
             // a 3D one first makes the whole model 3D.
             if (firstDim == 2) continue;
             if (cb.isDisplayOnly()) throw std::runtime_error(kNot2d);
-            if (cb.body && !cb.body->IsEmpty()) throw std::runtime_error(kNot2d);
             continue;
         }
         manifold::Polygons polys = sectionContours(cb);
@@ -1436,7 +1431,7 @@ namespace {
 // as 0 rather than as text a reader would choke on.
 std::string dxfNum(double v) {
     if (!std::isfinite(v) || v == 0.0) return "0";
-    for (int digits = 6; digits <= 17; ++digits) {
+    for (int digits = 6; digits < 17; ++digits) {
         std::ostringstream o;
         o.imbue(std::locale::classic());
         o.precision(digits);
@@ -1447,7 +1442,7 @@ std::string dxfNum(double v) {
         in >> back;
         if (back == v) return o.str();
     }
-    std::ostringstream o;  // unreachable: 17 digits always round-trips a double
+    std::ostringstream o;  // 17 digits always round-trip a double
     o.imbue(std::locale::classic());
     o.precision(17);
     o << v;
@@ -1506,10 +1501,6 @@ void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies) {
             switch (contour.size()) {
             case 0:
                 break;
-            case 1:
-                out << "  0\nPOINT\n100\nAcDbEntity\n  8\n0\n100\nAcDbPoint\n";
-                xy(" 10", " 20", contour[0]);
-                break;
             case 2:
                 // [X1 Y1 X2 Y2]: the order ezdxf and dxfgrabber can read.
                 out << "  0\nLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n";
@@ -1533,7 +1524,7 @@ namespace {
 // would turn 0.1f into 0.100000001490116.
 std::string floatNum(float v) {
     if (!std::isfinite(v) || v == 0.0f) return "0";
-    for (int digits = 6; digits <= 9; ++digits) {
+    for (int digits = 6; digits < 9; ++digits) {
         std::ostringstream o;
         o.imbue(std::locale::classic());
         o.precision(digits);
@@ -1544,7 +1535,7 @@ std::string floatNum(float v) {
         in >> back;
         if (back == v) return o.str();
     }
-    std::ostringstream o;  // unreachable: 9 digits always round-trips a float
+    std::ostringstream o;  // 9 digits always round-trip a float
     o.imbue(std::locale::classic());
     o.precision(9);
     o << v;
@@ -1760,15 +1751,10 @@ std::string lowerCopy(const std::string& s) {
 // silently mis-draw.
 std::string pdfNum(double v) {
     if (!std::isfinite(v)) v = 0.0;
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.4f", v);
-    std::string s(buf);
-    const size_t dot = s.find('.');
-    if (dot != std::string::npos) {
-        size_t last = s.find_last_not_of('0');
-        if (last == dot) last = dot - 1;
-        s.erase(last + 1);
-    }
+    char buf[320];  // the largest double has 309 digits before the point
+    std::string s(buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 4).ptr);
+    const size_t last = s.find_last_not_of('0');
+    s.erase(s[last] == '.' ? last : last + 1);
     if (s == "-0") s = "0";
     return s;
 }
@@ -1970,19 +1956,19 @@ std::vector<std::string> writePdf(const std::string& path, const std::vector<Col
             // "major line" rule, which is deliberately asymmetric: below
             // 10mm every (10/gridSize)th line is heavier, above it every
             // gridSize'th.
-            double g = opts.gridSize < 1.0 ? 2.0 : opts.gridSize;
+            const double g = opts.gridSize >= 1.0 ? opts.gridSize : 2.0;  // so `major` is 1 or more
             const long major = static_cast<long>(g > 10.0 ? g : static_cast<long>(10.0 / g));
             const long gx0 = static_cast<long>(std::ceil(mmAtX(ml) / g));
             const long gx1 = static_cast<long>(std::floor(mmAtX(mr) / g));
             for (long i = gx0; i <= gx1; ++i) {
-                const bool heavy = major > 0 && (i % major) == 0;
+                const bool heavy = (i % major) == 0;
                 cs += pdfNum(heavy ? kAxisGrey : kGridLightGrey) + " G\n" + (heavy ? "0.36" : "0.24") + " w\n";
                 appendMoveLine(cs, X(i * g), mb, X(i * g), mt);
             }
             const long gy0 = static_cast<long>(std::ceil(mmAtY(mb) / g));
             const long gy1 = static_cast<long>(std::floor(mmAtY(mt) / g));
             for (long i = gy0; i <= gy1; ++i) {
-                const bool heavy = major > 0 && (i % major) == 0;
+                const bool heavy = (i % major) == 0;
                 cs += pdfNum(heavy ? kAxisGrey : kGridLightGrey) + " G\n" + (heavy ? "0.36" : "0.24") + " w\n";
                 appendMoveLine(cs, ml, Y(i * g), mr, Y(i * g));
             }
@@ -2132,7 +2118,8 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
     if (isMultiObject(ext)) {
         // These keep the parts as separate objects, so each is checked on
         // its own -- that is what the file contains.
-        for (std::string& w : checkExportBodies(bodies)) warnings.push_back(std::move(w));
+        const std::vector<std::string> bad = checkExportBodies(bodies);
+        if (OSCAD_NEVER(!bad.empty())) warnings.insert(warnings.end(), bad.begin(), bad.end());  // see there
         std::vector<int> openParts;
         const std::vector<ExportObject> objects =
             splitBodiesForExport(bodies, &openParts, opts.splitComponents, opts.splitColors);
@@ -2157,13 +2144,12 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
     }
 
     std::vector<int> openParts;
-    std::optional<manifold::MeshGL> mesh = mergeBodies(bodies, &openParts);
+    manifold::MeshGL mesh = mergeBodies(bodies, openParts);
     reportOpen(openParts);
-    if (!mesh) throw std::runtime_error("No geometry to export");
 
     if (opts.stripSlivers) {
         SliverStripReport report;
-        manifold::MeshGL stripped = stripSlivers(*mesh, report);
+        manifold::MeshGL stripped = stripSlivers(mesh, report);
         if (report.removed > 0) {
             warnings.push_back("removed " + std::to_string(report.removed) +
                                 " zero-area face(s) before writing.");
@@ -2175,13 +2161,13 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
     // written. Checking the parts instead passed a Menger sponge whose
     // 160,000 cubes were each fine and whose file was riddled with
     // duplicate faces.
-    const MeshDiagnosis d = checkMesh(*mesh);
+    const MeshDiagnosis d = checkMesh(mesh);
     if (!d.ok()) warnings.push_back("exported mesh " + d.summary());
 
     if (ext == ".off") {
-        writeOffMesh(path, *mesh);
+        writeOffMesh(path, mesh);
     } else {
-        writeStlMesh(path, *mesh, opts.asciiStl);
+        writeStlMesh(path, mesh, opts.asciiStl);
     }
     return warnings;
 }

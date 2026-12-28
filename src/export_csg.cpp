@@ -99,7 +99,6 @@ std::string polyhedronNode(const CSGNode& n) {
     const std::vector<double> verts = numbers(list(n, "verts"));
     std::vector<uint64_t> tris;
     for (const Value& t : list(n, "tris")) tris.push_back(static_cast<uint64_t>(std::get<double>(t)));
-    if (tris.empty()) return {};
     double volume = 0;
     const auto at = [&](uint64_t i) { return manifold::vec3(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]); };
     for (size_t i = 0; i + 2 < tris.size(); i += 3)
@@ -194,12 +193,8 @@ struct Writer {
     // nothing: an empty operand empties an intersection, and a difference it
     // is the first of; anywhere else it is no matter.
     std::vector<Task> operandsOf(const CSGNode& n) const {
-        const auto set = [&n](const char* key, size_t i) {
-            const auto it = n.params.find(key);
-            if (it == n.params.end()) return false;
-            const ListItems& items = std::get<ListPtr>(it->second)->items;
-            return i < items.size() && std::get<bool>(items[i]);
-        };
+        // One flag per statement, as there is one size.
+        const auto set = [&n](const char* key, size_t i) { return std::get<bool>(list(n, key)[i]); };
         std::vector<Task> items;
         size_t next = 0, statement = 0;
         for (double size : numbers(list(n, "group_sizes"))) {

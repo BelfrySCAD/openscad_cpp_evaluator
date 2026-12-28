@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/mesh_import.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 #include "import_limits.hpp"
 
@@ -307,7 +308,8 @@ namespace {
 std::optional<std::string> xmlAttr(std::string_view tag, std::string_view name) {
     const std::string needle = std::string(name) + "=\"";
     for (size_t pos = tag.find(needle); pos != std::string_view::npos; pos = tag.find(needle, pos + 1)) {
-        if (pos == 0 || !std::isspace(static_cast<unsigned char>(tag[pos - 1]))) continue;
+        // Never at 0: a tag starts with '<' (startTags).
+        if (OSCAD_NEVER(pos == 0) || !std::isspace(static_cast<unsigned char>(tag[pos - 1]))) continue;
         const size_t start = pos + needle.size();
         const size_t end = tag.find('"', start);
         if (end == std::string_view::npos) return std::nullopt;

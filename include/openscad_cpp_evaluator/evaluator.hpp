@@ -587,7 +587,8 @@ public:
     // nullptr. That call is a PROBE -- asking whether a name is defined must
     // not itself complain that it isn't -- so the name is read with
     // warnIfUndef=false. Static and syntactic so the bytecode compiler can
-    // ask at compile time and emit LoadFreeNoWarn.
+    // ask at compile time and emit LoadFreeNoWarn. Only for a call already
+    // resolved to the builtin: the callee is not looked at here.
     static const oscad::Identifier* undefProbeTarget(const oscad::PrimaryCall& call);
 
     // Syntactic gate: is this statement a `children(..., separate=true)`?
@@ -947,7 +948,7 @@ public:
     // (isolatedCallCtxFor uses it).
     // `capturedLet`: a function or module VALUE's own captured variables
     // (Closure, value.hpp), which then root the context instead.
-    EvalContext callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx, const oscad::Scope* scope,
+    EvalContext callCtxFor(const oscad::ASTNode& decl, EvalContext& ctx,
                             std::shared_ptr<const ChildrenNodeList> childrenNodes = nullptr,
                             const EvalContext* childrenCallerCtx = nullptr, bool* usedChildCtx = nullptr,
                             const std::shared_ptr<TrailView<Value>>& capturedLet = nullptr);
@@ -1650,7 +1651,7 @@ private:
     struct ChainKey {
         uint32_t parent;
         const oscad::Position* site;
-        bool operator==(const ChainKey& o) const { return parent == o.parent && site == o.site; }
+        bool operator==(const ChainKey&) const = default;
     };
     struct ChainKeyHash {
         std::size_t operator()(const ChainKey& k) const {

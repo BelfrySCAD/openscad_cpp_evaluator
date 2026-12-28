@@ -1,5 +1,6 @@
 #include "openscad_cpp_evaluator/bytecode_compiler.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
@@ -66,7 +67,7 @@ void planCallSiteArgs(CompiledChunk::CallSite& site,
             markBound(b);
             const bool found = b.paramIndex >= 0;
             b.namedWarning = tracker.named(name, found);
-            b.toDyn = !found && !name.empty() && name[0] == '$';
+            b.toDyn = !found && name[0] == '$';
         } else {
             // The next parameter not already bound, as bindArgs.
             while (positionalIdx < nparams && isBound[positionalIdx]) ++positionalIdx;
@@ -84,7 +85,6 @@ void planCallSiteArgs(CompiledChunk::CallSite& site,
             ++positionalIdx;
         }
     }
-    site.hasArgPlan = true;
 }
 
 
@@ -317,7 +317,7 @@ public:
     // variables it reads.
     bool declaredInModule(const oscad::ASTNode& decl) const {
         const oscad::Scope* in = scopeOf(decl);
-        return in && in->parent();
+        return OSCAD_ALWAYS(in) && in->parent(); // found through a scope, so buildScopes() recorded its own
     }
 
     // True unless every Op::LoadFree(NoWarn) in `chunk` names a file-level global as
@@ -344,7 +344,8 @@ public:
                     litScope ? litScope->lookupVariable(chunk.names[static_cast<size_t>(ins.a)]) : nullptr;
                 if (!decl || decl->kind() != oscad::NodeKind::Assignment) return true;
                 const oscad::Scope* declScope = scopeOf(*decl);
-                if (!declScope || declScope->parent() != nullptr) return true;
+                // As declaredInModule: never null.
+                if (OSCAD_NEVER(!declScope) || declScope->parent() != nullptr) return true;
             }
             return false;
         };
@@ -360,7 +361,7 @@ public:
     int declareLocal(CompileScope& scope, const std::string& name) {
         int slot = nextSlot_++;
         scope.declare(name, slot);
-        if (chunk_.slotNames.size() <= static_cast<size_t>(slot)) chunk_.slotNames.resize(slot + 1);
+        chunk_.slotNames.resize(slot + 1); // slots only grow; the unnamed ones between are ""
         chunk_.slotNames[slot] = name;
         return slot;
     }
@@ -370,7 +371,8 @@ public:
     // so an enclosing node, marked later, goes first in a shared
     // instruction's chain, so it stops first.
     void markStop(std::vector<Instruction>& out, size_t at, const oscad::ASTNode& node) {
-        if (at >= out.size()) return;
+        // Every expression and loop body emits at least one instruction.
+        if (OSCAD_NEVER(at >= out.size())) return;
         chunk_.stopSites.push_back({&node, out[at].stopSite});
         out[at].stopSite = static_cast<int>(chunk_.stopSites.size()) - 1;
     }
@@ -414,7 +416,7 @@ public:
     // bytecode.hpp, for the double-warning bug this fixes.
     void compileIdentifierLoad(const std::string& name, const oscad::Position& pos, std::vector<Instruction>& out,
                                 CompileScope& scope, bool warnIfUndef) {
-        if (!name.empty() && name[0] == '$') {
+        if (name[0] == '$') {
             // `b` is the warn flag -- a $-name reached through the
             // is_undef() probe must stay quiet, same as LoadFreeNoWarn does
             // for a plain one.
@@ -488,11 +490,8 @@ public:
             case NodeKind::AssertOp:
                 return true;
             case NodeKind::PrimaryCall: {
-                if (out.empty()) return false;
-                const Instruction& call = out.back();
-                if (call.op == Op::CallFnTail || call.op == Op::CallDynamic || call.op == Op::CallDynamicTail)
-                    return true;
-                if (call.op != Op::CallFn) return false;
+                const Instruction& call = out.back(); // the call itself is the last thing emitted for it
+                if (call.op != Op::CallFn) return true; // CallFnTail, CallDynamic or CallDynamicTail
                 const auto& site = chunk_.callSites[static_cast<size_t>(call.a)];
                 return !site.isBuiltin && !site.isImport;
             }
@@ -576,7 +575,7 @@ public:
                 // Resolved here, once: the scope it is looked up from is
                 // static. An unknown name warns where the expression runs.
                 auto& n = static_cast<const oscad::FunctionReference&>(node);
-                ClosurePtr fn = functionReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
+                ClosurePtr fn = functionReference(n.name, scopeOf(n));
                 if (!fn) {
                     out.push_back({Op::UnknownRef, internName(n.name), 0, &n.position()});
                     return;
@@ -613,7 +612,7 @@ public:
             case NodeKind::ModuleReference: {
                 // As FunctionReference.
                 auto& n = static_cast<const oscad::ModuleReference&>(node);
-                ClosurePtr m = moduleReference(n.name, scopeOf(n) ? scopeOf(n) : scope_);
+                ClosurePtr m = moduleReference(n.name, scopeOf(n));
                 if (!m) {
                     out.push_back({Op::UnknownRef, internName(n.name), 1, &n.position()});
                     return;
@@ -787,9 +786,7 @@ public:
                         // evalBuiltinFunction when isImport is set.
                         site.isImport = true;
                         isStatic = true;
-                    } else if (const oscad::ASTNode* userFn =
-                                   scope_ ? scope_->lookupFunction(calleeName) : nullptr;
-                               userFn && userFn->kind() == NodeKind::FunctionDeclaration) {
+                    } else if (const oscad::ASTNode* userFn = scope_ ? scope_->lookupFunction(calleeName) : nullptr) {
                         // A user-defined function SHADOWS a same-named
                         // builtin, so this lookup runs BEFORE the builtin
                         // table. The decision is baked in at COMPILE time.
@@ -869,7 +866,7 @@ public:
                 // above) and evaluates its argument the ordinary way,
                 // warnings included -- which is what OpenSCAD does.
                 const oscad::Identifier* undefProbe =
-                    site.isBuiltin ? Evaluator::undefProbeTarget(n) : nullptr;
+                    site.builtinId == BuiltinFnId::IsUndef ? Evaluator::undefProbeTarget(n) : nullptr;
                 if (undefProbe) {
                     compileIdentifierLoad(undefProbe->name, undefProbe->position(), out, scope,
                                           /*warnIfUndef=*/false);
@@ -959,7 +956,7 @@ public:
                 for (size_t i = 0; i < n.assignments.size(); ++i) {
                     const auto& assign = n.assignments[i];
                     const std::string& name = assign->name->name;
-                    if (name.empty() || name[0] == '$' || Evaluator::repeatsEarlierLetName(n.assignments, i)) continue;
+                    if (name[0] == '$' || Evaluator::repeatsEarlierLetName(n.assignments, i)) continue;
                     if (auto candidates = collectLetrecCandidateLiterals(*assign->expr)) {
                         letrecSlot[i] = declareLocal(scope, name);
                         letrecCandidates[i] = std::move(*candidates);
@@ -1026,7 +1023,7 @@ public:
                     }
                     if (Evaluator::repeatsEarlierLetName(n.assignments, i)) {
                         out.push_back({Op::WarnDuplicateLet, internName(name), 0, &n.position()});
-                    } else if (!name.empty() && name[0] == '$') {
+                    } else if (name[0] == '$') {
                         out.push_back({Op::StoreDyn, internName(name), 0, &assign->position()});
                     } else {
                         int slot = selfBinding ? preDeclaredSlot : declareLocal(scope, name);
@@ -1317,19 +1314,8 @@ public:
                     const size_t incrAt = out.size();
                     compileExpr(*assign->expr, out, scope);
                     markStop(out, incrAt, *assign);
-                    auto slot = scope.resolve(assign->name->name);
-                    // An incr assignment can introduce a brand-new name
-                    // never present in the init list, then have a LATER
-                    // incr expression in the same list read it -- e.g.
-                    // BOSL2's nurbs.scad: `inc_k = ...; kind = inc_k ? ...
-                    // : kind;` (verified against real OpenSCAD). The old
-                    // assumption here ("incrs always
-                    // reference an already-declared init name") was wrong
-                    // and silently dereferenced a disengaged optional (UB)
-                    // whenever it didn't hold. Declare a fresh slot on
-                    // first appearance, exactly like an init assignment.
-                    int resolvedSlot = slot ? *slot : declareLocal(scope, assign->name->name);
-                    out.push_back({Op::StoreLocal, resolvedSlot, 0, &assign->position()});
+                    // Every incr name was declared above, before the condition.
+                    out.push_back({Op::StoreLocal, *scope.resolve(assign->name->name), 0, &assign->position()});
                 }
                 out.push_back({Op::Jump, static_cast<int>(loopStart), 0, nullptr});
                 out[jend].a = static_cast<int>(out.size());
@@ -1380,7 +1366,7 @@ public:
                     const std::string& name = assign->name->name;
                     if (Evaluator::repeatsEarlierLetName(n.assignments, i)) {
                         out.push_back({Op::WarnDuplicateLet, internName(name), 0, &n.position()});
-                    } else if (!name.empty() && name[0] == '$') {
+                    } else if (name[0] == '$') {
                         out.push_back({Op::StoreDyn, internName(name), 0, &assign->position()});
                     } else {
                         int slot = declareLocal(scope, name);
@@ -1651,8 +1637,7 @@ public:
         for (const auto& c : stmts) {
             if (c->kind() == oscad::NodeKind::Assignment) {
                 assignNodes.push_back(c.get());
-            } else if (c->kind() != oscad::NodeKind::ModuleDeclaration &&
-                       c->kind() != oscad::NodeKind::FunctionDeclaration) {
+            } else { // the grammar allows no declaration in a child block
                 geoNodes.push_back(c.get());
             }
         }
@@ -1859,7 +1844,7 @@ public:
                 }
                 const oscad::Scope* lookupScope = scopeOf(stmt) ? scopeOf(stmt) : scope_;
                 const oscad::ASTNode* resolved = lookupScope ? lookupScope->lookupModule(call.name->name) : nullptr;
-                if (resolved && resolved->kind() == NodeKind::ModuleDeclaration) {
+                if (resolved) {
                     CompiledChunk::ModuleCallSite site;
                     site.decl = static_cast<const oscad::ModuleDeclaration*>(resolved);
                     site.callNode = &call;
@@ -2117,7 +2102,7 @@ bool compileFunctionLike(CompiledChunk& chunk, const oscad::Scope* staticScope, 
         // Still occupies its declared POSITION among all parameters (see
         // bindCompiledArgs, bytecode_vm.cpp) for positional-argument
         // matching, as bindArgs does.
-        const bool isDyn = !p->name->name.empty() && p->name->name[0] == '$';
+        const bool isDyn = p->name->name[0] == '$';
         const int slot = isDyn ? 0 : compiler.declareLocal(bodyScope, p->name->name);
         chunk.params.push_back(CompiledChunk::Param{p->name->name, slot, isDyn});
     }

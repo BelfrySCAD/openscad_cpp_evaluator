@@ -1,5 +1,6 @@
 #include "builtins.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
@@ -7,7 +8,6 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
 
 namespace oscadeval {
 
@@ -33,8 +33,8 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies) {
     // boolean would silently zero the whole operation (the same failure
     // mode invalid operands caused before they were filtered out).
     for (const ColoredBody& c : bodies) {
-        if (c.isDisplayOnly() && c.role != BodyRole::Background && c.role != BodyRole::ShowOnly &&
-            c.role != BodyRole::HighlightGhost) {
+        // Never a ghost: those are copied from the foreground, below.
+        if (c.isDisplayOnly() && c.role != BodyRole::Background && c.role != BodyRole::ShowOnly) {
             r.displayOnly.push_back(c);
         }
     }
@@ -156,7 +156,7 @@ CSGParams resolveCsg(Evaluator& ev, const oscad::ModularCall& node, EvalContext&
     for (const oscad::ASTNode* c : ev.expandChildStatements(node.children, blockCtx)) {
         if (c->kind() == oscad::NodeKind::Assignment) {
             assignNodes.push_back(c);
-        } else if (c->kind() != oscad::NodeKind::ModuleDeclaration && c->kind() != oscad::NodeKind::FunctionDeclaration) {
+        } else {   // the grammar allows no declaration here
             geoNodes.push_back(c);
         }
     }
@@ -219,7 +219,7 @@ namespace {
 // live color-theme changes for uncolored geometry, same as before this
 // existed. Mirrors _attach_tri_colors.
 void attachTriColors(Evaluator& ev, ColoredBody& cb) {
-    if (!cb.body) return;
+    if (OSCAD_NEVER(!cb.body)) return;   // only asked of a 3D result
     const manifold::MeshGL mesh = cb.body->GetMeshGL();
     const std::vector<uint32_t>& runIds = mesh.runOriginalID;
     const std::vector<uint32_t>& runIdx = mesh.runIndex;
@@ -254,11 +254,11 @@ void attachTriColors(Evaluator& ev, ColoredBody& cb) {
 }
 
 // keepMinuendColor: the leaf parts of a minuend operand -- the operand
-// itself, or what a union() merged it from, recursively.
+// itself, or what a union() merged it from (leaves already: see unionParts).
 void collectKeepParts(const ColoredBody& b, std::vector<ColoredBody>& out) {
     if (b.mergedFrom) {
-        for (const ColoredBody& part : *b.mergedFrom) collectKeepParts(part, out);
-    } else if (b.body) {
+        out.insert(out.end(), b.mergedFrom->begin(), b.mergedFrom->end());
+    } else {
         out.push_back(b);
     }
 }
@@ -283,27 +283,21 @@ std::vector<uint32_t> runIdsOf(const ColoredBody& b) {
 manifold::Manifold finishKeepMinuend(Evaluator& ev, std::vector<KeepPart>& parts) {
     std::optional<manifold::Manifold> out;
     for (KeepPart& part : parts) {
-        if (!part.body.body) continue;
+        if (OSCAD_NEVER(!part.body.body)) continue;   // made from 3D operands only
         // MeshGL64: rebuilt below, and float32 would move every vertex.
         manifold::MeshGL64 mesh = part.body.body->GetMeshGL64();
         if (mesh.triVerts.empty()) continue;
-        std::unordered_map<uint32_t, uint32_t> remap;
         for (uint32_t& id : mesh.runOriginalID) {
             if (std::find(part.ownIds.begin(), part.ownIds.end(), id) != part.ownIds.end()) continue;
-            auto found = remap.find(id);
-            if (found == remap.end()) {
-                const uint32_t fresh = manifold::Manifold::ReserveIDs(1);
-                auto node = ev.idToNode.find(id);
-                if (node != ev.idToNode.end()) ev.idToNode[fresh] = node->second;
-                if (auto m = ev.idToMinter_.find(id); m != ev.idToMinter_.end())
-                    ev.noteMinted(fresh, m->second);
-                // ponytail: a part that is itself a multi-colour merge
-                // gives its cut faces its first child's colour rather than
-                // the colour of whichever child the cut passed through.
-                ev.idToColor[fresh] = part.body.color;
-                found = remap.emplace(id, fresh).first;
-            }
-            id = found->second;
+            const uint32_t fresh = manifold::Manifold::ReserveIDs(1);
+            auto node = ev.idToNode.find(id);
+            if (node != ev.idToNode.end()) ev.idToNode[fresh] = node->second;
+            if (auto m = ev.idToMinter_.find(id); m != ev.idToMinter_.end()) ev.noteMinted(fresh, m->second);
+            // ponytail: a part that is itself a multi-colour merge
+            // gives its cut faces its first child's colour rather than
+            // the colour of whichever child the cut passed through.
+            ev.idToColor[fresh] = part.body.color;
+            id = fresh;
         }
         manifold::Manifold rebuilt(mesh);
         out = out ? *out + rebuilt : rebuilt;
@@ -368,16 +362,9 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
                                       const oscad::ASTNode&) {
     const SharedString& op = std::get<SharedString>(params.at("op"));
     const auto& groupSizes = std::get<ListPtr>(params.at("group_sizes"))->items;
-    const auto emptyIsAGroupIt = params.find("empty_is_a_group");
-    const auto backgroundStmtIt = params.find("background_stmt");
-    const auto* backgroundStmt =
-        backgroundStmtIt != params.end() && std::holds_alternative<ListPtr>(backgroundStmtIt->second)
-            ? &std::get<ListPtr>(backgroundStmtIt->second)->items
-            : nullptr;
-    const ListItems* emptyIsAGroup =
-        emptyIsAGroupIt == params.end()
-            ? nullptr
-            : &std::get<ListPtr>(emptyIsAGroupIt->second)->items;
+    // One bool per entry of groupSizes, each: resolveCsg() fills all three together.
+    const ListItems& emptyIsAGroup = std::get<ListPtr>(params.at("empty_is_a_group"))->items;
+    const ListItems& backgroundStmt = std::get<ListPtr>(params.at("background_stmt"))->items;
 
     std::vector<ColoredBody> allBg, allHi, allSo, allDo;
     // Two accumulators, one per dimension. union() may legitimately carry
@@ -426,12 +413,8 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
         // the group node the reference builds for it regardless. Without
         // this, `intersection(){ X; if (crop) Y; }` -- BOSL2's hirth()
         // among others -- came out empty whenever the condition was false.
-        if (size == 0) {
-            const bool isGroup = emptyIsAGroup && thisStmt < emptyIsAGroup->size() &&
-                                  std::holds_alternative<bool>((*emptyIsAGroup)[thisStmt]) &&
-                                  std::get<bool>((*emptyIsAGroup)[thisStmt]);
-            if (!isGroup) continue;
-        }
+        if (size == 0 && !(OSCAD_ALWAYS(thisStmt < emptyIsAGroup.size()) && std::get<bool>(emptyIsAGroup[thisStmt])))
+            continue;
 
         RoleSplit split = splitByRole(stmtBodies);
         // A `%` statement is scenery, not an operand: OpenSCAD leaves it out
@@ -441,14 +424,8 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
         // operand, which emptied both. Only the `%` statement itself: a
         // module or union() holding nothing but `%` is still an (empty)
         // operand there.
-        const bool isBackgroundStmt = backgroundStmt && thisStmt < backgroundStmt->size() &&
-                                      std::holds_alternative<bool>((*backgroundStmt)[thisStmt]) &&
-                                      std::get<bool>((*backgroundStmt)[thisStmt]);
-        if (isBackgroundStmt) {
-            allBg.insert(allBg.end(), split.background.begin(), split.background.end());
-            continue;
-        }
         allBg.insert(allBg.end(), split.background.begin(), split.background.end());
+        if (OSCAD_ALWAYS(thisStmt < backgroundStmt.size()) && std::get<bool>(backgroundStmt[thisStmt])) continue;
         allHi.insert(allHi.end(), split.highlight.begin(), split.highlight.end());
         allSo.insert(allSo.end(), split.showOnly.begin(), split.showOnly.end());
         allDo.insert(allDo.end(), split.displayOnly.begin(), split.displayOnly.end());
@@ -553,13 +530,14 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
                     for (const ColoredBody& c : bodies3d) collectKeepParts(c, unionParts);
                 }
                 if (known(res3d->knownEmpty, false) || known(grpEmpty, false)) res3d->knownEmpty = false;
-                else if (known(res3d->knownEmpty, true) && known(grpEmpty, true)) res3d->knownEmpty = true;
+                // applyDimensionRules() has asked every operand of this node.
+                else if (OSCAD_ALWAYS(known(res3d->knownEmpty, true) && known(grpEmpty, true))) res3d->knownEmpty = true;
                 else res3d->knownEmpty.reset();
             } else if (op == "difference") {
                 res3d->body = *res3d->body - grp;
                 if (known(res3d->knownEmpty, true)) res3d->knownEmpty = true;
                 else if (!known(grpEmpty, true)) res3d->knownEmpty.reset(); // subtracting nothing changes nothing
-            } else if (op == "intersection") {
+            } else {   // intersection
                 res3d->body = *res3d->body ^ grp;
                 if (known(res3d->knownEmpty, true) || known(grpEmpty, true)) res3d->knownEmpty = true;
                 else res3d->knownEmpty.reset();
@@ -581,22 +559,22 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
                 for (Part2d& np : stmtParts) addPart(res2d, np.color, np.section);
             } else if (op == "difference") {
                 for (Part2d& p : res2d) p.section = p.section - grp;
-            } else if (op == "intersection") {
+            } else {   // intersection
                 for (Part2d& p : res2d) p.section = p.section ^ grp;
             }
             dropEmptyParts(res2d);
         }
     }
 
-    if (res3d && res3d->body && rememberParts && unionParts.size() > 1) {
+    if (res3d && rememberParts && unionParts.size() > 1) {
         res3d->mergedFrom = std::make_shared<const std::vector<ColoredBody>>(std::move(unionParts));
     }
-    if (res3d && res3d->body && keeping && !keepParts.empty()) {
+    if (res3d && keeping) {
         res3d->body = finishKeepMinuend(ev, keepParts);
         res3d->knownEmpty.reset();
         mixedColors = true;   // attachTriColors still no-ops when every run agrees
     }
-    if (res3d && res3d->body && mixedColors) attachTriColors(ev, *res3d);
+    if (res3d && mixedColors) attachTriColors(ev, *res3d);
 
     std::vector<ColoredBody> result;
     if (res3d) result.push_back(std::move(*res3d));

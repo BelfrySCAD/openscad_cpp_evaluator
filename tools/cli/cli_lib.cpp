@@ -109,8 +109,7 @@ std::string renderProfileReportText(const std::string& sourcePath, const Profile
         << "self(s)" << " " << std::setw(14) << "cumulative(s)" << "\n";
 
     for (const CallSiteProfile& site : sites) {
-        const std::string& origin = site.callOrigin.empty() ? sourcePath : site.callOrigin;
-        const std::string location = std::filesystem::path(origin).filename().string() + ":" + std::to_string(site.callLine) + ":" +
+        const std::string location = std::filesystem::path(site.callOrigin).filename().string() + ":" + std::to_string(site.callLine) + ":" +
                                    std::to_string(site.callColumn);
         out << std::left << std::setw(8) << site.kind << " " << std::setw(24) << site.name << " " << std::setw(24)
             << site.callerName << " " << std::setw(28) << location << " " << std::right << std::setw(6) << site.callCount
@@ -149,9 +148,8 @@ std::string renderProfileReportCsv(const std::string& sourcePath, const ProfileR
     out << "# unattributed_time," << profile.unattributedTime << "\n";
     out << "kind,name,caller,call_origin,call_line,call_column,call_count,self_time,cumulative_time\n";
     for (const CallSiteProfile& site : sites) {
-        const std::string origin = site.callOrigin.empty() ? sourcePath : site.callOrigin;
         out << csvField(site.kind) << "," << csvField(site.name) << "," << csvField(site.callerName) << ","
-            << csvField(origin) << "," << site.callLine << "," << site.callColumn << "," << site.callCount << "," << std::fixed
+            << csvField(site.callOrigin) << "," << site.callLine << "," << site.callColumn << "," << site.callCount << "," << std::fixed
             << std::setprecision(6) << site.selfTime << "," << std::fixed << std::setprecision(6) << site.cumulativeTime
             << "\n";
     }
@@ -190,8 +188,7 @@ std::string paramSignature(const std::vector<std::unique_ptr<oscad::ParameterDec
 // alphabetical; DebugRepl::setDeclaredNames() itself realpath()s each
 // origin, so the raw origin() here is enough). Ported identically to the
 // Python reference's own _collect_declared_lines in cli.py.
-std::vector<DeclInfo> collectDeclarations(const std::vector<const oscad::ASTNode*>& nodes, oscad::NodeKind kind,
-                                           const std::string& mainPath) {
+std::vector<DeclInfo> collectDeclarations(const std::vector<const oscad::ASTNode*>& nodes, oscad::NodeKind kind) {
     std::vector<DeclInfo> decls;
     for (const oscad::ASTNode* n : nodes) {
         if (n->kind() != kind) continue;
@@ -205,7 +202,7 @@ std::vector<DeclInfo> collectDeclarations(const std::vector<const oscad::ASTNode
             d.name = decl.name->name;
             d.params = paramSignature(decl.parameters);
         }
-        d.origin = n->position().origin.empty() ? mainPath : n->position().origin.str();
+        d.origin = n->position().origin.str();
         d.line = n->position().line;
         decls.push_back(std::move(d));
     }
@@ -317,8 +314,8 @@ int runCli(const std::vector<std::string>& args, std::istream& in, std::ostream&
             // those really are std::cin/std::cout (genuine interactive use),
             // never for the test suite's injected istringstream/ostringstream.
             if (&in == &std::cin && &out == &std::cout) repl->enableLineEditing();
-            repl->setDeclaredNames(collectDeclarations(used.processedNodes, oscad::NodeKind::FunctionDeclaration, inputPath),
-                                    collectDeclarations(used.processedNodes, oscad::NodeKind::ModuleDeclaration, inputPath));
+            repl->setDeclaredNames(collectDeclarations(used.processedNodes, oscad::NodeKind::FunctionDeclaration),
+                                    collectDeclarations(used.processedNodes, oscad::NodeKind::ModuleDeclaration));
         }
 
         // Runs at least once; loops again only when a paused --debug
@@ -364,17 +361,16 @@ int runCli(const std::vector<std::string>& args, std::istream& in, std::ostream&
                 bodies = toRenderableBodies(evaluator.evaluate(used.processedNodes, ctx));
             } catch (const EvalError& e) {
                 if (debug && std::string(e.what()) == kDebuggingStoppedMessage) {
-                    switch (repl->takePostRunAction()) {
-                    case PostRunAction::Stopped:
+                    const PostRunAction action = repl->takePostRunAction();
+                    if (action == PostRunAction::Stopped) {
                         out << "Evaluation stopped.\n";
                         continue; // needPrompt stays true -> back to the pre-run prompt
-                    case PostRunAction::Restart:
+                    }
+                    if (action == PostRunAction::Restart) {
                         needPrompt = false; // skip the prompt, run again immediately
                         continue;
-                    case PostRunAction::Quit:
-                    case PostRunAction::None:
-                        break; // fall through to the generic error path below
                     }
+                    // Quit: the generic error path below.
                 }
                 // e.what() is already the fully formatted "ERROR: ...\nTRACE: ..."
                 // message (see eval_error.hpp) -- no extra prefix here, unlike the

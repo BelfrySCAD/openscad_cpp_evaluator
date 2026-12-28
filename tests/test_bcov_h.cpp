@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <csignal>
 #include <fstream>
+#include <latch>
 #include <map>
 #include <sstream>
+#include <thread>
 #if defined(_WIN32)
 #include <io.h>
 #else
@@ -136,7 +138,109 @@ TEST(BcovFunctions, TheGenericEntryPointLeavesOtherNamesAlone) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>(evalBuiltinFunction(ev, "object", CallArgs{}, *call)));
 }
 
+TEST(BcovFunctions, OrdOfACharacterCutShortIsUndef) {
+    // The first two bytes of a four-byte character.
+    std::vector<std::string> log;
+    std::vector<std::unique_ptr<oscad::ASTNode>> ast;
+    const oscad::Expression* call = exprSrc("ord(\"x\")", ast);
+    Evaluator ev([&](const std::string& m) { log.push_back(m.substr(0, m.find(" in file "))); });
+    const auto ord = [&](const std::string& s) {
+        CallArgs args;
+        args.setPositional(0, Value{s});
+        return fmtValue(evalBuiltinFunction(ev, "ord", args, *call));
+    };
+    EXPECT_EQ(ord("\xF0\x9F\x98\x80"), "128512");
+    EXPECT_TRUE(log.empty());
+    EXPECT_EQ(ord("\xF0\x9F"), "undef");
+    EXPECT_EQ(log, Lines{"WARNING: ord() argument '\xF0\x9F' is not a valid utf8 string"});
+}
+
+// Value is a public type, so a host can hand over a null list, object or function. It is
+// never followed: it is not a list (or object, or function), and holds nothing.
+TEST(BcovFunctions, ANullListObjectOrFunctionIsNotOne) {
+    std::vector<std::unique_ptr<oscad::ASTNode>> ast;
+    const oscad::Expression* call = exprSrc("f()", ast);
+    Evaluator ev;
+    const Value one{makeList({Value{1.0}})}, list{ListPtr{}}, object{ObjectPtr{}}, function{ClosurePtr{}};
+    const Value name{std::string("a")}, num{1.0};
+    const struct {
+        const char* function;
+        std::vector<Value> args;
+        const char* expected;
+    } cases[] = {
+        {"is_list", {list}, "false"},
+        {"is_object", {object}, "false"},
+        {"is_function", {function}, "false"},
+        {"is_module", {function}, "false"},
+        {"len", {list}, "undef"},
+        {"len", {object}, "undef"},
+        {"chr", {list}, "\"\""},
+        {"has_key", {object, name}, "undef"},
+        {"max", {list}, "undef"},
+        {"linear_solve", {list}, "undef"},
+        {"linear_solve", {Value{makeList({list})}}, "undef"},
+        {"lookup", {num, Value{makeList({list})}}, "undef"},
+        {"search", {num, list}, "[]"},
+        {"search", {num, Value{makeList({list, one})}}, "[1]"},
+        {"search", {name, Value{makeList({list})}}, "[]"},
+        {"search", {list, one}, "undef"},
+        {"concat", {list, num}, "[[], 1]"},
+        {"concat", {num, list, num}, "[1, [], 1]"},
+    };
+    for (const auto& c : cases) {
+        CallArgs args;
+        for (size_t i = 0; i < c.args.size(); ++i) args.setPositional(static_cast<int>(i), c.args[i]);
+        EXPECT_EQ(fmtValue(evalBuiltinFunction(ev, c.function, args, *call)), c.expected) << c.function;
+    }
+    for (const Value& arg : {list, object, Value{makeList({list})}})
+        EXPECT_TRUE(std::holds_alternative<std::monostate>(mergeObjectArgs(ev, {{std::nullopt, arg}}, nullptr)));
+}
+
 // -- values ----------------------------------------------------------------
+
+TEST(BcovValues, ANullPointerIsNeverFollowed) {
+    // As above, for the value operations.
+    const Value one{makeList({Value{1.0}})}, list{ListPtr{}}, object{ObjectPtr{}}, function{ClosurePtr{}};
+    const Value real{std::make_shared<const Closure>()};
+    const auto undef = [](const Value& v) { return std::holds_alternative<std::monostate>(v); };
+    EXPECT_EQ(oscTypeName(function), "function");
+    EXPECT_EQ(fmtValue(function), "<function-literal>");
+    EXPECT_EQ(fmtValue(object), "{ }");
+    EXPECT_FALSE(oscEqual(function, real));
+    EXPECT_FALSE(oscEqual(real, function));
+    EXPECT_FALSE(truthy(list));
+    EXPECT_FALSE(truthy(object));
+    EXPECT_TRUE(undef(scale(2, list)));
+    EXPECT_TRUE(undef(divScale(list, 2)));
+    EXPECT_TRUE(undef(divInto(2, list)));
+    EXPECT_TRUE(undef(vecAdd(list, one)));
+    EXPECT_TRUE(undef(vecAdd(one, list)));
+    EXPECT_TRUE(undef(matmul(list, one)));
+    EXPECT_TRUE(undef(matmul(one, list)));
+    size_t seen = 0;
+    for (const Value& none : {list, object})
+        for (const Value& x : expandIterable(none)) seen += 1 + x.index();
+    EXPECT_EQ(seen, 0u);
+    // `each` keeps whole what is not a list.
+    std::vector<Value> out;
+    appendEachInto(out, list);
+    ListBuilder built;
+    built.appendEach(list);
+    EXPECT_EQ(fmtValue(Value{makeList(out)}), "[[]]");
+    EXPECT_EQ(fmtValue(Value{built.finish()}), "[[]]");
+    EXPECT_EQ(fmtValue(Value{listPrepend({Value{1.0}}, nullptr)}), "[1]");
+}
+
+TEST(BcovValues, AFunctionValueThatNamesNothingStillPrints) {
+    EXPECT_EQ(fmtValue(Value{std::make_shared<const Closure>()}), "<function-literal>");
+}
+
+TEST(BcovValues, AListWithNoBufferOfItsOwnGrowsAtEitherEnd) {
+    const auto empty = std::make_shared<const ValueList>();
+    EXPECT_EQ(fmtValue(Value{listAppend(empty, {Value{1.0}, Value{2.0}})}), "[1, 2]");
+    EXPECT_EQ(fmtValue(Value{listPrepend({Value{1.0}, Value{2.0}}, empty)}), "[1, 2]");
+    EXPECT_EQ(fmtValue(Value{empty}), "[]");
+}
 
 TEST(BcovValues, RangesThatYieldNothingAreEqual) {
     // OpenSCAD compares element counts first, so what an empty range was written as is lost.
@@ -151,6 +255,25 @@ TEST(BcovValues, RangesThatYieldNothingAreEqual) {
 TEST(BcovValues, AnObjectNeverEqualsAnythingButAnObject) {
     check({{"a = object(x=1); echo(a == 5, 5 == a, a == object(x=1), a == object(y=1));",
             {"ECHO: false, false, true, false"}}});
+}
+
+TEST(BcovValues, ThreadsThatIndexOneObjectAtOnceFindTheSameMembers) {
+    // Large enough that every thread is still building its index when the first is done.
+    std::vector<std::pair<std::string, Value>> members;
+    for (int i = 0; i < 20000; ++i) members.emplace_back("k" + std::to_string(i), Value{static_cast<double>(i)});
+    for (int round = 0; round < 5; ++round) {
+        const ValueObject object(members);
+        std::vector<const Value*> found(4);
+        std::latch start(4);
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < found.size(); ++t)
+            threads.emplace_back([&, t] {
+                start.arrive_and_wait();
+                found[t] = object.find("k12345");
+            });
+        for (std::thread& t : threads) t.join();
+        EXPECT_EQ(found, std::vector<const Value*>(4, &object.items[12345].second));
+    }
 }
 
 TEST(BcovValues, AnObjectIsTrueOnlyWithMembers) {
@@ -450,6 +573,42 @@ TEST(BcovRepl, CodeWithNoFileNameIsTheScript) {
     EXPECT_TRUE(r.said("(scad-dbg) #1  <toplevel> at ?:7\n")); // up, to a call from code of no known file
 }
 
+TEST(BcovRepl, AFrameWhoseCallHasNoPositionIsPlacedInTheScript) {
+    // A function the host calls itself has no line that calls it.
+    Repl r({"backtrace", "next", "continue"});
+    const oscad::Position decl{oscad::SharedString(r.script), 1, 1, 0, 0};
+    const CallStackFrame hosted{CallStackFrame::Kind::Function, "f", nullptr, &decl};
+    r.hook(2, r.script, false, 1, {hosted}, 2);
+    EXPECT_TRUE(r.said("#0  f() at " + fileName(r.script) + ":2\n#1  <toplevel> at " + fileName(r.script) + ":0\n"));
+    EXPECT_FALSE(r.said(":3\n"));
+    r.hook(3, r.script, false, 1, {hosted}, 2);  // `next` still works from there
+    EXPECT_TRUE(r.said("at " + fileName(r.script) + ":3\n"));
+}
+
+TEST(BcovRepl, AFrameWithNoDeclarationHasNoCallerToReturnTo) {
+    // Stepping over in a library stops back in the script, whoever called it.
+    Repl r({"next", "continue"});
+    const oscad::Position call{oscad::SharedString(std::string("other.scad")), 5, 1, 0, 0};
+    const CallStackFrame frame{CallStackFrame::Kind::Module, "m", &call, nullptr};
+    r.repl.requestPause();
+    r.hook(1, "lib.scad", false, 1, {frame}, 2);
+    const size_t before = r.out.str().size();
+    r.hook(6, "other.scad", false, 0);
+    EXPECT_EQ(r.out.str().size(), before);  // passed over: nothing says other.scad called lib.scad's code
+    r.hook(2, r.script, false, 0);
+    EXPECT_GT(r.out.str().size(), before);
+}
+
+TEST(BcovRepl, NextOverChildrenDoesNotStopInTheBlockItRuns) {
+    const std::string lib = writeScript("over_lib.scad", "module w() {\n    children();\n    sphere(1);\n}\n");
+    const std::string script = writeScript("over.scad", "use <" + lib + ">\nw()\n    cube(1);\n");
+    const Session s = debugSession(script, {"run", "step", "next", "continue"}, {{fileName(lib), "lib"}});
+    // children() runs line 3 of the script at the same depth, and `next` goes on to the library's.
+    EXPECT_EQ(s.stops, "main:2 lib:2 lib:3 ") << s.out;
+    std::filesystem::remove(lib);
+    std::filesystem::remove(script);
+}
+
 TEST(BcovRepl, TheFirstStopIsNeverInsideAnExpression) {
     Repl r({"continue"});
     r.hook(1, r.script, /*exprLevel=*/true);
@@ -618,6 +777,68 @@ TEST(BcovDebug, WithoutAListOfBreakpointsEveryStopIsReported) {
               }).size(), 0u);
 }
 
+TEST(BcovDebug, AFrameListsOnlyTheDynamicVariablesThatAreSpecial) {
+    // evaluate() seeds whatever names the host gives it; only a $-name is a script's to read.
+    auto ast = parseSrc("a = 1;");
+    const auto scope = oscad::buildScopes(ast);
+    std::vector<DebugFrame> frames;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                          const DebugFramesFn& getFrame) {
+        frames = getFrame();
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx, {{"$t", Value{0.5}}, {"plain", Value{7.0}}, {"", Value{8.0}}}, /*generate=*/false);
+    ASSERT_FALSE(frames.empty());
+    EXPECT_EQ(fmtValue(frames[0].localScope.at("$t")), "0.5");
+    EXPECT_EQ(frames[0].localScope.count("plain"), 0u);
+    EXPECT_EQ(frames[0].localScope.count(""), 0u);
+}
+
+TEST(BcovDebug, AFunctionCalledOutsideARunShowsItsOwnVariablesOnly) {
+    // A host may call a declared function with no script running, so there are no globals to show.
+    auto ast = parseSrc("function f(x) = x + 1;");
+    const auto scope = oscad::buildScopes(ast);
+    std::vector<DebugFrame> frames;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                          const DebugFramesFn& getFrame) {
+        frames = getFrame();
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    BoundArgs bound;
+    bound.set("x", Value{2.0});
+    const Value r = ev.evalUserFunctionFromBound("f", static_cast<const oscad::FunctionDeclaration&>(*ast[0]),
+                                                 std::move(bound), ctx, nullptr);
+    EXPECT_EQ(fmtValue(r), "3");
+    ASSERT_EQ(frames.size(), 2u);
+    EXPECT_EQ(fmtValue(frames[0].localScope.at("x")), "2");
+    EXPECT_TRUE(frames[0].outerScope.empty());
+}
+
+TEST(BcovDebug, AForcedStopIsNeverTakenForItsStatementsOwn) {
+    // A call's stop is dropped on the line its statement stopped on, unless it is forced.
+    auto ast = parseSrc("cube(1);");
+    int stops = 0;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                          const DebugFramesFn&) {
+        ++stops;
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks);
+    EvalContext ctx = EvalContext::makeRoot(nullptr);
+    ev.checkDebug(*ast[0], ctx);
+    ev.checkDebug(*ast[0], ctx, /*forced=*/false, /*exprLevel=*/false, /*callSite=*/true);
+    EXPECT_EQ(stops, 1);
+    ev.checkDebug(*ast[0], ctx, /*forced=*/true, /*exprLevel=*/false, /*callSite=*/true);
+    EXPECT_EQ(stops, 2);
+}
+
 TEST(BcovDebug, AnErrorBeforeAnythingRanHasAnEmptyFrame) {
     auto ast = parseSrc("cube(1);");
     std::vector<DebugFrame> frames;
@@ -668,6 +889,42 @@ TEST(BcovProfile, CallsOfOneNameFromTwoFilesAreTwoNodes) {
 TEST(BcovProfile, ACallInsideOneOfTheSameNameFromAnotherFileIsNotRecursion) {
     EXPECT_EQ(profileTree("module leaf() children();\nmodule both() leaf() children();\n", "both() leaf() cube(1);\n"),
               "both@mainx1(leaf@libx1(leaf@mainx1()))");
+}
+
+TEST(BcovProfile, AHostsOwnCallsAreCountedByNameAndKind) {
+    // The calls a host brackets itself have no position, which leaves the name and the kind.
+    auto ast = parseSrc("function f() = 1;\nmodule f() cube(1);\na = 1;");
+    const auto scope = oscad::buildScopes(ast);
+    Evaluator* self = nullptr;
+    DebugHooks hooks;
+    hooks.debugHook = [&](int, int, bool, bool, const std::string&, const std::vector<CallStackFrame>&,
+                          const DebugFramesFn&) {
+        using Kind = CallStackFrame::Kind;
+        EvalContext ctx = EvalContext::makeRoot(scope.get());
+        const auto enter = [&](size_t decl, Kind kind) { return self->enterUserCall("f", *ast[decl], ctx, nullptr, false, kind); };
+        const auto module = enter(1, Kind::Module);
+        const auto function = enter(0, Kind::Function);
+        unsigned guard = 0;
+        self->recordTailCallHop("g", *ast[0], nullptr, guard);
+        self->exitUserCallException(function);
+        self->exitUserCallException(module);
+        self->exitUserCallException(enter(0, Kind::Function));
+        return DebugAction{};
+    };
+    Evaluator ev(EchoFn{}, nullptr, nullptr, hooks, /*profiling=*/true);
+    self = &ev;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx, {}, /*generate=*/false);
+    const ProfileResult& r = ev.profileResult.value();
+    std::string calls;
+    for (const ProfilePathNode& n : r.paths) calls += n.kind + " " + n.name + ":" + std::to_string(n.callLine) + " ";
+    // The function inside the module is not the module calling itself, nor is the one after it.
+    EXPECT_EQ(calls, " <toplevel>:0 module f:0 function f:0 function f:0 ");
+    const auto tail = std::find_if(r.callSites.begin(), r.callSites.end(), [](const CallSiteProfile& s) { return s.name == "g"; });
+    ASSERT_NE(tail, r.callSites.end());
+    EXPECT_EQ(tail->callCount, 1);
+    EXPECT_EQ(tail->callLine, 0);
+    EXPECT_EQ(tail->declLine, 1);
 }
 
 // -- coverage ---------------------------------------------------------------------
@@ -746,4 +1003,10 @@ TEST(BcovCoverage, ATreeNothingRanInHasNoHits) {
     const CoverageResult r = buildCoverageResult({ast[0].get(), ast[1].get()}, {}, CoverageRecorder{});
     EXPECT_EQ(r.total.statements, 2);
     EXPECT_EQ(r.total.statements_hit, 0);
+}
+
+TEST(BcovCoverage, AFileWithNoneOfAKindIsFullyCoveredInIt) {
+    const CoverageFileSummary none;
+    for (const double percent : {none.percent(), none.statement_percent(), none.branch_percent(), none.body_percent()})
+        EXPECT_EQ(percent, 100);
 }

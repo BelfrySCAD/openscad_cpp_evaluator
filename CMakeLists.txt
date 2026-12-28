@@ -328,6 +328,18 @@ add_custom_target(generate_bundled_font DEPENDS ${BUNDLED_FONT_HEADER})
 
 option(BUILD_TESTING "Build tests" ON)
 option(BUILD_EXAMPLES "Build the examples/ programs (e.g. minimal_debugger)" ON)
+option(OSCAD_COVERAGE "Measure branch coverage with Clang (tools/coverage.py)" OFF)
+if(OSCAD_COVERAGE)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "OSCAD_COVERAGE needs Clang: it uses llvm-cov")
+  endif()
+  # After the dependencies, so only our own code is instrumented. No precompiled header: the
+  # tests' copies of inline functions that come through one are not counted.
+  add_compile_definitions(OSCAD_COVERAGE)
+  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+  add_link_options(-fprofile-instr-generate)
+  set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+endif()
 
 add_subdirectory(src)
 add_subdirectory(tools/cli)

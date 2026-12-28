@@ -4,6 +4,7 @@
 #include "test_helpers.hpp"
 
 #include "../src/builtins/builtins.hpp"
+#include "openscad_cpp_evaluator/offset3d.hpp"
 #include "openscad_cpp_evaluator/segments.hpp"
 
 #include <cmath>
@@ -496,6 +497,15 @@ TEST(BcovTopology, MeshRepairSaysWhenItCannotCloseAMesh) {
     EXPECT_TRUE(d.said("mesh_repair: could not rebuild the repaired mesh (NotManifold); geometry left unchanged"));
 }
 
+TEST(BcovTopology, MeshRepairSaysWhyAHoleIsLeftOpen) {
+    // The fin alone: nothing to repair, and its two open edges run into the
+    // edge with three faces.
+    const Drawn d = draw("mesh_repair() polyhedron([[0,0,0],[1,0,0],[0,1,0],[0,0,1],[1,-1,-1]],"
+                         "[[0,1,2],[0,3,1],[1,3,2],[2,3,0],[0,1,4]]);");
+    EXPECT_TRUE(d.said("mesh_repair: 1 hole(s) left open -- its rim runs into an edge with three or more faces, "
+                       "or the faces cannot be wound one way"));
+}
+
 TEST(BcovLevelSet, FieldsAndEdgesOfTheWrongKind) {
     EXPECT_TRUE(draw("levelset(module cube, [[0,0],[1,1]], edge=1);")
                     .said("levelset(): the field function needs function(x,y) for 2D or function(x,y,z) for 3D"));
@@ -538,6 +548,32 @@ double straightRoofVolume(const std::string& shape, double top) {
     return sum * top / kLayers;
 }
 
+// The same for the Voronoi roof, as high as the outline is far away: at height
+// t it is every point further than t from the outline.
+double voronoiRoofVolume(const std::string& shape, double top) {
+    const manifold::CrossSection cs = outlineOf(shape);
+    constexpr int kLayers = 400;
+    double sum = 0;
+    for (int i = 0; i < kLayers; ++i)
+        sum += cs.Offset(-top * (i + 0.5) / kLayers, manifold::CrossSection::JoinType::Round, 2, 180).Area();
+    return sum * top / kLayers;
+}
+
+// `shape` is written with `e`, the grid roof() snaps an outline this size to.
+// A few hundred of those -- less than a thousandth of a unit -- leave corners
+// all but on edges and edges all but on each other, and the roof must still be
+// that of the plain shape, e = 0.
+void expectRoofIgnoresHairlines(const char* method, const std::string& shape) {
+    const Drawn d = draw(std::string("e=pow(2,-20); roof(method=\"") + method + "\", $fa=3) " + shape);
+    ASSERT_EQ(d.solids, 1u) << shape;
+    EXPECT_TRUE(d.log.empty()) << shape;
+    const std::string plain = "e=0; " + shape;
+    const double want = std::string(method) == "straight" ? straightRoofVolume(plain, d.box.max.z)
+                                                          : voronoiRoofVolume(plain, d.box.max.z);
+    EXPECT_GT(want, 0) << shape;
+    EXPECT_NEAR(d.volume, want, 1e-3 * want) << shape;
+}
+
 } // namespace
 
 TEST(BcovRoof, OutlinesThatMeetThemselvesRiseInLayers) {
@@ -563,6 +599,65 @@ TEST(BcovRoof, OutlinesThatMeetThemselvesRiseInLayers) {
         EXPECT_NEAR(outlineOf(shape).Offset(-d.box.max.z - 1e-3, manifold::CrossSection::JoinType::Miter, 1000).Area(), 0,
                     1e-3) << shape;
     }
+}
+
+TEST(BcovRoof, HairlinesInAnOutlineLeaveTheVoronoiRoofAsItWas) {
+    for (const char* shape : {
+             "difference(){ polygon([[800,-1050*e],[0,0],[400,800]]); polygon([[400,1050*e],[800,0],[400,0]]); }",
+             "union(){ polygon([[0,0],[500,250],[250,0],[500,1200*e],[500+600*e,1200*e]]); }",
+             "union(){ polygon([[750,750],[-1200*e,1200*e],[250,750],[500,750],[0,600*e]]); }",
+             "union(){ polygon([[400-2631*e,0],[-2493*e,800],[400,0],[0,800],[0,400]]); }",
+             "union(){ polygon([[600*e,0],[0,750],[250,0],[-1200*e,500],[0,250],[-600*e,500]]); }",
+             "union(){ polygon([[0,750+1200*e],[500+600*e,250+600*e],[500,250+600*e]]); "
+             "polygon([[250+600*e,250],[250,250],[250,750],[250+600*e,750]]); "
+             "polygon([[250,500+600*e],[0,750],[0,500+1200*e],[750,500],[500,750]]); }",
+             "union(){ polygon([[0,800-762*e],[-1950*e,800-1161*e],[0,0],[400,0]]); }",
+             "union(){ polygon([[400-700*e,1050*e],[0,0],[400,800],[400,0]]); }",
+             "polygon([[250-600*e,500],[250,500],[0-1200*e,0+600*e],[500-1200*e,0]]);",
+             "polygon([[500+700*e,500+1400*e],[500-2100*e,0],[500+2800*e,500-700*e],[500+2800*e,0],[400,400]]);",
+             "polygon([[0,0],[0-600*e,750],[0+600*e,0],[500,750+600*e],[750,500]]);",
+             "polygon([[750,0],[250,750-1200*e],[750,0-1200*e],[0,750+600*e],[500+600*e,0-600*e],"
+             "[250,250+1200*e],[0,250]]);",
+             "polygon([[500+700*e,400],[500-2100*e,800],[500-2800*e,500+2800*e],[500,800],[0,500+1400*e]]);",
+         })
+        expectRoofIgnoresHairlines("voronoi", shape);
+}
+
+TEST(BcovRoof, HairlinesInAnOutlineLeaveTheStraightRoofAsItWas) {
+    for (const char* shape : {
+             "union(){ polygon([[0,800-1050*e],[800,800-1050*e],[0,800]]); polygon([[800,800],[400,400],[0,400]]); }",
+             "union(){ polygon([[450+310*e,0],[450,450],[0,600],[900,0],[300,0],[0,750]]); "
+             "polygon([[150,300],[150-513*e,300],[150-208*e,900]]); }",
+             "union(){ polygon([[0,750],[750,250-1200*e],[500,750]]); polygon([[250,500],[750+1200*e,250+600*e],[500,250]]); }",
+             "union(){ polygon([[500,500],[500-700*e,500-2800*e],[500-1400*e,0],[400,500+2800*e]]); "
+             "polygon([[500-1400*e,500-700*e],[500+2800*e,500+2800*e],[0,500+700*e],[500-1400*e,500+1400*e], "
+             "[500+2800*e,500+2100*e],[500,500+2100*e],[500+2100*e,500]]); }",
+             "union(){ polygon([[0+366*e,750],[750,0],[150+422*e,150],[150-204*e,450],[750,900],[450+459*e,300],[0-214*e,0]]); "
+             "polygon([[300-284*e,750],[450,150],[600,900],[450-387*e,300],[600,300]]); }",
+             "union(){polygon([[800,800],[800,500-1400*e],[500-700*e,800],[500+2100*e,500+2100*e],[500+700*e,0],"
+             "[500-1400*e,500+700*e]]); polygon([[800,400],[500-2800*e,500-700*e],[500-1400*e,500+2800*e],"
+             "[500-700*e,500+2800*e],[500-1400*e,500+700*e],[500-2800*e,500+1400*e],[500+2800*e,500]]);}",
+         })
+        expectRoofIgnoresHairlines("straight", shape);
+}
+
+TEST(BcovRoof, ASliverTooThinForTheGridHasNoRoofToSpeakOf) {
+    // 800 long and under 0.002 wide.
+    const Drawn d = draw("e=pow(2,-20); roof() polygon([[-1050*e,0],[350*e,400+1050*e],[700*e,0],[400-700*e,800]]);");
+    EXPECT_LT(d.volume, 1e-3);
+    EXPECT_TRUE(d.log.empty());
+}
+
+TEST(BcovRoof, AnOutlineTooLargeForANumberHasNoRoof) {
+    for (const char* method : {"voronoi", "straight"})
+        for (const char* shape : {
+                 "scale([1e200,1]) scale([1e200,1]) square(1);",   // an infinite corner
+                 // Every coordinate inf - inf.
+                 "multmatrix([[1e200,-2e200,0,0],[-2e200,1e200,0,0]]) scale([1e200,1e200]) translate([1,1]) square(1);",
+             }) {
+            const Drawn d = draw(std::string("roof(method=\"") + method + "\") " + shape);
+            EXPECT_EQ(d.solids, 0u) << method << ' ' << shape;
+        }
 }
 
 TEST(BcovRoof, SquaresTouchingAtACornerEachGetAPyramid) {
@@ -687,6 +782,133 @@ TEST(BcovOffset3D, ARoundedCavityGrowsByTheFacetedBall) {
                 18 * 18 * 18 - cavity, 1e-3);
 }
 
+namespace {
+
+using manifold::Manifold;
+using manifold::vec3;
+
+Manifold slab(vec3 lo, vec3 hi) { return Manifold::Cube(hi - lo).Translate(lo); }
+
+Manifold tetra(vec3 a, vec3 b, vec3 c, vec3 d) {
+    manifold::MeshGL64 g;
+    g.numProp = 3;
+    for (const vec3& p : {a, b, c, d}) g.vertProperties.insert(g.vertProperties.end(), {p.x, p.y, p.z});
+    g.triVerts = {0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3};
+    return Manifold(g);
+}
+
+// Each vertex moved by up to 2e along each axis, no two neighbours alike.
+Manifold shaken(const Manifold& m, double e, int step) {
+    return m.Warp([=](vec3& v) {
+        const long q = std::lround(12 * v.x) * step + std::lround(12 * v.y) * (step + 7) +
+                       std::lround(12 * v.z) * (step + 31) + 1000003;
+        v += vec3(double(q % 5 - 2), double(q / 5 % 5 - 2), double(q / 25 % 5 - 2)) * e;
+    });
+}
+
+} // namespace
+
+TEST(BcovOffset3D, ASliverBesideACubeIsGoneWhenBothShrink) {
+    // A tetrahedron from a hair to 0.002 thick beside a cube of side 2, which
+    // is all that can be left.
+    const Manifold cube = slab({3, 0, -1}, {5, 2, 1});
+    for (const auto& [mode, d] : {std::pair{Offset3DMode::Delta, 0.5}, {Offset3DMode::Delta, 1.0},
+                                  {Offset3DMode::Delta, 1.5}, {Offset3DMode::Chamfer, 1.0}})
+        for (const double g : {-4e-9, -5e-4, -4e-5, -4e-11, -2e-3, -1e-8, 3e-7}) {
+            const Manifold both = cube + tetra({0, 0, 0}, {4, 0, 0}, {2, g, 0}, {1, 1, 3});
+            EXPECT_NEAR(offset3d(both, -d, mode, 6).Volume(), std::pow(std::max(0.0, 2 - 2 * d), 3), 1e-3)
+                << g << " by " << d;
+        }
+    // And one lying flat, whose corner is 1e-11 over the opposite face.
+    const Manifold flat = cube + tetra({0, 0, 0}, {4, 0, 0}, {0, 4, 0}, {1, 1, 1e-11});
+    EXPECT_NEAR(offset3d(flat, -0.1, Offset3DMode::Delta, 5).Volume(), 1.8 * 1.8 * 1.8, 1e-3);
+}
+
+TEST(BcovOffset3D, ASheetGrowsToASlabCutOffAtItsEdges) {
+    // A triangle of area 8 and next to no thickness, its rim cut flat.
+    for (const double g : {1e-7, 1e-8, 1e-9}) {
+        const Manifold sheet = tetra({0, 0, 0}, {4, 0, 0}, {0, 4, 0}, {1, 1, g});
+        EXPECT_NEAR(offset3d(sheet, 0.75, Offset3DMode::Chamfer, 3).Volume(), 8 * 1.5, 1e-4) << g;
+    }
+}
+
+TEST(BcovOffset3D, FacesShakenByAHairOffsetAsFlatOnes) {
+    // A regular tetrahedron, of inradius 1/sqrt(3): its miter is itself scaled.
+    const double r = 1 / std::sqrt(3.0);
+    EXPECT_NEAR(offset3d(shaken(Manifold::Tetrahedron().Refine(3), 1e-7, 7), 0.75, Offset3DMode::Delta, 4).Volume(),
+                8.0 / 3 * std::pow((r + 0.75) / r, 3), 1e-3);
+    // Walls 1 thick, with a window through them, are gone at 1.5.
+    const Manifold window = slab({0, 0, 0}, {4, 4, 4}) - slab({1, -1, 1}, {3, 5, 3});
+    EXPECT_TRUE(offset3d(shaken(window.Refine(3), 1e-7, 6), -1.5, Offset3DMode::Delta, 6).IsEmpty());
+}
+
+TEST(BcovOffset3D, OnlyThePillarsRootIsLeftOfAPlateAsThickAsTheBall) {
+    // $fn=4 makes the ball an octahedron of radius 0.5. Its middle fits a plate
+    // 1 thick in one plane only, and a 1 by 1 pillar on one line; where they
+    // join it has a pyramid of base 1 by 1 and height 0.5 to move in.
+    const Manifold m = slab({0, 0, 0}, {4, 4, 1}) + slab({1, 1, 0}, {2, 2, 3});
+    for (const Manifold& s : {m, shaken(m.Refine(2), 1e-8, 8), shaken(m.Refine(4), 1e-8, 4)})
+        EXPECT_NEAR(offset3d(s, -0.5, Offset3DMode::Round, 4).Volume(), 1.0 / 6, 1e-5);
+}
+
+TEST(BcovOffset3D, AConeCutAHairOffItsAxisIsGoneWhenItShrinksPastItsMiddle) {
+    // A six-sided cone, with two pieces cut out along planes 3e-11 off its middle.
+    const Manifold cut = slab({-5, -5, 0}, {5, 0, 6}).Rotate(0, 0, -45);
+    const double w = 3e-11 / std::sqrt(2.0);
+    const Manifold cone = Manifold::Cylinder(3, 2, 0, 6) - cut.Translate({w, 0, 2}) -
+                          cut.Translate({w, 0, 0}).Rotate(0, 270, 0);
+    EXPECT_TRUE(offset3d(cone, -2, Offset3DMode::Delta, 5).IsEmpty());
+}
+
+TEST(BcovOffset3D, BoxesThatNearlyMeetLeaveNothingThinnerThanTheOffset) {
+    // No part of it is 2 thick; its boxes miss each other's faces by 1e-10 to 1e-6.
+    const Manifold m = slab({3, 1, 3}, {6, 3, 7}) + slab({3, 3, 0}, {4, 6, 4 - 1e-10}) -
+                       slab({3 + 2e-9, 3, 3}, {6 + 2e-9, 6, 6 + 2e-8}) - slab({4, 1, 4}, {7, 5 + 1e-6, 8});
+    EXPECT_NEAR(offset3d(m, -1 + 2e-9, Offset3DMode::Chamfer, 8).Volume(), 0, 1e-6);
+}
+
+TEST(BcovOffset3D, ACavityInTheNotchOfAnotherIsNotInsideIt) {
+    // An L-shaped cavity, a second one in the L's notch and a loose block in the L.
+    const Manifold m = slab({0, 0, 0}, {12, 12, 8}) - slab({1.5, 1.5, 1.5}, {10.5, 4, 6.5}) -
+                       slab({1.5, 1.5, 1.5}, {4, 10.5, 6.5}) - slab({7.5, 7.5, 2.5}, {9.5, 9.5, 5.5});
+    EXPECT_NEAR(offset3d(m, 0.5, Offset3DMode::Delta, 8).Volume(), 13 * 13 * 9 - 21.75 * 4 - 2, 1e-4);
+    const Manifold loose = m + slab({2.2, 2.2, 2.2}, {3.2, 3.2, 5});
+    EXPECT_NEAR(offset3d(loose, -0.25, Offset3DMode::Delta, 8).Volume(),
+                11.5 * 11.5 * 7.5 - 48 * 5.5 - 2.5 * 2.5 * 3.5 + 0.5 * 0.5 * 2.3, 1e-4);
+}
+
+TEST(BcovOffset3D, ASolidOfNoVolumeHasNoOffset) {
+    const Manifold flat = Manifold::Hull({{2, 6, 0}, {2, 0, 0}, {4, 6, 4}, {2, 2, 0}});
+    const Manifold thin = Manifold::Hull({{6, 0, 4}, {4e-15, 0, 0}, {0, 0, 0}, {2, 6, -4e-15}});
+    for (const Offset3DMode mode : {Offset3DMode::Round, Offset3DMode::Delta, Offset3DMode::Chamfer}) {
+        EXPECT_TRUE(offset3d(flat, -3, mode, 3).IsEmpty());
+        EXPECT_TRUE(offset3d(thin, -1, mode, 8).IsEmpty());
+        if (mode != Offset3DMode::Round) EXPECT_TRUE(offset3d(thin, 1, mode, 8).IsEmpty());
+        EXPECT_TRUE(offset3d(Manifold(), 1, mode, 8).IsEmpty());
+    }
+}
+
+TEST(BcovOffset3D, ASpeckHasNothingLeftWhenItShrinks) {
+    // The squares of its edges' lengths are below the smallest number.
+    for (const double a : {1e-12, 1e-150}) {
+        const Manifold cube = Manifold::Cube(vec3(a));
+        const Manifold notched = cube - Manifold::Cube(vec3(a / 2));
+        for (const Offset3DMode mode : {Offset3DMode::Round, Offset3DMode::Delta, Offset3DMode::Chamfer}) {
+            EXPECT_TRUE(offset3d(cube, -1, mode, 6).IsEmpty()) << a;
+            EXPECT_TRUE(offset3d(notched, -1, mode, 6).IsEmpty()) << a;
+        }
+    }
+}
+
+TEST(BcovOffset3D, ASliversLongMiterLeavesTheCubeBesideItWhole) {
+    // The sliver's edges are 1e-8 sharp and run out hundreds of thousands of
+    // units; the cube's own offset must still be in the result.
+    const Manifold cube = slab({3, 0, -1}, {5, 2, 1});
+    const Manifold got = offset3d(cube + tetra({0, 0, 0}, {2e-8, 0, 0}, {0, 4, 0}, {1, 1, 3}), 1.5, Offset3DMode::Delta, 3);
+    EXPECT_EQ(got.Status(), Manifold::Error::NoError);
+    EXPECT_LT((slab({1.5, -1.5, -2.5}, {6.5, 3.5, 2.5}) - got).Volume(), 0.01);
+}
+
 TEST(BcovOffset3D, ASolidThinnerThanTheOffsetIsGone) {
     // The second cube is 0.1 too thin to survive, the third survives by 1e-4.
     const Drawn d = draw("offset(delta=-1) { cube(10); translate([20,0,0]) cube(1.9); translate([30,0,0]) cube(2.0001); }");
@@ -766,4 +988,149 @@ TEST(BcovAlphaWrap, APointHasNoSizeToScaleTheDefaultsBy) {
     const Drawn d = draw("alpha_wrap(0.1, 0.5, points=[[1,2,3]]);");
     EXPECT_NEAR(d.volume, std::numbers::pi / 6, 0.05);
     EXPECT_NEAR(d.box.Center().x, 1, 0.02);
+}
+
+// ---- Shapes that round to nothing -----------------------------------------
+
+TEST(BcovExtrude, ATurnTooSmallToMoveAVertexDrawsNothing) {
+    const Drawn d = draw("rotate_extrude(angle=1e-20) translate([5,0]) square(10);");
+    EXPECT_EQ(d.solids, 0u);
+    EXPECT_TRUE(d.log.empty());
+}
+
+TEST(BcovExtrude, ProjectionLeavesOutBackgroundAndFlatChildren) {
+    // The % square is scenery and has no solid to project.
+    const Drawn d = draw("projection() { %square(5); cube(1); }");
+    EXPECT_NEAR(d.area2d, 1.0, 1e-9);
+}
+
+TEST(BcovLevelset, ASpeckTooSmallForTheBoxIsNothing) {
+    // Inside by 1e-14 of a cell at one corner sample only.
+    const Drawn d = draw("levelset([for(i=[0:2]) [for(j=[0:2]) [for(k=[0:2]) i+j+k==0 ? -1e-14 : 1]]],"
+                         " bounds=[[0,0,0],[1,1,1]]);");
+    EXPECT_EQ(d.solids, 0u);
+    EXPECT_TRUE(d.log.empty());
+}
+
+// ---- polyhedron() faces ---------------------------------------------------
+
+TEST(BcovPolyhedron, AFaceWithNoEarStillClosesTheSolid) {
+    // A tetrahedron whose faces reach the edge x = 0..10 through two middle
+    // points 2^-43 apart, one point once rounded to float. The face between
+    // them is so thin that no corner of it counts as an ear.
+    const Drawn d = draw("w = pow(2,-44);"
+                         "polyhedron([[0,1,0], [5,1-w,0], [10,1,0], [5,1+w,0], [5,-9,0], [5,1,10]],"
+                         " [[4,2,3,0], [5,0,1,2], [3,2,1,0], [5,4,0], [4,5,2]]);");
+    EXPECT_TRUE(d.log.empty());
+    EXPECT_EQ(d.solids, 1u);
+    EXPECT_NEAR(d.volume, 1000.0 / 6, 1e-6);
+}
+
+TEST(BcovPolyhedron, AFaceThatRunsAlongAnEdgeTwiceKeepsBothSidesOfIt) {
+    // Two tetrahedra touching along the edge 0-1, their faces in the plane
+    // z = 0 given as one face: 3 1 0, then 2 1 0.
+    const Drawn d = draw("polyhedron([[0,0,0], [10,0,0], [0,10,0], [0,-10,0], [1,1,-10], [1,-1,10]],"
+                         " [[3,1,0,2,1,0], [4,0,1], [4,1,2], [4,2,0], [5,0,1], [5,1,3], [5,3,0]]);");
+    EXPECT_TRUE(d.log.empty());
+    EXPECT_NEAR(d.volume, 2 * 1000.0 / 6, 1e-6);
+}
+
+TEST(BcovPolyhedron, ATriangleWithTwoSidesIsNotAnOpenSurface) {
+    // Closed and consistently wound, but no solid: neither complaint fits.
+    const Drawn d = draw("polyhedron([[0,0,0], [1,0,0], [0,1,0]], [[0,1,2], [0,2,1]]);");
+    EXPECT_TRUE(d.said("mesh is not a valid solid (1 duplicate face); drawing the object as a surface"));
+    EXPECT_FALSE(d.said("not closed"));
+    EXPECT_FALSE(d.said("not consistently wound"));
+}
+
+// ---- render_module() from C++ ---------------------------------------------
+
+TEST(BcovRenderModule, WithNoLookupScopeItSearchesTheContexts) {
+    const auto ast = parseSrc("module m(s) cube(s); echo(\"now\");");
+    const auto scope = oscad::buildScopes(ast);
+    std::vector<std::string> log;
+    Evaluator* self = nullptr;
+    Value found, lost;
+    // Geometry can only be measured while a script runs: ask from its echo().
+    Evaluator ev([&](const std::string& m) {
+        log.push_back(m);
+        if (m != "ECHO: \"now\"") return;
+        const auto call = [&](const oscad::Scope* in) {
+            EvalContext ctx = EvalContext::makeRoot(in);
+            return self->evalRenderModule({{std::nullopt, Value{SharedString("m")}}, {std::nullopt, Value{2.0}}}, ctx,
+                                          *ast.back());
+        };
+        found = call(scope.get());
+        lost = call(nullptr);
+    });
+    self = &ev;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_TRUE(isObject(found));
+    EXPECT_NEAR(std::get<double>(*objectFieldOrNull(found, "volume")), 8.0, 1e-9);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(lost));
+    EXPECT_TRUE(anyContains(log, "no user-defined module named 'm'"));
+}
+
+// ---- alpha_wrap(): input that lies exactly on the edge of a rule ----------
+
+TEST(BcovAlphaWrap, TrianglesWithAllThreeCornersInLineAddNothingToThePlateTheyLieIn) {
+    // Forty of them, their corners in every order, exactly in the plane.
+    const std::string slivers =
+        "[for(i=[0:39]) let(a=i%3, b=(i*5)%4, c=1+i%2, d=(i*3)%2+(i%5==0?1:0))"
+        " for(j=[[0,2,1],[1,0,2],[0,1,2]][i%3]) (U*(a+c*j)+V*(b+d*j))/8]";
+    for (const char* plate : {"U=[0.25,-0.375,1]; V=[0.875,-0.875,0.125];", "U=[0.5,-0.75,1]; V=[-1,0.25,0.625];",
+                              "U=[-0.5,0.875,0.25]; V=[0.75,1,-0.375];", "U=[1,0.125,-0.25]; V=[0.375,0.5,0.875];"}) {
+        const auto wrap = [&](const std::string& points, const std::string& faces) {
+            return draw(plate + std::string("alpha_wrap(0.3, 0.05) polyhedron(concat([[0,0,0], U, U+V, V], ") + points +
+                        "), concat([[0,1,2], [0,2,3]], " + faces + "));");
+        };
+        const Drawn bare = wrap("[]", "[]"), with = wrap(slivers, "[for(i=[0:39]) [4+3*i, 5+3*i, 6+3*i]]");
+        EXPECT_EQ(with.solids, 1u) << plate;
+        EXPECT_NEAR(with.volume, bare.volume, 1e-9) << plate;
+        EXPECT_GT(bare.volume, 0.04) << plate;
+    }
+}
+
+TEST(BcovAlphaWrap, ABallWhoseCentreIsJustAtTheOffsetStillGetsIn) {
+    // Two points 2*offset apart, give or take 1e-5: the balls that come up to
+    // the middle have centres within rounding of the offset distance.
+    for (const char* cloud :
+         {"H=10*(1+1e-6)/0.9996649438686944; D=[0.115,-0.652,0.749]; alpha_wrap(20, 10, points=[H*D,-H*D]);",
+          "H=10*(1+1e-6)/1.0000844964301765; D=[-0.877,0.456,0.152]; alpha_wrap(10, 10, points=[H*D,-H*D]);",
+          "H=10*(1+9e-6)/1.0006203076092348; D=[0.724,-0.364,-0.587]; alpha_wrap(20, 10, points=[H*D,-H*D]);",
+          "H=10*(1+6e-6)/1.0003169497714213; D=[-0.208,0.911,-0.357]; alpha_wrap(10, 10, points=[H*D,-H*D]);"}) {
+        const std::string src = cloud;
+        const Evaluated e = evalSrc(src);
+        ASSERT_EQ(e.bodies.size(), 1u) << src;
+        const manifold::Manifold& skin = *e.bodies[0].body;
+        ASSERT_EQ(skin.Status(), manifold::Manifold::Error::NoError) << src;
+        EXPECT_GT(skin.Volume(), 800) << src;
+        // Every corner of the skin is the offset away from the nearer point.
+        const Evaluated points = evalSrc(src.substr(0, src.find("alpha_wrap")) +
+                                         "for(s=[1,-1]) translate(s*H*D) cube(1e-3, center=true);");
+        manifold::vec3 at[2];
+        for (int i = 0; i < 2; ++i) {
+            const manifold::Box b = points.bodies[points.bodies.size() - 2 + i].body->BoundingBox();
+            at[i] = b.Center();
+        }
+        const manifold::MeshGL64 mesh = skin.GetMeshGL64();
+        for (size_t v = 0; v < mesh.vertProperties.size(); v += mesh.numProp) {
+            const manifold::vec3 p(mesh.vertProperties[v], mesh.vertProperties[v + 1], mesh.vertProperties[v + 2]);
+            EXPECT_NEAR(std::min(manifold::la::length(p - at[0]), manifold::la::length(p - at[1])), 10, 1e-3) << src;
+        }
+    }
+}
+
+TEST(BcovAlphaWrap, TwoPointsTheOffsetApartFromTheMiddleMakeOneSolid) {
+    for (const char* h : {"10*(1-56e-6)", "10", "10*(1+49e-6)"}) {
+        const Drawn d = draw(std::string("H=") + h + "; alpha_wrap(3, 10, points=[[-H,0,0],[H,0,0]]);");
+        EXPECT_EQ(d.solids, 1u) << h;
+        EXPECT_TRUE(d.log.empty()) << h;
+        // Under two balls of radius 10, and most of them.
+        EXPECT_GT(d.volume, 7600) << h;
+        EXPECT_LT(d.volume, 8378) << h;
+        EXPECT_NEAR(d.box.max.x, 20, 0.5) << h;
+        EXPECT_NEAR(d.box.min.x, -20, 0.5) << h;
+    }
 }

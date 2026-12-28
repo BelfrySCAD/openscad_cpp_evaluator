@@ -3,6 +3,7 @@
 
 #include "builtins.hpp"   // builtinDxfDim/builtinDxfCross
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/dispatch.hpp"
 #include "openscad_cpp_evaluator/eval_error.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
@@ -31,16 +32,6 @@ namespace oscadeval {
 namespace {
 
 // -- shared helpers -----------------------------------------------------
-
-bool isBoolOrListContainsBool(const Value& v) {
-    if (std::holds_alternative<bool>(v)) return true;
-    if (const ListPtr* l = std::get_if<ListPtr>(&v); l && *l) {
-        for (const Value& item : (*l)->items) {
-            if (std::holds_alternative<bool>(item)) return true;
-        }
-    }
-    return false;
-}
 
 std::optional<std::vector<double>> allNumericList(const Value& v) {
     const ListPtr* l = std::get_if<ListPtr>(&v);
@@ -168,8 +159,7 @@ double atan2Degrees(double y, double x) {
 
 // utf8Encode lives in utf8.cpp -- the string-literal escape decoder
 // (\uXXXX) needs it too.
-uint32_t utf8DecodeFirst(const std::string& s) {
-    if (s.empty()) return 0;
+uint32_t utf8DecodeFirst(const std::string& s) {  // of a non-empty string
     const auto b = [&](size_t i) { return static_cast<unsigned char>(s[i]); };
     const unsigned char c0 = b(0);
     if (c0 < 0x80) return c0;
@@ -196,26 +186,16 @@ bool utf8IsValid(const std::string& s) {
 
 // -- min/max/pow ----------------------------------------------------------
 
+// One non-empty list of numbers, or one or more numbers: checkMinMax has refused
+// everything else.
 Value builtinMinMax(const CallArgs& args, bool wantMax) {
-    const std::vector<Value> positional = allPositional(args);
-    if (positional.size() == 1) {
-        if (isBoolOrListContainsBool(positional[0])) return Value{};
-        if (const auto nums = allNumericList(positional[0])) {
-            if (nums->empty()) return Value{};
-            return Value{wantMax ? *std::max_element(nums->begin(), nums->end())
-                                  : *std::min_element(nums->begin(), nums->end())};
-        }
-        const double* d = std::get_if<double>(&positional[0]);
-        return d ? Value{*d} : Value{};
-    }
-    if (positional.empty()) return Value{};
     std::vector<double> nums;
-    nums.reserve(positional.size());
-    for (const Value& v : positional) {
-        if (isBoolOrListContainsBool(v)) return Value{};
-        const double* d = std::get_if<double>(&v);
-        if (!d) return Value{}; // any list among multiple scalar args -> undef
-        nums.push_back(*d);
+    if (auto list = allNumericList(positionalAt(args, 0))) {
+        nums = std::move(*list);
+    } else {
+        const size_t count = positionalCount(args);
+        nums.reserve(count);
+        for (size_t i = 0; i < count; ++i) nums.push_back(std::get<double>(positionalAt(args, i)));
     }
     return Value{wantMax ? *std::max_element(nums.begin(), nums.end()) : *std::min_element(nums.begin(), nums.end())};
 }
@@ -467,7 +447,7 @@ Value builtinLinearSolve(Evaluator& ev, const Value& aArg, const Value& bArg, bo
 
     double det = 1.0;
     bool singular = false;
-    for (size_t col = 0; col < n && !singular; ++col) {
+    for (size_t col = 0; col < n; ++col) {
         size_t pivot = col;
         for (size_t r = col + 1; r < n; ++r) {
             if (std::abs(lu[r * n + col]) > std::abs(lu[pivot * n + col])) pivot = r;
@@ -601,23 +581,18 @@ Value builtinRands(Evaluator& ev, double minv, double maxv, double count, const 
 // search(match_value, string_or_vector, num_returns_per_match = 1,
 // index_col_num = 0).
 Value builtinSearch(const CallArgs& args, Evaluator& ev, const oscad::Position* pos) {
-    const auto argAt = [&](int i, const char* name) -> Value {
-        if (const Value* v = args.findNamed(name)) return *v;
-        if (const Value* v = args.findPositional(i)) return *v;
-        return Value{};
-    };
     // A count or column: whole, never negative, and 0 for a non-number.
-    const auto wholeArg = [&](int i, const char* name, size_t fallback) -> size_t {
-        if (!args.findNamed(name) && !args.findPositional(i)) return fallback;
-        const Value v = argAt(i, name);
-        const double* d = std::get_if<double>(&v);
+    const auto wholeArg = [&](int i, size_t fallback) -> size_t {
+        const Value* v = args.findPositional(i);
+        if (!v) return fallback;
+        const double* d = std::get_if<double>(v);
         if (!d || std::isnan(*d) || *d <= 0) return 0;
         return *d >= 9e18 ? std::numeric_limits<size_t>::max() : static_cast<size_t>(*d);
     };
-    const Value needle = argAt(0, "match_value");
-    const Value haystack = argAt(1, "string_or_vector");
-    const size_t wanted = wholeArg(2, "num_returns_per_match", 1);  // 0: every match
-    const size_t column = wholeArg(3, "index_col_num", 0);
+    const Value& needle = positionalAt(args, 0);
+    const Value& haystack = positionalAt(args, 1);
+    const size_t wanted = wholeArg(2, 1);  // 0: every match
+    const size_t column = wholeArg(3, 0);
 
     static const ListPtr kNoEntries = makeList({});
     const ListPtr* hayList = std::get_if<ListPtr>(&haystack);
@@ -862,7 +837,7 @@ Value builtinFragments(Evaluator& ev, const CallArgs& args, const EvalContext& c
     const oscad::Position* where = &node.position();
     // From the call's own argument list, which keeps call order: whether
     // `r=` overrides a positional radius depends on which came first.
-    if (node.kind() == oscad::NodeKind::PrimaryCall) {
+    if (OSCAD_ALWAYS(node.kind() == oscad::NodeKind::PrimaryCall)) {  // the call being evaluated
         static const std::vector<std::string> kParams{"r", "d"};
         warnUnexpectedArgs(ev, kParams, static_cast<const oscad::PrimaryCall&>(node).arguments);
     }
@@ -1105,8 +1080,8 @@ struct ArgReq {
 };
 
 struct BuiltinCheck {
-    int minArgs;            // -1 disables the arity check entirely
-    int maxArgs;            // -1 = unbounded
+    int minArgs;
+    int maxArgs;
     const char* arityText;  // free-form, e.g. "1", "3 or 4", "between 2 and 4"
     std::vector<ArgReq> types;
 };
@@ -1214,7 +1189,7 @@ bool checkBuiltinArgs(Evaluator& ev, const std::string& name, BuiltinFnId id, co
 
     const size_t nPos = positionalCount(args);
     const size_t count = nPos + args.named.size();
-    if (c.arityText && (static_cast<int>(count) < c.minArgs || (c.maxArgs >= 0 && static_cast<int>(count) > c.maxArgs))) {
+    if (static_cast<int>(count) < c.minArgs || static_cast<int>(count) > c.maxArgs) {
         warnArity(ev, name, c.arityText, count, pos);
         return false;
     }
@@ -1250,10 +1225,6 @@ Value evalBuiltinFunction(Evaluator& ev, const std::string& name, const CallArgs
 
 Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vector<std::string>* declaredParams,
                                    const std::string& name, const CallArgs& args, const oscad::ASTNode& node) {
-    // Not one of the names this function handles (e.g. "object", routed
-    // elsewhere before reaching here) -- mirrors the old chain's fallthrough.
-    if (id == BuiltinFnId::None) return Value{};
-
     // Only textmetrics/fontmetrics have an entry -- every other builtin
     // function reads its arguments positionally in OpenSCAD and warns about
     // nothing. See builtinParamNames (registry.cpp).
@@ -1277,7 +1248,7 @@ Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vect
     const bool byName = declaredParams || id == BuiltinFnId::DxfDim || id == BuiltinFnId::DxfCross;
     if (byName || args.named.empty()) return evalBuiltinFunctionInOrder(ev, id, name, args, node);
     CallArgs ordered;
-    if (node.kind() == oscad::NodeKind::PrimaryCall) {
+    if (OSCAD_ALWAYS(node.kind() == oscad::NodeKind::PrimaryCall)) {  // the call being evaluated
         int k = 0, out = 0;
         for (const auto& a : static_cast<const oscad::PrimaryCall&>(node).arguments) {
             const Value* v = nullptr;
@@ -1287,7 +1258,8 @@ Value evalBuiltinFunctionResolved(Evaluator& ev, BuiltinFnId id, const std::vect
                 // A $-name too: max([3,4], $fn=3) is max([3,4], 3) upstream.
                 v = args.findNamed(static_cast<const oscad::NamedArgument&>(*a).name->name);
             }
-            ordered.setPositional(out++, v ? *v : Value{});
+            // `args` was built from these same arguments.
+            if (OSCAD_ALWAYS(v)) ordered.setPositional(out++, *v);
         }
     }
     return evalBuiltinFunctionInOrder(ev, id, name, ordered, node);
@@ -1301,7 +1273,7 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
     if (!checkBuiltinArgs(ev, name, id, args, &node.position())) return Value{};
 
     switch (id) {
-        case BuiltinFnId::None: return Value{}; // unreachable: handled above
+        default: return Value{};  // None: a name this function does not handle, such as "object"
         case BuiltinFnId::TextMetrics: return builtinTextmetrics(ev, args, &node.position());
         case BuiltinFnId::FontMetrics: return builtinFontmetrics(ev, args, &node.position());
         case BuiltinFnId::Abs: return Value{std::fabs(toDoubleLenient(getArg(args, 0, "x", Value{})))};
@@ -1413,8 +1385,8 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             if (const ListPtr* l = std::get_if<ListPtr>(&x); l && *l) return Value{static_cast<double>((*l)->items.size())};
             // Characters, not bytes: the reference reports len("aé—z") as 4.
             if (const SharedString* s = std::get_if<SharedString>(&x)) return Value{static_cast<double>(utf8Length(*s))};
-            if (const ObjectPtr* o = std::get_if<ObjectPtr>(&x); o && *o) return Value{static_cast<double>((*o)->items.size())};
-            return Value{};
+            const ObjectPtr* o = std::get_if<ObjectPtr>(&x);  // or a null list
+            return o && *o ? Value{static_cast<double>((*o)->items.size())} : Value{};
         }
         case BuiltinFnId::Str: {
             std::string out;
@@ -1460,14 +1432,13 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             return Value{out};
         }
         case BuiltinFnId::Ord: {
-            const Value s = getArg(args, 0, "s", Value{});
-            const SharedString* str = std::get_if<SharedString>(&s);
-            if (!str || str->empty()) return Value{};
-            if (!utf8IsValid(*str)) {
-                ev.warn("ord() argument '" + str->str() + "' is not a valid utf8 string", &node.position());
+            const SharedString& s = std::get<SharedString>(positionalAt(args, 0));
+            if (s.empty()) return Value{};
+            if (!utf8IsValid(s)) {
+                ev.warn("ord() argument '" + s.str() + "' is not a valid utf8 string", &node.position());
                 return Value{};
             }
-            return Value{static_cast<double>(utf8DecodeFirst(*str))};
+            return Value{static_cast<double>(utf8DecodeFirst(s))};
         }
         case BuiltinFnId::IsUndef: return Value{std::holds_alternative<std::monostate>(getArg(args, 0, "x", Value{}))};
         case BuiltinFnId::IsNum: {
@@ -1498,16 +1469,9 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
         case BuiltinFnId::Search: return builtinSearch(args, ev, &node.position());
         case BuiltinFnId::Lookup: return builtinLookup(ev, args, &node.position());
         case BuiltinFnId::HasKey: {
-            const Value objArg = getArg(args, 0, "object", Value{});
-            const ObjectPtr* obj = std::get_if<ObjectPtr>(&objArg);
-            if (!obj || !*obj) return Value{};
-            const Value keyArg = getArg(args, 1, "key", Value{});
-            // A non-string key is an argument-conversion failure in the
-            // reference (expected string), so it is undef -- not the "no,
-            // that key isn't present" false this used to answer.
-            const SharedString* key = std::get_if<SharedString>(&keyArg);
-            if (!key) return Value{};
-            return Value{(*obj)->find(*key) != nullptr};
+            const ObjectPtr& obj = std::get<ObjectPtr>(positionalAt(args, 0));
+            if (!obj) return Value{};
+            return Value{obj->find(std::get<SharedString>(positionalAt(args, 1))) != nullptr};
         }
         // The OpenSCAD release we track. version_num() is that same
         // year/month/day folded as y * 10000 + m * 100 + d, exactly like the
@@ -1577,7 +1541,6 @@ Value evalBuiltinFunctionInOrder(Evaluator& ev, BuiltinFnId id, const std::strin
             return r;
         }
     }
-    return Value{}; // unreachable: every BuiltinFnId has a case above
 }
 
 // OpenSCAD's degree trig, for the transforms and SVG import. See builtins.hpp.

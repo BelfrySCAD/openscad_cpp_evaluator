@@ -2,6 +2,7 @@
 #include "builtins.hpp"
 #include "../../third_party/libtess2/Include/tesselator.h"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/segments.hpp"
@@ -43,7 +44,6 @@ bool isUndef(const Value& v) { return std::holds_alternative<std::monostate>(v);
 template <typename M>
 bool isDrawableFailure(const manifold::Manifold& body, const M& mesh) {
     if (body.Status() != manifold::Manifold::Error::NotManifold) return false;
-    if (mesh.triVerts.empty()) return false;
     return std::all_of(mesh.vertProperties.begin(), mesh.vertProperties.end(),
                         // It is drawn in floats; converting a double too large
                         // for one is undefined, and differed by compiler.
@@ -108,10 +108,10 @@ BoundaryEdges findBoundaryEdges(const M& mesh) {
 // echo() uses, so a coordinate can be pasted straight back into a script.
 template <typename M>
 std::string describeEdge(const M& mesh, std::pair<uint32_t, uint32_t> edge) {
-    const size_t stride = mesh.numProp > 0 ? static_cast<size_t>(mesh.numProp) : 3;
     auto point = [&](uint32_t v) {
-        const size_t base = static_cast<size_t>(v) * stride;
-        if (base + 2 >= mesh.vertProperties.size()) return std::string("?");
+        const size_t base = static_cast<size_t>(v) * 3;
+        // resolvePolyhedron() has dropped every face naming a vertex there is not.
+        if (OSCAD_NEVER(base + 2 >= mesh.vertProperties.size())) return std::string("?");
         return "[" + formatNumber(static_cast<double>(mesh.vertProperties[base])) + ", " +
                formatNumber(static_cast<double>(mesh.vertProperties[base + 1])) + ", " +
                formatNumber(static_cast<double>(mesh.vertProperties[base + 2])) + "]";
@@ -638,14 +638,15 @@ namespace {
 // with thousand-sided faces.
 void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vector<size_t>& loop,
                  std::vector<uint32_t>& out) {
-    // Only ever called with four or more points: triangulateFace has
-    // already returned for anything less.
+    // Only ever called with four or more points, no two in a row the same:
+    // triangulateFace has already returned for anything less and dropped
+    // the repeats.
     const size_t n = loop.size();
 
     // Winding is reversed on the way out throughout: OpenSCAD's faces are
     // clockwise seen from outside, Manifold wants counter-clockwise.
     auto emit = [&out](size_t a, size_t b, size_t c) {
-        if (a == b || b == c || a == c) return;
+        if (a == b || a == c) return;
         out.push_back(static_cast<uint32_t>(a));
         out.push_back(static_cast<uint32_t>(c));
         out.push_back(static_cast<uint32_t>(b));
@@ -668,8 +669,9 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
     }
     for (double& c : nrm) c /= len;
 
-    // Any two axes spanning the plane will do; take the world axis least
-    // aligned with the normal so the projection never collapses.
+    // Any two axes spanning the plane will do; take the world axis after the
+    // one most aligned with the normal, which is 45 degrees or more off it,
+    // so the projection never collapses.
     const size_t drop = (std::abs(nrm[0]) > std::abs(nrm[1]))
                             ? ((std::abs(nrm[0]) > std::abs(nrm[2])) ? 0 : 2)
                             : ((std::abs(nrm[1]) > std::abs(nrm[2])) ? 1 : 2);
@@ -678,10 +680,6 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
     std::array<double, 3> u = {axis[1] * nrm[2] - axis[2] * nrm[1], axis[2] * nrm[0] - axis[0] * nrm[2],
                                 axis[0] * nrm[1] - axis[1] * nrm[0]};
     const double ulen = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-    if (!(ulen > 1e-12)) {
-        for (size_t i = 1; i + 1 < n; ++i) emit(loop[0], loop[i], loop[i + 1]);
-        return;
-    }
     for (double& c : u) c /= ulen;
     const std::array<double, 3> w = {nrm[1] * u[2] - nrm[2] * u[1], nrm[2] * u[0] - nrm[0] * u[2],
                                       nrm[0] * u[1] - nrm[1] * u[0]};
@@ -736,11 +734,10 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
         const double sides = e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2] +
                               e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2] +
                               e3[0] * e3[0] + e3[1] * e3[1] + e3[2] * e3[2];
-        return sides > 1e-18 ? area / sides : 0.0;
+        return area / sides;   // only asked of corners that turn, so not 0/0
     };
 
-    size_t guard = 0;
-    while (idx.size() > 3 && guard++ < n * n) {
+    while (idx.size() > 3) {
         size_t bestAt = idx.size();
         double bestScore = -1.0;
         for (size_t i = 0; i < idx.size(); ++i) {
@@ -818,7 +815,7 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
     ma.memfree = [](void*, void* ptr) { std::free(ptr); };
     ma.extraVertices = 256;
     TESStesselator* tess = tessNewTess(&ma);
-    if (!tess) {
+    if (OSCAD_NEVER(!tess)) {   // only out of memory
         earClipFace(verts, loop, out);
         return;
     }
@@ -831,8 +828,9 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
     tessAddContour(tess, 3, contour.data(), sizeof(TESSreal) * 3, static_cast<int>(n));
 
     std::vector<std::array<size_t, 3>> tris;
+    // False only out of memory.
     bool whole = tessTesselate(tess, TESS_WINDING_ODD, TESS_CONSTRAINED_DELAUNAY_TRIANGLES, 3, 3, nullptr) != 0;
-    if (whole) {
+    if (OSCAD_ALWAYS(whole)) {
         // The face's directed edges. A triangle running one of them
         // backwards is flipped, as OpenSCAD flips it; every edge must end up
         // used exactly once, or the face was not covered and the ear clipper
@@ -842,7 +840,7 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
         const TESSindex* vindices = tessGetVertexIndices(tess);
         const TESSindex* elements = tessGetElements(tess);
         const int count = tessGetElementCount(tess);
-        for (int t = 0; t < count && whole; ++t) {
+        for (int t = 0; t < count; ++t) {
             std::array<size_t, 3> tri{};
             bool undef = false;
             for (int k = 0; k < 3; ++k) {
@@ -854,8 +852,8 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
             bool reverse = false;
             for (int k = 0; k < 3; ++k) {
                 const std::pair<size_t, size_t> e{tri[k], tri[(k + 1) % 3]};
-                if (edges.count(e) && edges[e] > 0) { reverse = false; break; }
-                if (edges.count({e.second, e.first}) && edges[{e.second, e.first}] > 0) reverse = true;
+                if (edges.count(e)) { reverse = false; break; }
+                if (edges.count({e.second, e.first})) reverse = true;
             }
             if (reverse) std::swap(tri[1], tri[2]);
             for (int k = 0; k < 3; ++k) {
@@ -969,15 +967,14 @@ CSGParams resolvePolyhedron(Evaluator& ev, const oscad::ModularCall& node, EvalC
     // is left alone. (Two points cannot describe a polyhedron anyway, so
     // nothing legitimate is being taken over.)
     if (isUndef(facesArg)) {
-        if (const ListPtr* outer = std::get_if<ListPtr>(&pointsArg); outer && *outer &&
-            (*outer)->items.size() == 2) {
+        if (const ListPtr* outer = std::get_if<ListPtr>(&pointsArg); outer && (*outer)->items.size() == 2) {
             const ListPtr* maybeVerts = std::get_if<ListPtr>(&(*outer)->items[0]);
             const ListPtr* maybeFaces = std::get_if<ListPtr>(&(*outer)->items[1]);
             const bool facesAreLists =
-                maybeFaces && *maybeFaces && !(*maybeFaces)->items.empty() &&
+                maybeFaces && !(*maybeFaces)->items.empty() &&
                 std::holds_alternative<ListPtr>((*maybeFaces)->items[0]);
             const bool vertsArePoints =
-                maybeVerts && *maybeVerts && !(*maybeVerts)->items.empty() &&
+                maybeVerts && !(*maybeVerts)->items.empty() &&
                 std::holds_alternative<ListPtr>((*maybeVerts)->items[0]);
             if (facesAreLists && vertsArePoints) {
                 // Copy before assigning: both borrow into pointsArg's list.
@@ -1019,8 +1016,7 @@ CSGParams resolvePolyhedron(Evaluator& ev, const oscad::ModularCall& node, EvalC
     // way -- which means the welded triangles can be derived afterwards by
     // remapping, rather than triangulating twice.
     std::vector<uint32_t> rawTris;
-    for (const std::vector<size_t>& face : faces)
-        if (face.size() >= 3) triangulateFace(rawVerts, face, rawTris);
+    for (const std::vector<size_t>& face : faces) triangulateFace(rawVerts, face, rawTris);
 
     std::vector<uint32_t> weldedTris;
     weldedTris.reserve(rawTris.size());
@@ -1117,15 +1113,13 @@ std::vector<ColoredBody> generatePolyhedron(Evaluator& ev, const CSGParams& para
             std::string what;
             if (open.count) {
                 what = "mesh is not closed -- " + std::to_string(open.count) + " boundary edge(s)" +
-                       (open.first ? ", first at " + describeEdge(mesh, *open.first) : std::string());
+                       ", first at " + describeEdge(mesh, *open.first);
             } else if (open.misoriented) {
                 // Closed, but some faces wound backwards: "not closed -- 0
                 // boundary edge(s)" contradicted itself (BelfrySCAD #566).
                 what = "faces are not consistently wound -- " + std::to_string(open.misoriented) +
-                       " edge(s) run the same way by both faces sharing them" +
-                       (open.firstMisoriented ? ", first at " + describeEdge(mesh, *open.firstMisoriented)
-                                              : std::string()) +
-                       "; reverse the point order of the faces on one side of it";
+                       " edge(s) run the same way by both faces sharing them, first at " +
+                       describeEdge(mesh, *open.firstMisoriented) + "; reverse the point order of the faces on one side of it";
             } else {
                 what = "mesh is not a valid solid (" + checkMesh(mesh).summary() + ")";
             }

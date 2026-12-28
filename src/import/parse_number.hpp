@@ -11,7 +11,8 @@
 namespace oscadeval {
 
 // All of `s` must be a number, as strtod reads one ("inf" and "nan" too),
-// and one a normal double can hold: 1e999 and 1e-400 are not.
+// and one a normal double can hold: 1e999 and 1e-400 are not. (Nor is a
+// subnormal in hex, which OpenSCAD does read.)
 inline bool parseNumber(const std::string& s, double& out) {
     if (s.empty()) return false;
     char* end = nullptr;

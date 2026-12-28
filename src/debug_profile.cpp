@@ -23,13 +23,12 @@ std::optional<std::vector<std::pair<std::string, int>>> childStatementPositions(
                                                                                  const EvalContext& ctx) {
     if (node.kind() != oscad::NodeKind::ModularCall) return std::nullopt;
     const auto& call = static_cast<const oscad::ModularCall&>(node);
-    if (call.name && !call.receiver && call.name->name == "children") {
-        if (!ctx.childrenNodes || ctx.childrenNodes->empty()) return std::nullopt;
+    if (!call.receiver && call.name->name == "children") {
+        if (ctx.childrenNodes->empty()) return std::nullopt;
         std::vector<std::pair<std::string, int>> forwarded;
         for (const oscad::ASTNode* c : *ctx.childrenNodes) {
-            if (c) forwarded.emplace_back(c->position().origin, c->position().line);
+            forwarded.emplace_back(c->position().origin, c->position().line);
         }
-        if (forwarded.empty()) return std::nullopt;
         // Every forwarded child, even when an index argument (children(0),
         // children([1:2])) will run only some: a position that is never
         // reached can never be stopped at, so the extra targets are inert.
@@ -37,10 +36,7 @@ std::optional<std::vector<std::pair<std::string, int>>> childStatementPositions(
     }
     std::vector<std::pair<std::string, int>> positions;
     for (const auto& c : call.children) {
-        if (c->kind() == oscad::NodeKind::Assignment || c->kind() == oscad::NodeKind::ModuleDeclaration ||
-            c->kind() == oscad::NodeKind::FunctionDeclaration) {
-            continue;
-        }
+        if (c->kind() == oscad::NodeKind::Assignment) continue;  // a child block holds no declarations
         positions.emplace_back(c->position().origin, c->position().line);
     }
     if (positions.empty()) return std::nullopt;
@@ -59,7 +55,7 @@ DebugFrame Evaluator::buildDebugFrame(const EvalContext* ctx, bool includeOuter)
         frame.dynNames.push_back(k);
     }
     for (const auto& [k, v] : ctx->dyn->items()) {
-        if (!k.empty() && k[0] == '$') frame.localScope[k] = v;
+        if (k[0] == '$') frame.localScope[k] = v;
     }
     // outerScope: top-level script variables not shadowed by this frame's
     // locals -- only for the innermost (paused) frame, matching the
@@ -83,7 +79,7 @@ void forEachLiveSlot(const VmFrame& f, Fn&& fn) {
     const CompiledChunk& c = *f.chunk;
     if (f.code != c.bodyCode.data()) return; // a default's code: no ranges
     const int pc = static_cast<int>(f.pc);
-    for (size_t i = 0; i < c.slotRanges.size() && i < f.slots.size(); ++i) {
+    for (size_t i = 0; i < c.slotRanges.size(); ++i) {
         const CompiledChunk::SlotRange& r = c.slotRanges[i];
         if (r.start >= 0 && pc >= r.start && pc < r.end) fn(i);
     }
@@ -263,8 +259,8 @@ int Evaluator::profilePathEnter(const std::string& kind, const std::string& name
     node.callOrigin = callOrigin;
     node.callLine = callLine;
     node.callColumn = callColumn;
-    node.declOrigin = declPos ? declPos->origin : "";
-    node.declLine = declPos ? declPos->line : 0;
+    node.declOrigin = declPos->origin;
+    node.declLine = declPos->line;
     const int idx = static_cast<int>(profilePaths_.size());
     profilePaths_.push_back(std::move(node));
     profilePaths_[static_cast<size_t>(parent)].children.push_back(idx);
@@ -307,8 +303,8 @@ std::optional<Evaluator::ProfileHandle> Evaluator::profileEnter(const std::strin
         site.callOrigin = callOrigin;
         site.callLine = callLine;
         site.callColumn = callColumn;
-        site.declOrigin = declPos ? declPos->origin : "";
-        site.declLine = declPos ? declPos->line : 0;
+        site.declOrigin = declPos->origin;
+        site.declLine = declPos->line;
         it = profileSites_.emplace(key, std::move(site)).first;
     }
     it->second.callCount += 1;
@@ -352,12 +348,12 @@ void Evaluator::profileRecordTailHop(const std::string& kind, const std::string&
         // in the middle of a tail chain, a case this port's profiler
         // doesn't try to distinguish further (see this function's own doc
         // comment on the wall-time lumping simplification).
-        site.callerName = callStack_.empty() ? "<toplevel>" : callStack_.back().name;
+        site.callerName = callStack_.back().name;
         site.callOrigin = callOrigin;
         site.callLine = callLine;
         site.callColumn = callColumn;
-        site.declOrigin = declPos ? declPos->origin : "";
-        site.declLine = declPos ? declPos->line : 0;
+        site.declOrigin = declPos->origin;
+        site.declLine = declPos->line;
         it = profileSites_.emplace(key, std::move(site)).first;
     }
     it->second.callCount += 1;
@@ -385,26 +381,24 @@ void Evaluator::profileExit(const ProfileHandle& handle) {
     // Same accounting, but attributed to this call's own node in the
     // calling-context tree rather than to the site aggregated over every
     // path that reached it.
-    if (handle.pathNode >= 0 && static_cast<size_t>(handle.pathNode) < profilePaths_.size()) {
-        // Self time only. Cumulative is DERIVED from the subtree once the
-        // run finishes (finalizeProfilePaths), not measured here.
-        //
-        // Measuring it per entry is wrong at a fold point: when a site
-        // recurses, every level lands on the same node, but only the
-        // outermost entry may add its elapsed (or nested time double-
-        // counts) -- while the calls made from every level still attach as
-        // that node's children. The node then reads smaller than the
-        // children under it. Found on a real model: a `_translate` entered
-        // 7 times via recursion showed 22.85ms with 90.09ms of children.
-        //
-        // Self time has no such problem: it is disjoint by construction
-        // (the child-time stack subtracts nested work), so summing it
-        // across every entry is exactly this node's own cost on this path,
-        // and cumulative built from it can never contradict the subtree.
-        ProfilePathNode& node = profilePaths_[static_cast<size_t>(handle.pathNode)];
-        node.selfTime += elapsed - childTime;
-        profileCurrentPath_ = handle.pathPrev;
-    }
+    // Self time only. Cumulative is DERIVED from the subtree once the
+    // run finishes (finalizeProfilePaths), not measured here.
+    //
+    // Measuring it per entry is wrong at a fold point: when a site
+    // recurses, every level lands on the same node, but only the
+    // outermost entry may add its elapsed (or nested time double-
+    // counts) -- while the calls made from every level still attach as
+    // that node's children. The node then reads smaller than the
+    // children under it. Found on a real model: a `_translate` entered
+    // 7 times via recursion showed 22.85ms with 90.09ms of children.
+    //
+    // Self time has no such problem: it is disjoint by construction
+    // (the child-time stack subtracts nested work), so summing it
+    // across every entry is exactly this node's own cost on this path,
+    // and cumulative built from it can never contradict the subtree.
+    ProfilePathNode& node = profilePaths_[static_cast<size_t>(handle.pathNode)];
+    node.selfTime += elapsed - childTime;
+    profileCurrentPath_ = handle.pathPrev;
 
     if (!profileChildTime_.empty()) profileChildTime_.back() += elapsed;
 }

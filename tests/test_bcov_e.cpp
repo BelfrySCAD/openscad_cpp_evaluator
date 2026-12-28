@@ -7,6 +7,7 @@
 #include "test_helpers.hpp"
 
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -164,6 +165,7 @@ TEST(BcovColoredBody, OnlyFourNumbersAreAColour) {
     EXPECT_EQ(valueToColor(list({Value{1.0}, Value{0.5}, Value{0.25}})), std::nullopt);
     EXPECT_EQ(valueToColor(list({Value{1.0}, Value{true}, Value{0.25}, Value{1.0}})), std::nullopt);
     EXPECT_EQ(valueToColor(Value{1.0}), std::nullopt);
+    EXPECT_EQ(valueToColor(Value{ListPtr{}}), std::nullopt);
 }
 
 TEST(BcovColoredBody, ABodyWithNoSolidIsEmptyAndValid) {
@@ -249,6 +251,31 @@ TEST(BcovUnionWelded, AZeroAreaFaceOnTheContactDoesNoHarm) {
         // Each loses the half square they share: 6 - 1/2, and 3/2 + sqrt(3)/2 - 1/2.
         EXPECT_NEAR(both.SurfaceArea(), 6.5 + std::sqrt(3) / 2, 1e-6);
     }
+}
+
+// A square of half-diagonal `r` that is `thickness` deep at its middle and nothing at its
+// edge, where its upper and lower faces cancel out.
+static manifold::Manifold lens(double x, double y, double z, double r, double thickness) {
+    return manifold::Manifold(mesh64({x + r, y, z, x, y + r, z, x - r, y, z, x, y - r, z, x, y, z + 1, x, y, z - 1},
+                                     {0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 1, 0, 5, 2, 1, 5, 3, 2, 5, 0, 3, 5}))
+        .Warp([=](manifold::vec3& p) { p.z = z + (p.z - z) * thickness / 2; });
+}
+
+TEST(BcovUnionWelded, ASheetWithNoThicknessLeavesASolidAsItWas) {
+    const manifold::Manifold cube = box(-1, -1, -2, 2, 2, 2);
+    ASSERT_FALSE(lens(0, 0, 0, 0.5, 0).IsEmpty());
+    for (const manifold::Manifold& both : {unionWelded({cube, lens(0, 0, 0, 0.5, 0)}), unionWelded({lens(0, 0, 0, 0.5, 0), cube})}) {
+        EXPECT_EQ(both.Status(), manifold::Manifold::Error::NoError);
+        EXPECT_NEAR(both.Volume(), 8, 1e-9);
+        EXPECT_NEAR(both.SurfaceArea(), 24, 1e-9);
+    }
+}
+
+TEST(BcovUnionWelded, SheetsInOnePlaneAreStillNothing) {
+    // The whole model has no height to divide into cells.
+    const manifold::Manifold both = unionWelded({lens(0, 0, 3, 1, 0), lens(0.5, 0, 3, 1, 0)});
+    EXPECT_EQ(both.Status(), manifold::Manifold::Error::NoError);
+    EXPECT_EQ(both.Volume(), 0);
 }
 
 // -- export ---------------------------------------------------------------
@@ -373,6 +400,24 @@ TEST(BcovExportSplit, ASheetWithNoThicknessIsNotAnObject) {
     EXPECT_EQ(thrown([&] { exported(".3mf", {bodies[1]}); }), "No geometry to export");
 }
 
+TEST(BcovExportSplit, SheetsThatJoinToNothingAreNotAnObject) {
+    // Two overlapping sheets, a hair thick or not at all: their union has no faces left.
+    for (const double thickness : {0.0, 2e-14}) {
+        ColoredBody twoTone = solid(lens(0, 0, 0, 1, thickness), kRed), plain = solid(lens(0.5, 0, 0, 1, thickness), kRed);
+        for (const char* name : {"", "part"}) {
+            if (*name) {
+                twoTone.exportName = plain.exportName = name;
+                twoTone.triColors = std::vector<Color>(twoTone.body->NumTri(), kRed);
+                twoTone.triColors->front() = kBlue;
+            }
+            const std::vector<ExportObject> out = splitBodiesForExport({twoTone, plain, solid(box(5, 5, 5, 1, 1, 1), kRed)});
+            ASSERT_EQ(out.size(), 1u) << name << thickness;
+            EXPECT_EQ(*std::min_element(out[0].verts.begin(), out[0].verts.end()), 5);
+            EXPECT_TRUE(splitBodiesForExport({twoTone, plain}).empty()) << name << thickness;
+        }
+    }
+}
+
 TEST(BcovExportSplit, ALaterBodyCanTakeAwayAWholeColour) {
     // The two-tone body's blue half is inside the later green block and its
     // red half is not, so what is left of it is plain red.
@@ -445,6 +490,82 @@ TEST(BcovExport2d, AnEmptyShapeAddsNothingToThePdf) {
     EXPECT_EQ(pdf({square, none}), pdf({square}));
 }
 
+TEST(BcovExport2d, AHullWithNoAreaIsWrittenAsWhatIsLeftOfIt) {
+    // Manifold's hull of fewer than three points is one contour with no points,
+    // and of points in a line one with the line's two ends.
+    const ColoredBody none = flat(manifold::CrossSection::Hull(manifold::SimplePolygon{{0, 0}, {1, 1}}));
+    const ColoredBody line = flat(manifold::CrossSection::Hull(manifold::SimplePolygon{{1, 2}, {3, 4}, {5, 6}}));
+    ASSERT_EQ(none.section->ToPolygons().at(0).size(), 0u);
+    ASSERT_EQ(line.section->ToPolygons().at(0).size(), 2u);
+    const ColoredBody square = flat(manifold::CrossSection::Square({10, 10}));
+    ExportOptions opts;
+    opts.pdf.addMetaData = false;
+    EXPECT_EQ(count(exported(".svg", {square, none}), "M "), 1u);
+    EXPECT_EQ(exported(".pdf", {square, none}, nullptr, opts), exported(".pdf", {square}, nullptr, opts));
+    EXPECT_EQ(exported(".dxf", {square, none}), exported(".dxf", {square}));
+    const std::string dxf = text(exported(".dxf", {square, line}));
+    EXPECT_NE(dxf.find("LWPOLYLINE\n"), std::string::npos);
+    EXPECT_NE(dxf.find("  0\nLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n"
+                       " 10\n1\n 20\n2\n 11\n5\n 21\n6\n"),
+              std::string::npos) << dxf;
+}
+
+TEST(BcovExport2d, ADxfCoordinateReadsBackAsTheSameNumber) {
+    // 0.1 + 0.2 needs all 17 digits.
+    const std::string dxf = text(exported(".dxf", {flat(manifold::CrossSection::Square({0.1 + 0.2, 1.5}))}));
+    EXPECT_NE(dxf.find(" 10\n0.30000000000000004\n 20\n1.5\n"), std::string::npos) << dxf;
+}
+
+TEST(BcovExport2d, AModelTooBigForThePaperSaysSo) {
+    std::vector<std::string> warnings;
+    const std::string pdf = exported(".pdf", {flat(manifold::CrossSection::Square({500, 10}))}, &warnings);
+    EXPECT_EQ(warnings, std::vector<std::string>{"geometry is larger than the printable area of the selected paper size; "
+                                                 "it is drawn anyway and will run off the page."});
+    EXPECT_EQ(pdf.rfind("%PDF-1.4", 0), 0u);
+}
+
+TEST(BcovExport2d, AGridSizeThatIsNoSizeMeansTwoMillimetres) {
+    const auto grid = [](double size) {
+        ExportPdfOptions opts;
+        opts.showGrid = true;
+        opts.gridSize = size;
+        opts.addMetaData = false;
+        return written(".pdf", [&](const std::string& p) { writePdf(p, {flat(manifold::CrossSection::Square({10, 10}))}, opts); });
+    };
+    const std::string two = grid(2);
+    EXPECT_NE(grid(5), two);
+    for (const double size : {0.0, 0.5, -3.0, std::nan("")}) EXPECT_EQ(grid(size), two) << size;
+}
+
+TEST(BcovExport, AFileReadsTheSameWhateverTheLocale) {
+    // Where the machine has a locale with a decimal comma: a file's numbers are not
+    // written for a person. Coordinates 1.5, and a page 595.2756 points wide.
+    const ColoredBody body = solid(box(0, 0, 0, 1.5, 1.5, 1.5)), section = flat(manifold::CrossSection::Square({1.5, 1.5}));
+    ExportOptions opts;
+    opts.pdf.addMetaData = false;
+    opts.asciiStl = true;
+    const std::vector<std::pair<const char*, ColoredBody>> files{
+        {".off", body}, {".stl", body}, {".obj", body}, {".ply", body}, {".pov", body}, {".wrl", body}, {".x3d", body},
+        {".amf", body}, {".3mf", body}, {".pdf", section}, {".svg", section}, {".dxf", section}};
+    const auto all = [&] {
+        std::vector<std::string> out;
+        for (const auto& [ext, b] : files) out.push_back(exported(ext, {b}, nullptr, opts));
+        return out;
+    };
+    struct Restore {
+        std::string was = std::setlocale(LC_NUMERIC, nullptr);
+        ~Restore() { std::setlocale(LC_NUMERIC, was.c_str()); }
+    } restore;
+    std::setlocale(LC_NUMERIC, "C");
+    const std::vector<std::string> plain = all();
+    EXPECT_NE(plain[0].find("1.5 1.5 1.5"), std::string::npos);
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "German_Germany.1252"}) {
+        if (!std::setlocale(LC_NUMERIC, name)) continue;
+        const std::vector<std::string> there = all();
+        for (size_t i = 0; i < files.size(); ++i) EXPECT_TRUE(there[i] == plain[i]) << files[i].first << " in " << name;
+    }
+}
+
 TEST(BcovExport2d, AStreamDeflateCannotShrinkIsWrittenRaw) {
     // Neither stroked nor filled: a few dozen characters of path and no more,
     // ended with `n`, which paints nothing.
@@ -486,6 +607,14 @@ TEST(BcovExportPov, AnObjectWithNoFacesIsNeitherWrittenNorMeasured) {
         return written(".pov", [&](const std::string& p) { writePov(p, objects); });
     };
     EXPECT_EQ(pov({object({100, 100, 100}, {}), tri}), pov({tri}));
+}
+
+TEST(BcovExportPov, ACoordinateReadsBackAsTheSameFloat) {
+    // This float needs all nine digits: with eight, 0.11862504, it is the one below.
+    const ExportObject tri = object({0.118625045f, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
+    ASSERT_NE(0.11862504f, 0.118625045f);
+    const std::string pov = written(".pov", [&](const std::string& p) { writePov(p, {tri}); });
+    EXPECT_NE(pov.find("<0.118625045, 0, 0>"), std::string::npos) << pov;
 }
 
 TEST(BcovExportPov, NumbersThatAreNotFiniteAreWrittenAsZero) {
@@ -590,6 +719,96 @@ TEST(BcovSliverStrip, ACornerInTwoCopiesBecomesOne) {
     EXPECT_EQ(report.restitched, 0u);
 }
 
+TEST(BcovMeshCheck, AFaceNamingAVertexThatDoesNotExistIsReported) {
+    // A whole tetrahedron and one face too many, naming the first vertex past the
+    // end or one far past it.
+    const manifold::MeshGL64 tetra = mesh64({0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2});
+    for (const uint64_t missing : {uint64_t{4}, uint64_t{1000000}, (uint64_t{1} << 32) + 1}) {
+        for (int corner = 0; corner < 3; ++corner) {
+            manifold::MeshGL64 mesh = tetra;
+            for (int i = 0; i < 3; ++i) mesh.triVerts.push_back(i == corner ? missing : static_cast<uint64_t>(i));
+            const MeshDiagnosis d = checkMesh(mesh);
+            EXPECT_EQ(d.summary(), "1 face naming a missing vertex") << missing << corner;
+            EXPECT_FALSE(d.manifold());
+            // Repair drops it; strip has no business with it and leaves it be.
+            MeshRepairReport repaired;
+            EXPECT_EQ(repairMesh(mesh, repaired).triVerts, tetra.triVerts);
+            EXPECT_EQ(repaired.summary(), "1 degenerate face dropped");
+            SliverStripReport stripped;
+            EXPECT_EQ(stripSlivers(mesh, stripped).triVerts.size(), 15u);
+            EXPECT_EQ(stripped.passes, 0u);
+        }
+    }
+}
+
+TEST(BcovMeshCheck, CopiesOfAVertexThatManifoldNamesAreOneVertex) {
+    // A cube with normals has three copies of each corner, one for each face there.
+    const manifold::Manifold cube = manifold::Manifold::Cube({1, 1, 1}).CalculateNormals(0);
+    manifold::MeshGL64 mesh = cube.GetMeshGL64();
+    ASSERT_EQ(mesh.NumVert(), 24u);
+    EXPECT_EQ(checkMesh(mesh).summary(), "");
+    EXPECT_EQ(checkMesh(cube.GetMeshGL()).summary(), "");
+    EXPECT_TRUE(checkExportBodies({solid(cube)}).empty());
+    // A hole is still a hole, and a copy of nothing is a missing vertex.
+    manifold::MeshGL64 open = mesh;
+    open.triVerts.resize(open.triVerts.size() - 3);
+    EXPECT_EQ(checkMesh(open).summary(), "3 boundary edges");
+    const uint64_t corner = mesh.mergeFromVert[0];
+    const size_t faces = static_cast<size_t>(std::count(mesh.triVerts.begin(), mesh.triVerts.end(), corner));
+    for (const uint64_t nowhere : {uint64_t{24}, uint64_t{1} << 40}) {
+        manifold::MeshGL64 lost = mesh;
+        lost.mergeToVert[0] = nowhere;
+        EXPECT_EQ(checkMesh(lost).missingVertexFaces, faces);
+    }
+    // One that names no vertex is no copy, nor is one whose other half is missing.
+    mesh.mergeFromVert.push_back(24);
+    mesh.mergeToVert.push_back(0);
+    mesh.mergeFromVert.push_back(mesh.mergeToVert[0]);
+    EXPECT_EQ(checkMesh(mesh).summary(), "");
+    mesh.triVerts[0] = 24;
+    EXPECT_EQ(checkMesh(mesh).missingVertexFaces, 1u);
+}
+
+TEST(BcovMeshCheck, AMeshWithNoRoomForAPositionHasNoVertices) {
+    // Fewer than three values a vertex cannot be read as positions two or one apart.
+    manifold::MeshGL64 mesh = mesh64({0, 0, 0, 1}, {0, 1, 3});
+    mesh.numProp = 1;
+    EXPECT_EQ(checkMesh(mesh).summary(), "1 face naming a missing vertex");
+}
+
+TEST(BcovMeshRepair, AHoleOfAnySizeIsClosed) {
+    // A cone without its base, whose rim has more than 100,000 edges.
+    const size_t rim = 100002;
+    std::vector<double> points;
+    std::vector<uint64_t> faces;
+    for (size_t i = 0; i < rim; ++i) {
+        const double a = 2 * std::acos(-1.0) * static_cast<double>(i) / rim;
+        points.insert(points.end(), {1000 * std::cos(a), 1000 * std::sin(a), 0});
+        faces.insert(faces.end(), {i, (i + 1) % rim, rim});
+    }
+    points.insert(points.end(), {0, 0, 1000});
+    const manifold::MeshGL64 cone = mesh64(points, faces);
+    ASSERT_EQ(checkMesh(cone).summary(), "100002 boundary edges");
+    MeshRepairReport report;
+    EXPECT_EQ(checkMesh(repairMesh(cone, report)).summary(), "");
+    EXPECT_EQ(report.summary(), "1 hole filled (100000 triangles)");
+}
+
+TEST(BcovMeshRepair, AHoleWithNoRimOfItsOwnIsReportedOpen) {
+    // A whole tetrahedron with a fin on its edge from 1 to 2: that edge has three
+    // faces, so the fin's other two edges are open and lead back to nothing.
+    std::vector<uint64_t> faces{0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2, 1, 2, 4};
+    const std::vector<double> points{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1};
+    MeshRepairReport report;
+    EXPECT_EQ(repairMesh(mesh64(points, faces), report).triVerts, faces);
+    EXPECT_EQ(report.summary(), "1 hole left open");
+    EXPECT_FALSE(report.didAnything());
+    // Without the face 0 3 2 there is a hole to fill as well.
+    faces.erase(faces.begin() + 9, faces.begin() + 12);
+    EXPECT_EQ(checkMesh(repairMesh(mesh64(points, faces), report)).summary(), "2 boundary edges, 1 non-manifold edge");
+    EXPECT_EQ(report.summary(), "1 hole filled (1 triangles), 1 hole left open");
+}
+
 TEST(BcovMeshRepair, AMeshOfNothingButDegenerateFacesComesOutEmpty) {
     MeshRepairReport report;
     const manifold::MeshGL64 out = repairMesh(mesh64({0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 1, 2}), report, 1e-6);
@@ -626,6 +845,20 @@ TEST(BcovCache, AnAnimationKeepsItsStillPartsAndForgetsTheRest) {
         if (frame == 2) size = cache->size();
         if (frame > 2) EXPECT_EQ(cache->size(), size);
     }
+}
+
+TEST(BcovCache, ANullListOrObjectIsKeyedAsAnEmptyOne) {
+    // Value is a public type, so a host can hand over a null; no script makes one.
+    const auto keyOf = [](Value v) {
+        CSGNode node;
+        node.kind = "cube";
+        node.params["size"] = std::move(v);
+        return cacheKey(node);
+    };
+    EXPECT_EQ(keyOf(Value{ListPtr{}}), keyOf(Value{makeList()}));
+    EXPECT_EQ(keyOf(Value{ObjectPtr{}}), keyOf(Value{std::make_shared<const ValueObject>()}));
+    EXPECT_NE(keyOf(Value{ListPtr{}}), keyOf(Value{ObjectPtr{}}));
+    EXPECT_EQ(keyOf(Value{ClosurePtr{}}), keyOf(Value{std::make_shared<const Closure>()}));
 }
 
 TEST(BcovCache, AFunctionAnywhereInAParameterKeepsANodeOut) {
@@ -798,6 +1031,96 @@ TEST(BcovGenerate, AShapeFirstBuiltToBeMeasuredBelongsToTheLineThatDrawsIt) {
     }
 }
 
+TEST(BcovGenerate, AShapeMeasuredTwiceIsAttributedToNoLine) {
+    // The second measurement comes from the cache, and is thrown away like the first.
+    Evaluated e = evalSrcWithCache("x = render() { sphere(5, $fn=8); };\n"
+                                   "y = render() { sphere(5, $fn=8); };\n"
+                                   "if (x.volume == y.volume && x.volume > 0) cube(1);\n",
+                                   std::make_shared<ManifoldCache>());
+    EXPECT_EQ(linesOf(e), std::vector<int>{3});
+    EXPECT_EQ(e.ev.idToNode.size(), 1u);
+}
+
+TEST(BcovGenerate, AStepWhoseOwnBodyLeftTheCacheStillExportsAsACall) {
+    // Two caches, one holding only what the whole model came to.
+    const std::string code = "linear_extrude(5) offset(r=1) square(10);";
+    auto all = std::make_shared<ManifoldCache>(), top = std::make_shared<ManifoldCache>();
+    const Evaluated first = evalSrcWithCache(code, all);
+    const std::string key = *first.tree[0]->cachedKey;
+    const auto entry = all->get(key);
+    ASSERT_TRUE(entry.has_value());
+    top->put(key, entry->bodies, entry->warnings, entry->attribution);
+    const Evaluated again = evalSrcWithCache(code, top);
+    EXPECT_EQ(again.ev.generatedNodeCount, 0);
+    const auto csg = [](const Evaluated& e) { return written(".csg", [&](const std::string& p) { writeCsg(p, e.tree); }); };
+    EXPECT_EQ(csg(again), csg(first));
+    EXPECT_NE(csg(first).find("offset("), std::string::npos);
+}
+
+TEST(BcovGenerate, ACachedCutKeepsItsColoursWhenOneOperandNeverTouchedIt) {
+    // The green cylinder is nowhere near the cut, so it has no face to colour.
+    const std::string code = "difference() {\n  color(\"red\") cube(10);\n  color(\"blue\") translate([5,5,5]) cube(10);\n"
+                             "  color(\"lime\") translate([50,0,0]) cylinder(r=1, h=1);\n}\n";
+    auto cache = std::make_shared<ManifoldCache>();
+    for (int render = 0; render < 2; ++render) {
+        const Evaluated e = evalSrcWithCache(code + "translate([30,0,0]) " + code, cache);
+        ASSERT_EQ(e.bodies.size(), 2u);
+        for (const ColoredBody& b : e.bodies) {
+            const auto areas = areasByColor(b);
+            EXPECT_EQ(areas.size(), 2u) << render;
+            EXPECT_NEAR(areas.at(kRed), 600 - 75, 1e-3) << render;
+            EXPECT_NEAR(areas.at(kBlue), 75, 1e-3) << render;
+        }
+    }
+}
+
+TEST(BcovGenerate, AReusedBodysFacesFallToTheLineThatReusedIt) {
+    // Without an attribution: the shape's own line, unless that is the one
+    // whose body was cached, or unknown, which are the reusing node's to claim.
+    const auto cache = std::make_shared<ManifoldCache>();
+    Evaluated e = evalSrcWithCache("cube(1);\nsphere(1);\ncylinder(1);\n", cache);
+    const oscad::ASTNode *producer = e.ast[0].get(), *inner = e.ast[1].get(), *reuser = e.ast[2].get();
+    CSGNode hit;
+    hit.node = reuser;
+    const auto restamped = [&](const CSGNode& at, const oscad::ASTNode* was, const std::vector<std::pair<uint32_t, uint32_t>>& attribution) {
+        // Two copies of one original, so one ID on two runs.
+        const manifold::Manifold cube = manifold::Manifold::Cube({1, 1, 1}).AsOriginal();
+        const uint32_t id = static_cast<uint32_t>(cube.OriginalID());
+        if (was) e.ev.idToNode[id] = was;
+        std::vector<std::pair<uint32_t, uint32_t>> named = attribution;
+        for (auto& a : named) a.first = id;
+        std::vector<ColoredBody> bodies{solid(cube + cube.Translate({5, 0, 0}))};
+        e.ev.restampCachedIds(bodies, at, producer, named);
+        const auto ids = bodies[0].body->GetMeshGL().runOriginalID;
+        EXPECT_EQ(ids.size(), 2u);
+        EXPECT_EQ(ids.front(), ids.back());
+        EXPECT_NEAR(bodies[0].body->Volume(), 2, 1e-9);
+        return e.ev.idToNode.at(ids.front());
+    };
+    EXPECT_EQ(restamped(hit, inner, {}), inner);
+    EXPECT_EQ(restamped(hit, producer, {}), reuser);
+    EXPECT_EQ(restamped(hit, nullptr, {}), reuser);
+    // In a numbered tree an attribution names a node by its place after the
+    // hit's; one past the end of the tree names none.
+    const CSGNode& first = *e.tree[0];
+    ASSERT_EQ(first.preorder, 0u);
+    EXPECT_EQ(restamped(first, inner, {{0, 2}}), e.tree[2]->node);
+    EXPECT_EQ(restamped(first, inner, {{0, 1000}}), inner);
+    EXPECT_EQ(restamped(first, inner, {}), inner);
+}
+
+TEST(BcovGenerate, AShapeMadeOutsideAnyNodeHasNoMinter) {
+    auto ast = parseSrc("cube(1);");
+    Evaluator ev({}, nullptr, std::make_shared<ManifoldCache>());
+    const ColoredBody made = ev.tagGenerated(manifold::Manifold::Cube({1, 1, 1}).AsOriginal(), *ast[0], Value{});
+    const uint32_t id = static_cast<uint32_t>(made.body->OriginalID());
+    EXPECT_EQ(ev.idToNode.at(id), ast[0].get());
+    EXPECT_TRUE(ev.idToMinter_.empty());
+    const CSGNode node;
+    ev.noteMinted(id, &node);
+    EXPECT_EQ(ev.idToMinter_.at(id), &node);
+}
+
 // -- csg_resolve ----------------------------------------------------------
 
 TEST(BcovResolve, TheRootModifierKeepsAHighlightInsideIt) {
@@ -910,6 +1233,28 @@ TEST(BcovExportCsg, ACornerKeptOncePerFaceIsOnePoint) {
     const std::string points = text.substr(0, text.find("faces"));
     EXPECT_EQ(count(points, "["), 8u + 1) << text;
     EXPECT_NEAR(volumeOf(text), 8, 1e-6);
+}
+
+TEST(BcovExportCsg, AFinishedShapeOfAnotherColourSaysWhich) {
+    // As a file with its own colours, imported inside a color(), and a body with nothing in it.
+    std::vector<std::unique_ptr<CSGNode>> tree;
+    tree.push_back(std::make_unique<CSGNode>());
+    tree[0]->kind = "import";
+    tree[0]->params["color"] = Value{makeList({Value{1.0}, Value{0.0}, Value{0.0}, Value{1.0}})};
+    tree[0]->bodies = {ColoredBody{}, solid(box(0, 0, 0, 1, 1, 1), kRed), solid(box(2, 0, 0, 1, 1, 1), kBlue)};
+    const std::string text = csgText(tree);
+    EXPECT_EQ(count(text, "polyhedron("), 2u) << text;
+    EXPECT_EQ(count(text, "color("), 1u) << text;
+    EXPECT_NE(text.find("color([0, 0, 1, 1])"), std::string::npos) << text;
+}
+
+TEST(BcovExportCsg, PathsThatCancelOutLeaveNoOutline) {
+    // Drawn twice, a path is inside an even number of outlines.
+    const std::string code = "polygon([[0,0],[4,0],[0,4]], paths=[[0,1,2],[0,1,2]]);";
+    const Evaluated drawn = evalSrc(code);
+    for (const ColoredBody& b : drawn.bodies) EXPECT_TRUE(!b.section || b.section->IsEmpty());
+    const std::string text = csgOf(code + " square(1);");
+    EXPECT_EQ(text, "union();\nsquare(size = [1, 1], center = false);\n");
 }
 
 TEST(BcovExportCsg, AColourThatCannotBeReadChangesNothing) {

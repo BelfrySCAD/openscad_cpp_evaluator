@@ -79,7 +79,7 @@ void walkExportAs(Evaluator& ev, const std::vector<std::unique_ptr<CSGNode>>& tr
         const CSGNode* childMerger = merger;
         if (c->isBuiltin && c->kind == "export_as") {
             auto it = c->params.find("name");
-            if (it != c->params.end() && c->node) {
+            if (it != c->params.end()) {
                 const SharedString& name = std::get<SharedString>(it->second);
                 if (merger) {
                     ev.warn("export_as(\"" + name + "\") is inside " + merger->kind + "(), which merges it with " +

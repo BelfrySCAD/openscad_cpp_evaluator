@@ -33,6 +33,9 @@ struct MeshDiagnosis {
     // edge into two boundary edges, which is the usual reason a mesh that
     // looks closed is not.
     size_t unweldedVertices = 0;
+    // Faces naming a vertex the mesh does not have. Nothing above counts
+    // them: there is no position to look at.
+    size_t missingVertexFaces = 0;
 
     bool watertight() const { return boundaryEdges == 0; }
     // Topology only. Zero-area faces are deliberately not part of this: a
@@ -41,7 +44,7 @@ struct MeshDiagnosis {
     // reporting, because some slicers drop them and are then left with real
     // holes, but calling such a mesh "not manifold" is simply wrong.
     bool manifold() const {
-        return boundaryEdges == 0 && nonManifoldEdges == 0 && pinchedVertices == 0;
+        return boundaryEdges == 0 && nonManifoldEdges == 0 && pinchedVertices == 0 && missingVertexFaces == 0;
     }
     bool orientable() const { return inconsistentEdges == 0; }
     bool ok() const { return manifold() && orientable(); }
@@ -72,7 +75,7 @@ struct MeshRepairReport {
     size_t filledHoles = 0;
     size_t filledTriangles = 0;
     size_t splitVertices = 0;
-    size_t unfilledHoles = 0;      // boundary loops it could not close
+    size_t unfilledHoles = 0;      // holes whose rim runs into a third face, so no filling closes them
     size_t strippedSlivers = 0;    // zero-area faces removed and restitched
 
     bool didAnything() const {
@@ -107,7 +110,8 @@ constexpr double kDefaultWeldTolerance = 0.00000095367431640625;
 
 // Best-effort repair, in the only order that works: welding first (it
 // changes which edges are shared, so every later test depends on it), then
-// degenerate and duplicate removal, then orientation, then hole filling
+// degenerate and duplicate removal (a face naming a vertex the mesh does
+// not have counts as degenerate), then orientation, then hole filling
 // last -- filling before orienting would add faces wound against their
 // neighbours.
 //

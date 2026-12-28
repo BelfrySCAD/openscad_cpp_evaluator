@@ -1,5 +1,6 @@
 #pragma once
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/value.hpp"
 
 #include <algorithm>
@@ -146,7 +147,7 @@ public:
 
     void set(const std::string& name, T value, int level) {
         auto [it, inserted] = stacks_.try_emplace(name);
-        if (inserted && !name.empty() && name[0] == '$') dollarNames_.push_back(&it->first);
+        if (inserted && name[0] == '$') dollarNames_.push_back(&it->first);
         std::vector<Entry>& vec = it->second;
         // A rebind of the SAME name at the level that's already current
         // (a for-loop variable set every iteration without opening a new
@@ -196,7 +197,8 @@ public:
     void popLevel(int level) {
         if (static_cast<size_t>(level) < dirty_.size()) {
             for (std::vector<Entry>* vec : dirty_[static_cast<size_t>(level)]) {
-                for (auto rit = vec->rbegin(); rit != vec->rend(); ++rit) {
+                // set() pushed an entry of this level onto each, and only this removes it.
+                for (auto rit = vec->rbegin(); OSCAD_ALWAYS(rit != vec->rend()); ++rit) {
                     if (rit->level == level) {
                         vec->erase(std::next(rit).base());
                         break;
@@ -251,8 +253,7 @@ public:
     // should hold ~1 entry, not N), not just that lookup() still returns
     // the right value either way.
     size_t debugEntryCountForTesting(const std::string& name) const {
-        auto it = stacks_.find(name);
-        return it == stacks_.end() ? 0 : it->second.size();
+        return stacks_.at(name).size();
     }
     // Test-only: how many level slots `parent_` currently holds (index 0
     // included) -- lets ScopeTrailStorageTest assert that popping levels in
@@ -546,7 +547,8 @@ public:
         if (static_cast<size_t>(level) < dirty_.size()) {
             for (int id : dirty_[static_cast<size_t>(level)]) {
                 auto& stack = stacks_[static_cast<size_t>(id)];
-                for (auto rit = stack.rbegin(); rit != stack.rend(); ++rit) {
+                // As above: every stack in dirty_[level] holds an entry of this level.
+                for (auto rit = stack.rbegin(); OSCAD_ALWAYS(rit != stack.rend()); ++rit) {
                     if (rit->level == level) {
                         stack.erase(std::next(rit).base());
                         break;
@@ -629,8 +631,7 @@ public:
 
     // See ScopeTrailStorage::debugEntryCountForTesting's own doc comment.
     size_t debugEntryCountForTesting(const std::string& name) const {
-        int id = intern_->idFor(name);
-        return id >= 0 && static_cast<size_t>(id) < stacks_.size() ? stacks_[static_cast<size_t>(id)].size() : 0;
+        return stacks_.at(static_cast<size_t>(intern_->idFor(name))).size();
     }
     size_t debugLevelSlotsForTesting() const { return parent_.size(); } // see ScopeTrailStorage's
 

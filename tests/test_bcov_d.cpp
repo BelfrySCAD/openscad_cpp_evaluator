@@ -6,6 +6,7 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/font_match.hpp"
 #include "openscad_cpp_evaluator/freetype_font_provider.hpp"
+#include "openscad_cpp_evaluator/mesh_import.hpp"
 #include "openscad_cpp_evaluator/text_metrics.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
@@ -16,10 +17,22 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <thread>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 using namespace oscadeval;
 using namespace oscadeval::test;
@@ -184,6 +197,29 @@ TEST(BcovDxfImport, APathStuckAtItsEndGrowsFromItsStart) {
                                                line("1", "6", "2", "5") + line("0", "5", "3", "5") +
                                                line("1", "5", "2", "5") + line("2", "5", "3", "5")));
     EXPECT_NEAR(r.area, 5, 1e-3);
+}
+
+TEST(BcovDxfImport, APathThatDoesNotCloseLosesTheEndItsTurnSays) {
+    // Two triangles of area 8 joined by a chain from (10, 0) to (0, 0), which
+    // is the third path taken and the only one that does not close. Its
+    // leftmost point is its last. Turning left there it loses that point,
+    // and what is left has area 8; else it loses its first, leaving 12.
+    for (const auto& [y, area] : {std::pair{"4", 28.0}, {"-4", 24.0}}) {
+        const Ran r = importText("a.dxf", entities(line("-4", "2", "0", "0") + line("0", "0", "-4", "-2") +
+                                                   line("-4", "-2", "-4", "2") + line("10", "0", "10", y) +
+                                                   line("10", y, "6", "0") + line("6", "0", "0", "0") +
+                                                   line("10", "0", "14", "2") + line("14", "2", "14", "-2") +
+                                                   line("14", "-2", "10", "0")));
+        EXPECT_NEAR(r.area, area, 1e-2) << y;
+    }
+}
+
+TEST(BcovDxfImport, FlagsPastAnIntAreIllegalAndSkipped) {
+    const std::string closed = dxf({{0, "LWPOLYLINE"}, {8, "0"}, {70, "-9999999999"}, {70, "9999999999"}});
+    const Ran r = importText("a.dxf", entities(kSquare + closed));
+    EXPECT_NEAR(r.area, 16, 1e-6);
+    EXPECT_TRUE(r.logged("Illegal value '-9999999999'in `")) << r.all();
+    EXPECT_TRUE(r.logged("Illegal value '9999999999'in `")) << r.all();
 }
 
 TEST(BcovDxfImport, AnEntityInTheBlocksSectionOutsideAnyBlockIsIgnored) {
@@ -355,7 +391,16 @@ TEST(BcovSvg, AMalformedFileIsAParseError) {
         "<svg><rect hidden width=\"5\" height=\"2\"/></svg>", "<svg><rect width=\"5\" height=\"2\" hidden></rect></svg>",
         "<svg><rect width=\"5\" height=\"2\" width=\"6\"/></svg>",
         // A second root element.
-        "<svg>" + kRect + "</svg><g/>"};
+        "<svg>" + kRect + "</svg><g/>",
+        // A quote that never closes, and references that do not end in ';'.
+        "<svg a=\"5", width("&#53"), width("&#53x;"),
+        // Words XML does not know, or not there.
+        "<?a+b?><svg>" + kRect + "</svg>", entity("<!ENTITY v FOO \"5\"><!ENTITY w \"5\">"),
+        "<!DOCTYPE svg FOO \"x\"><svg>" + kRect + "</svg>", "<svg>" + kRect + "</svg x>",
+        // A parameter entity that would end the declarations it stands in.
+        entity("<!ENTITY w \"5\"><!ENTITY % p \"]\">%p;"),
+        // Declarations the file ends inside of.
+        "<!DOCTYPE svg [<!ELEMENT svg ANY", "<!DOCTYPE svg [", "<?xml version=\"1.0\""};
     for (const std::string& text : cases) {
         const TempFile f("a.svg", text);
         EXPECT_EQ(importFailure("import(" + f.quoted() + ");"),
@@ -374,6 +419,11 @@ TEST(BcovSvg, WellFormedOdditiesDrawTheRect) {
         {"\xEF\xBB\xBF<svg>" + kRect + "</svg>", ""},                   // a byte-order mark
         {"<svg>" + kRect + "</svg><!-- junk --><?pi x?>", ""},
         {"<svg><g/>" + kRect + "</svg>", ""},
+        {"<?xml-stylesheet href=\"a\"?><svg>" + kRect + "</svg>", ""},   // not an XML declaration
+        {"<!DOCTYPE svg SYSTEM 'a.dtd'><svg>" + kRect + "</svg>", ""},
+        {"<!DOCTYPE svg [<!ENTITY w PUBLIC \"a\" \"b\">]><svg>" + kRect + "</svg>", ""},
+        {"<svg>&amp;" + kRect + "</svg>", ""},
+        {"<svg><rect _a=\"1\" \xC3\xA9=\"1\" a.b=\"1\" width=\"5\" height=\"2\"/></svg>", ""},
         {"<svg><rect x=\" 5\" width=\"5\" height=\"2\"/></svg>", ""},   // not a number: 0
         {"<svg><path d=\"\"/>" + kRect + "</svg>", ""},
         {"<svg><rect id=\"&#xE000;\" width=\"5\" height=\"2\"/></svg>", ", id=\"\xEE\x80\x80\""},
@@ -605,6 +655,100 @@ TEST(BcovFileImport, ARepairThatBreaksAGoodMeshDoesNotSayStill) {
     EXPECT_FALSE(r.logged("still not manifold")) << r.all();
 }
 
+// -- the import limit ---------------------------------------------------------
+// Small files that multiply themselves past the 20 million elements an import
+// may make. tests/test_hostile_imports.cpp has those that reach it by nesting.
+
+namespace {
+
+std::string repeated(const std::string& s, int n) {
+    std::string out;
+    for (int i = 0; i < n; ++i) out += s;
+    return out;
+}
+
+// What `load` says of a file holding `text`, or "" if it reads it.
+std::string loadError(const std::string& name, const std::string& text, const std::function<void(const std::string&)>& load) {
+    const TempFile f(name, text);
+    try {
+        load(f.str());
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST(BcovImportLimit, ABlockOfManyLinesInsertedOftenIsRefused) {
+    // 2,001 times 10,000 lines, counted as each block is built. Stretched to
+    // infinity, none of them is kept.
+    const std::string blocks = dxf({{0, "SECTION"}, {2, "BLOCKS"}, {0, "BLOCK"}, {2, "b"}}) +
+                               repeated(line("0", "0", "1", "0"), 10000) + dxf({{0, "ENDBLK"}, {0, "ENDSEC"}});
+    const std::string insert = dxf({{0, "INSERT"}, {2, "b"}, {10, "0"}, {20, "0"}, {41, "inf"}});
+    const std::string err = loadError("many.dxf", blocks + entities(repeated(insert, 2001)),
+                                      [](const std::string& p) { loadDxf(p); });
+    EXPECT_NE(err.find("expands to more than 20000000 elements"), std::string::npos) << err;
+}
+
+TEST(BcovImportLimit, AMeshOfManyTrianglesUsedOftenIsRefused) {
+    // One face of 20,002 corners is 20,000 triangles; it is placed 1,002 times.
+    const std::string corners = repeated("0 1 2 ", 6667) + "0";
+    const std::string x3d = "<X3D><Scene><Shape DEF='S'><IndexedFaceSet coordIndex='" + corners +
+                            "'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet></Shape>" +
+                            repeated("<Shape USE='S'/>", 1001) + "</Scene></X3D>";
+    EXPECT_EQ(loadError("many.x3d", x3d, [](const std::string& p) { loadX3d(p); }),
+              "X3D: expands to more than 20000000 elements");
+    const std::string vrml = "#VRML V2.0 utf8\nDEF S Shape { geometry IndexedFaceSet { coord Coordinate { "
+                             "point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ " + corners + " ] } }\n" +
+                             repeated("USE S\n", 1001);
+    EXPECT_EQ(loadError("many.wrl", vrml, [](const std::string& p) { loadVrml(p); }),
+              "VRML: expands to more than 20000000 elements");
+}
+
+TEST(BcovImportLimit, ElementsThatDrawNothingCountToo) {
+    // 199 curves of 100,001 points leave room for fewer than 100,000 elements.
+    const std::string text = "<svg>" + repeated("<path d=\"M0,0 Q0,0 0,0\"/>", 199) + repeated("<a/>", 100000) + "</svg>";
+    Discretizer disc;
+    disc.fn = 1e5;
+    EXPECT_EQ(loadError("many.svg", text, [&](const std::string& p) { loadSvgContours(p, {}, nullptr, 72.0, false, disc); }),
+              "SVG: expands to more than 20000000 elements");
+}
+
+#ifndef _WIN32
+TEST(BcovImportLimit, AFileWithNoSizeCannotBeRead) {
+    // A pipe opens, but has no end to seek to.
+    const fs::path pipe = tempPath("pipe");
+    fs::remove(pipe);
+    ASSERT_EQ(mkfifo(pipe.c_str(), 0600), 0);
+    const int held = open(pipe.c_str(), O_RDWR | O_NONBLOCK);  // or opening it to read would wait
+    ASSERT_GE(held, 0);
+    const auto error = [&](const std::function<void(const std::string&)>& load) {
+        try {
+            load(pipe.string());
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    EXPECT_EQ(error([](const std::string& p) { loadStl(p); }), "could not read '" + pipe.string() + "'");
+    EXPECT_EQ(error([](const std::string& p) { readStoredZipEntry(p, "a"); }), "Could not read '" + pipe.string() + "'");
+    close(held);
+    fs::remove(pipe);
+}
+#endif
+
+TEST(BcovMesh, AnAmfEndingInsideATagKeepsTheObjectsBeforeIt) {
+    const std::string box = "<vertices>"
+        "<vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>0</x><y>0</y><z>1</z></coordinates></vertex></vertices><volume>"
+        "<triangle><v1>0</v1><v2>2</v2><v3>1</v3></triangle><triangle><v1>0</v1><v2>1</v2><v3>3</v3></triangle>"
+        "<triangle><v1>1</v1><v2>2</v2><v3>3</v3></triangle><triangle><v1>0</v1><v2>3</v2><v3>2</v3></triangle></volume>";
+    EXPECT_NEAR(importText("a.amf", "<amf><object id=\"1\"><mesh>" + box + "</mesh></object><object").volume, 1.0 / 6, 1e-9);
+}
+
 // -- surface() ---------------------------------------------------------------
 // Volumes and warnings are RC1's.
 
@@ -642,6 +786,8 @@ TEST(BcovSurface, GridsAreReadAsOpenscadReadsThem) {
         {"1 2x\n3 4\n", 0, true},
         {"1 2\n3 1e999\n", 0, true},                 // a number no double holds, too big
         {"1 2\n3 1e-400\n", 0, true},                // or too small
+        {"1 2\n3 1e-310\n", 0, true},                // or only as a subnormal,
+        {"1 2\n3 0x1p-1074\n", 0, true},             // in hex too, which RC1 does read
         {"1 2\n3 # 4\n", 0, true},                   // a comment starts a line or nothing
         {"1 2\n3 4\n5 x", 0, false},                 // silent in an unterminated last line
     };
@@ -652,6 +798,12 @@ TEST(BcovSurface, GridsAreReadAsOpenscadReadsThem) {
         EXPECT_EQ(r.logged("Illegal value in '" + f.str() + "': " + illegal), c.warns) << c.text << "\n" << r.all();
         EXPECT_EQ(r.log.size(), c.warns ? 1u : 0u) << c.text << "\n" << r.all();
     }
+}
+
+TEST(BcovSurface, OnlyAFileNamedAsAnImageIsReadAsOne) {
+    // Text all the same, if a bad grid.
+    const TempFile f("a.dat", "GIF8 1\n2 3\n");
+    EXPECT_TRUE(run("surface(" + f.quoted() + ");").logged("Illegal value in '" + f.str() + "'"));
 }
 
 TEST(BcovSurface, ADamagedPngDrawsNothing) {
@@ -751,6 +903,10 @@ TEST(BcovZip, MoreThanDeflateCanExpandToIsAnImpossibleSize) {
     ASSERT_EQ(zipError(b), "");
     pokeLE<uint32_t>(b, b.size() - 22 - 51 + 24, 100000000u);  // under 2 GB, far over 1032:1
     EXPECT_NE(zipError(b).find("entry 'a.txt' declares an impossible size"), std::string::npos) << zipError(b);
+
+    b = fileText(f.path);
+    pokeLE<uint32_t>(b, b.size() - 22 - 51 + 20, 0x90000000u);  // over the 2 GB the inflater can take
+    EXPECT_NE(zipError(b).find("entry 'a.txt' declares an impossible size"), std::string::npos) << zipError(b);
 }
 
 // -- font specs ----------------------------------------------------------------
@@ -771,6 +927,7 @@ TEST(BcovFontSpec, OddSpecsReadAsFontconfigReadsThem) {
 }
 
 TEST(BcovFontSpec, WeightAndWidthOutsideTheScaleAreItsEnds) {
+    EXPECT_EQ(fontconfigWeight(50), 0);
     EXPECT_EQ(fontconfigWeight(1000), 215);
     EXPECT_EQ(fontconfigWeight(1500), 215);
     EXPECT_EQ(fontconfigWidth(0), 100);
@@ -815,8 +972,10 @@ namespace {
 // box; 2 ("B") is cut short, so it cannot be loaded; 3 ("C") and 4 ("D") are
 // contours enclosing nothing, a point and a level line. All advance 600.
 // `base` is where the font will start within its file. An empty family or
-// style is left out of the name table.
-std::string makeTtf(const std::string& family, const std::string& style, uint32_t base = 0) {
+// style is left out of the name table. `macStyle` is 1 for bold, 2 for italic;
+// `weight` is the OS/2 table's, and without one there is no such table.
+std::string makeTtf(const std::string& family, const std::string& style, uint32_t base = 0, int macStyle = 0,
+                    std::optional<int> weight = {}) {
     const auto glyph = [](const std::vector<std::pair<int, int>>& pts) {
         std::string g;
         const auto s16 = [&](int v) { putBE<uint16_t>(g, static_cast<uint16_t>(v)); };
@@ -850,9 +1009,14 @@ std::string makeTtf(const std::string& family, const std::string& style, uint32_
     };
     const int n = static_cast<int>(glyphs.size());
     //            version  revision  checksum  magic           flags  em   dates                   box              mac ppem dir loca glyf
-    t["head"] = u16s({1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 700, 0, 8, 2, 1, 0});
+    t["head"] = u16s({1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 700, macStyle, 8, 2, 1, 0});
     t["hhea"] = u16s({1, 0, 800, -200, 0, 600, 0, 0, 500, 1, 0, 0, 0, 0, 0, 0, 0, n});
     t["maxp"] = u16s({1, 0, n, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0});
+    if (weight) {
+        std::vector<int> os2(39, 0);  // version 0, regular
+        os2[2] = *weight, os2[3] = 5;
+        t["OS/2"] = u16s(os2);
+    }
     // One subtable, Windows Unicode, format 6: 'A' onwards is glyph 1 onwards.
     t["cmap"] = u16s({0, 1, 3, 1, 0, 12, 6, 18, 0, 'A', 4, 1, 2, 3, 4});
     std::string strings;
@@ -915,6 +1079,7 @@ std::vector<std::string> stylesOf(const std::string& family) {
 
 TEST(BcovFontFiles, OpenscadFontPathFilesAreFoundByExtension) {
     const FontFolder folder({{"a.ttf", "x"}, {"b.otc", "x"}, {"c.txt", "x"}, {"d.TTC", "x"}});
+    fs::create_directory(folder.dir / "folder.ttf");
     std::vector<std::string> found;
     for (const std::string& f : findFontFiles()) {
         const fs::path p = fs::path(f);
@@ -982,6 +1147,80 @@ TEST(BcovFontFiles, AFontDeletedSinceTheScanFallsBackToTheDefault) {
     fonts.listFonts();
     fs::remove(folder.dir / "box.ttf");
     EXPECT_EQ(fonts.metrics(fonts.resolveFont("Bcov Box")).family, "Liberation Sans");
+}
+
+TEST(BcovFontFiles, WeightAndSlantComeFromTheFontsTables) {
+    // With no OS/2 weight, or a zero one, fontconfig's 200 if bold and 80 if not.
+    const FontFolder folder({{"a.ttf", makeTtf("Bcov Face", "A", 0, 1)},
+                             {"b.ttf", makeTtf("Bcov Face", "B", 0, 0, 0)},
+                             {"c.ttf", makeTtf("Bcov Face", "C", 0, 0, 900)},
+                             {"d.ttf", makeTtf("Bcov Face", "D Italic", 0, 2)},
+                             {"e.ttf", makeTtf("Bcov Face", "E Oblique", 0, 2)}});
+    std::map<std::string, std::pair<double, double>> got;
+    for (const FontFace& f : FreetypeFontProvider().listFonts())
+        if (f.family == "Bcov Face") got[f.style] = {f.weight, f.slant};
+    const std::map<std::string, std::pair<double, double>> want = {
+        {"A", {200, 0}}, {"B", {80, 0}}, {"C", {210, 0}}, {"D Italic", {80, 100}}, {"E Oblique", {80, 110}}};
+    EXPECT_EQ(got, want);
+}
+
+TEST(BcovFontFiles, AStyleInTwoFilesIsListedOnce) {
+    const std::string box = makeTtf("Bcov Box", "Regular");
+    const FontFolder folder({{"a.ttf", box}, {"b.ttf", box}, {"c.ttf", makeTtf("Bcov Box", "Wide")}});
+    EXPECT_EQ(stylesOf("Bcov Box"), (std::vector<std::string>{"Regular", "Wide"}));
+}
+
+TEST(BcovFontFiles, AFontWithNoStyleNameHasAnEmptyOne) {
+    // Bitstream's PFR is the one outline format FreeType gives no style for: a
+    // font of one 600-wide character in a box from (0, 0) to (500, 700).
+    std::string pfr = "PFR0";
+    const auto u16 = [&](int v) { putBE<uint16_t>(pfr, static_cast<uint16_t>(v)); };
+    const auto u24 = [&](int v) { pfr += '\0', u16(v); };
+    for (int v : {4, 0x0D0A, 58, 7, 58}) u16(v);
+    pfr.resize(58);           // the rest of the header is not used
+    u16(1), u16(18), u24(65); // one logical font: its size and place
+    pfr.resize(65 + 13);      // its matrix and flags
+    const std::string name = "Bcov Pfr";
+    u16(64), u24(83);         // its physical font
+    u16(0), u16(1000), u16(1000);
+    u16(0), u16(0), u16(500), u16(700);
+    pfr += '\x80';            // extra items
+    u16(600);
+    pfr += '\1', pfr += static_cast<char>(name.size()), pfr += '\2', pfr += name;  // the font's id
+    u24(0);
+    pfr.resize(pfr.size() + 1 + 6);  // no blue values, no stems
+    u16(1);
+    pfr += "A\1", u16(1);
+    pfr.resize(160);
+
+    const FontFolder folder({{"box.ttf", pfr}});
+    EXPECT_EQ(stylesOf("Bcov Pfr"), std::vector<std::string>{""});
+    FreetypeFontProvider fonts;
+    const FontMetrics m = fonts.metrics(fonts.resolveFont("Bcov Pfr"));
+    EXPECT_EQ(m.family, "Bcov Pfr");
+    EXPECT_EQ(m.style, "");
+    EXPECT_EQ(m.unitsPerEm, 1000);
+    EXPECT_EQ(m.ascent, 700);
+}
+
+TEST(BcovFontFiles, AFontReplacedSinceTheScanIsReadAsItIsNow) {
+    const std::string bitmaps = "STARTFONT 2.1\nFONT -b-bcovbits-medium-r-normal--8-80-75-75-c-80-iso10646-1\nSIZE 8 75 75\n"
+                                "FONTBOUNDINGBOX 8 1 0 0\nSTARTPROPERTIES 3\nFAMILY_NAME \"bcovbits\"\nFONT_ASCENT 8\n"
+                                "FONT_DESCENT 0\nENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 1000 0\nDWIDTH 8 0\n"
+                                "BBX 8 1 0 0\nBITMAP\nFF\nENDCHAR\nENDFONT\n";
+    const auto familyAfter = [](const std::string& bytes) {
+        const FontFolder folder({{"box.ttf", makeTtf("Bcov Box", "Regular")}});
+        FreetypeFontProvider fonts;
+        fonts.listFonts();
+        std::ofstream(folder.dir / "box.ttf", std::ios::binary) << bytes;
+        return fonts.metrics(fonts.resolveFont("Bcov Box")).family;
+    };
+    EXPECT_EQ(familyAfter(makeTtf("Bcov New", "Regular")), "Bcov New");
+    EXPECT_EQ(familyAfter(makeTtf("", "Regular")), "");
+    // A font of bitmaps has no outlines to draw: the default, and never listed.
+    EXPECT_EQ(familyAfter(bitmaps), "Liberation Sans");
+    const FontFolder folder({{"bits.ttf", bitmaps}});
+    EXPECT_TRUE(stylesOf("bcovbits").empty());
 }
 
 TEST(BcovFontFiles, CubicOutlinesAreFollowed) {
@@ -1106,31 +1345,120 @@ TEST(BcovCli, InfoShowsEveryParameterWithItsDefault) {
     EXPECT_NE(r.out.find("plate(w, h, t=1) at "), std::string::npos) << r.out;
 }
 
+namespace {
+
+// The rows of functions in a profile of a.scad, holding `code`, as name@line, with "lib" before the line for b.scad's.
+std::vector<std::string> functionRows(const std::string& code, const std::string& sort) {
+    const TempFile src("a.scad", code), out("a.stl", ""), report("a.csv", "");
+    const CliRun r = cli({src.path.string(), "-o", out.path.string(), "--profile", report.path.string(),
+                          "--profile-format", "csv", "--profile-sort", sort});
+    EXPECT_EQ(r.status, 0) << r.err;
+    std::vector<std::string> v;
+    std::ifstream in(report.path);
+    for (std::string l; std::getline(in, l);) {
+        if (l.rfind("function,", 0) != 0) continue;
+        std::vector<std::string> cell;
+        std::istringstream ls(l);
+        for (std::string c; std::getline(ls, c, ',');) cell.push_back(c);
+        v.push_back(cell[1] + (cell[3].find("b.scad") != std::string::npos ? "@lib" : "@") + cell[4]);
+    }
+    return v;
+}
+
+using Rows = std::vector<std::string>;
+
+}  // namespace
+
 TEST(BcovCli, ProfileRowsThatTieAreOrderedByPlace) {
     // Every site here is called once. By count they go by file, line and
     // column, not by name; by name, two calls of `same` go by file and line.
     const TempFile lib("b.scad", "function same(x) = x;\nfunction inner(x) = same(x);\n");
-    const TempFile src("a.scad", "use <" + lib.path.filename().generic_string() + ">\n"
-                                 "function zz(x) = x;\nfunction yy(x) = x;\n"
-                                 "a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n");
-    const TempFile out("a.stl", ""), report("a.csv", "");
-    const auto rows = [&](const std::string& sort) {
-        const CliRun r = cli({src.path.string(), "-o", out.path.string(), "--profile", report.path.string(),
-                              "--profile-format", "csv", "--profile-sort", sort});
-        EXPECT_EQ(r.status, 0) << r.err;
-        std::vector<std::string> v;
-        std::ifstream in(report.path);
-        for (std::string l; std::getline(in, l);) {
-            if (l.rfind("function,", 0) != 0) continue;
-            std::vector<std::string> cell;
-            std::istringstream ls(l);
-            for (std::string c; std::getline(ls, c, ',');) cell.push_back(c);
-            const bool inLib = cell[3].find("b.scad") != std::string::npos;
-            v.push_back(cell[1] + (inLib ? "@lib:" : "@main:") + cell[4]);
-        }
-        return v;
-    };
-    using S = std::vector<std::string>;
-    EXPECT_EQ(rows("calls"), (S{"zz@main:4", "yy@main:4", "inner@main:5", "same@main:6", "same@main:7", "same@lib:2"}));
-    EXPECT_EQ(rows("name"), (S{"inner@main:5", "same@main:6", "same@main:7", "same@lib:2", "yy@main:4", "zz@main:4"}));
+    const std::string code = "use <" + lib.path.filename().generic_string() + ">\n"
+                             "function zz(x) = x;\nfunction yy(x) = x;\n"
+                             "a = zz(1) + yy(2);\nb = inner(3);\nc = same(4);\nd = same(5);\ncube(a + b + c + d);\n";
+    EXPECT_EQ(functionRows(code, "calls"), (Rows{"zz@4", "yy@4", "inner@5", "same@6", "same@7", "same@lib2"}));
+    EXPECT_EQ(functionRows(code, "name"), (Rows{"inner@5", "same@6", "same@7", "same@lib2", "yy@4", "zz@4"}));
 }
+
+TEST(BcovCli, ProfileTimesThatTieAreOrderedByPlace) {
+    // A function called in tail position runs in its caller's time, so zz's and
+    // yy's own is exactly 0.
+    const std::string code = "function xx(x) = zz(x);\nfunction zz(x) = yy(x);\nfunction yy(x) = x;\ncube(xx(1));\n";
+    for (const char* sort : {"self", "cumulative"}) EXPECT_EQ(functionRows(code, sort), (Rows{"xx@4", "zz@1", "yy@2"})) << sort;
+}
+
+TEST(BcovCli, ProfileRowsAtOnePlaceAreOrderedByName) {
+    // Both calls of make(1)(2) start where it does.
+    const std::string code = "function make(a) = function(b) a + b;\ncube(make(1)(2));\n";
+    EXPECT_EQ(functionRows(code, "calls"), (Rows{"<function literal>@2", "make@2"}));
+}
+
+#ifndef _WIN32
+TEST(BcovCli, TheDebuggerAtATerminalRecallsEarlierCommands) {
+    // The program's own input and output become one end of a pseudo-terminal, and a thread types at the other.
+    const TempFile src("a.scad", "cube(1);\ncube(2);\n"), out("a.stl", "");
+    fs::remove(out.path);
+    const int far = posix_openpt(O_RDWR | O_NOCTTY);
+    ASSERT_GE(far, 0);
+    ASSERT_EQ(grantpt(far), 0);
+    ASSERT_EQ(unlockpt(far), 0);
+    const int near = open(ptsname(far), O_RDWR | O_NOCTTY);
+    ASSERT_GE(near, 0);
+    winsize size{};
+    size.ws_row = 24, size.ws_col = 80;
+    ASSERT_EQ(ioctl(near, TIOCSWINSZ, &size), 0);
+
+    std::string seen;
+    std::thread typist([&] {
+        size_t from = 0;
+        const auto read = [&] {
+            pollfd p{far, POLLIN, 0};
+            char buf[512];
+            const ssize_t n = poll(&p, 1, 10000) > 0 ? ::read(far, buf, sizeof buf) : -1;
+            if (n > 0) seen.append(buf, static_cast<size_t>(n));
+            return n > 0;
+        };
+        const auto answer = [&](const std::string& prompt, const std::string& keys) {
+            size_t at;
+            while ((at = seen.find(prompt, from)) == std::string::npos)
+                if (!read()) return;
+            from = at + prompt.size();
+            EXPECT_EQ(write(far, keys.data(), keys.size()), static_cast<ssize_t>(keys.size()));
+        };
+        const std::string prompt = "(scad-dbg) ";
+        answer(prompt, "break 2\r");
+        answer("Breakpoint set at", "");
+        answer(prompt, "\x1b[A\r");  // the up arrow
+        answer("Breakpoint set at", "");
+        answer(prompt, "quit\r");
+        while (read()) {
+        }
+        close(far);  // had an answer not come, this ends the input
+    });
+
+    const char* old = std::getenv("TERM");
+    const std::string term = old ? old : "";
+    setEnv("TERM", "xterm");
+    std::cout.flush();
+    const int in0 = dup(0), out1 = dup(1);
+    dup2(near, 0);
+    dup2(near, 1);
+    close(near);
+    std::cout << std::unitbuf;
+    std::ostringstream err;
+    const int status = runCli({src.path.string(), "-o", out.path.string(), "--debug"}, std::cin, std::cout, err);
+    std::cout << std::nounitbuf;
+    dup2(in0, 0);
+    dup2(out1, 1);
+    close(in0);
+    close(out1);
+    setEnv("TERM", term);
+    typist.join();
+
+    EXPECT_EQ(status, 0) << err.str();
+    const size_t first = seen.find("Breakpoint set at");
+    ASSERT_NE(first, std::string::npos) << seen;
+    EXPECT_NE(seen.find("Breakpoint set at", first + 1), std::string::npos) << seen;
+    EXPECT_FALSE(fs::exists(out.path));
+}
+#endif

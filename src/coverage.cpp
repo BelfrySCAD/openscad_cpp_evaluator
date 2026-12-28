@@ -13,12 +13,8 @@
 namespace oscadeval {
 
 const char* coverageKindName(CoverageKind kind) {
-    switch (kind) {
-        case CoverageKind::Statement: return "statement";
-        case CoverageKind::Branch: return "branch";
-        case CoverageKind::Body: return "body";
-    }
-    return "?";
+    if (kind == CoverageKind::Statement) return "statement";
+    return kind == CoverageKind::Branch ? "branch" : "body";
 }
 
 namespace {
@@ -47,7 +43,7 @@ public:
         switch (n.kind()) {
             case NodeKind::Assignment: {
                 auto& a = static_cast<const oscad::Assignment&>(n);
-                if (emitSelf) emit(&n, CoverageKind::Statement, arm);
+                emit(&n, CoverageKind::Statement, arm);
                 expr(*a.expr);
                 break;
             }
@@ -146,18 +142,18 @@ public:
 private:
     void modifier(const ASTNode* child, const ASTNode& self, bool arm, bool emitSelf) {
         if (emitSelf) emit(&self, CoverageKind::Statement, arm);
-        if (child) statement(*child, false, /*emitSelf=*/false);
+        statement(*child, false, /*emitSelf=*/false);
     }
 
     void emit(const ASTNode* n, CoverageKind kind, bool arm = false) {
-        if (n && seen_.insert(n).second) out_.push_back(Coverable{n, kind, arm});
+        if (seen_.insert(n).second) out_.push_back(Coverable{n, kind, arm});
     }
 
     void args(const std::vector<std::unique_ptr<oscad::Argument>>& list) {
         for (const auto& a : list) {
             if (a->kind() == NodeKind::NamedArgument) {
                 expr(*static_cast<const oscad::NamedArgument&>(*a).expr);
-            } else if (a->kind() == NodeKind::PositionalArgument) {
+            } else {
                 expr(*static_cast<const oscad::PositionalArgument&>(*a).expr);
             }
         }
@@ -186,7 +182,7 @@ private:
                 auto& r = static_cast<const oscad::RangeLiteral&>(e);
                 expr(*r.start);
                 expr(*r.end);
-                if (r.step) expr(*r.step);
+                expr(*r.step);
                 break;
             }
             case NodeKind::UnaryMinusOp: unary<oscad::UnaryMinusOp>(e); break;
@@ -378,7 +374,6 @@ CoverageResult buildCoverageResult(const std::vector<const ASTNode*>& roots,
         if (!fresh) {
             CoverageSpan& s = result.spans[it->second];
             s.hits += recorder.hitsFor(*c.node);
-            s.arm = s.arm || c.arm;
             continue;
         }
         result.spans.push_back(CoverageSpan{p.origin, p.line, p.column, p.start_offset, p.end_offset, c.kind, c.arm,

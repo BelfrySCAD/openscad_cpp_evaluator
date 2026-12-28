@@ -1,4 +1,6 @@
 build/
+build-cov/
+build-dbg/
 compile_commands.json
 dist/
 wheelhouse/
@@ -7,3 +9,4 @@ __pycache__/
 build-tbb/
 build-wasm/
 .DS_Store
+*.profraw

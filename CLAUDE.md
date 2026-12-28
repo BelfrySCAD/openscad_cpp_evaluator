@@ -910,8 +910,8 @@ grep for `ponytail:`.
   `kind`/`isBuiltin`/canonicalized `params`/recursively-hashed `children` (deliberately excluding
   the AST pointer, so the same script re-parsed into a brand-new AST still hits). `CSGNode::
   uncacheable` (set during *resolve*, in `callBuiltinModule` and the VM's wrap ops — a before/after
-  comparison of `Evaluator::noteRandsCall()`'s counter, propagated to parents via `any(child.
-  uncacheable)` and, for a spliced children()/user-module call, explicitly onto every spliced
+  comparison of `Evaluator::noteRandsCall()`'s counter, which covers the children too, the wrap ops
+  adding `any(child.uncacheable)`, and, for a spliced children()/user-module call, explicitly onto every spliced
   sibling if the taint came from the splicing node's own resolve rather than a child's) forces a
   permanent cache miss for any subtree that called `rands()` while resolving, since such a
   subtree's resolved params aren't a pure function of its own content anymore (the actual `rands()`
@@ -977,7 +977,7 @@ grep for `ponytail:`.
   boolean ops — `splitByRole`/`RoleSplit` (background/highlight/show_only splitting, declared in
   `builtins.hpp`, used by `topology.cpp`'s hull/minkowski too) and `toCrossSection` (unions every 2D
   child into one `CrossSection`, used by `extrude.cpp`/`roof.cpp`); `control.cpp` hosts
-  `combineBodies` (3D-union-else-2D-union-else-empty, `intersection_for`'s own per-iteration combine
+  `combineBodies` (3D-union-else-2D-union, `intersection_for`'s own per-iteration combine
   step, reused by `extrude.cpp`'s `projection()`). `booleans.cpp`'s `generateCsg` also calls
   `attachTriColors` (a local helper, same file) on a real 3D boolean-merge result before returning:
   recovers each triangle's real originating color from `Evaluator::idToColor` (populated by
@@ -1124,8 +1124,8 @@ grep for `ponytail:`.
   genuinely zero-area faces and a needle across a 2e-5 gap with its third corner 0.25 away has an
   area around 2.5e-6. Thin, not degenerate. So a repaired-but-ugly mesh means the tolerance was too
   small; the `polyhedron()` warning names a boundary edge's endpoints, so measure the gap and pass
-  a little more. A boundary loop of fewer than three edges — a crack, not a hole — has no fan to
-  build at all and is reported as left open; only a coarser weld closes that.
+  a little more. A hole whose rim runs into an edge with three faces, such as the open side of a
+  fin, has no loop to fan and is reported as left open: no tolerance closes that.
 
   Not a substitute for a generator that emits a closed mesh: repair costs a full pass over the
   geometry every render. Prompted by BelfrySCAD #521, where BOSL2's `isosurface()` computed a shared
@@ -1315,8 +1315,8 @@ grep for `ponytail:`.
   the bounding box, as OpenSCAD does without one.
   **`writeDxf` is the third 2D writer**, also on `collect2d()`: OpenSCAD's own `export_dxf.cc`
   layout verbatim (AC1006 header with the extents, one CONTINUOUS linetype, layer 0, every contour
-  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; 1- and 2-vertex contours as
-  `POINT`/`LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
+  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; a 2-vertex contour, a hull of
+  points in a line, as a `LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
   deliberate differences: coordinates are the **shortest text that round-trips the double**
   (`dxfNum`), not OpenSCAD's 6 significant digits -- a DXF feeds a cutter, and its circles do not
   survive a re-import otherwise; and `$EXTMAX` is right for a model below zero (OpenSCAD seeds its
@@ -1901,6 +1901,18 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
   `moduleCallDepth_` -- "Recursion detected calling module 'm'", OpenSCAD's wording. Functions
   keep `kMaxVmCallStackDepth` (1e6). `module m() { m(); }` went from 4.2 s / 3.3 GB to stopping
   at once; OpenSCAD 2026.02.01 stops the same script near 14,000.
+
+## Branch coverage of the C++ code (`tools/coverage.py`)
+
+Not to be confused with `Evaluator(coverage=true)` below, which measures *scripts*. Configure a
+build with `-DOSCAD_COVERAGE=ON` (Clang only), build `oscad_eval_tests`, run
+`tools/coverage.py BUILD [PATH_PART...]`: it lists every branch outcome no test takes and exits 1
+if there is one. The aim is 100%, which rests on `OSCAD_ALWAYS(x)`/`OSCAD_NEVER(x)`
+(`always.hpp`), as SQLite's does on its `ALWAYS()`/`NEVER()`: a guard no caller can trip is
+marked with its reason, is a constant in a coverage build, and an `assert` in a build without
+`NDEBUG`. **A mark is a claim, and only the assertion build tests it**: after adding one, run the
+suite in a build configured with `-DCMAKE_CXX_FLAGS_RELEASE=-O1`. Dead checks that guard nothing
+are deleted, not marked, and an outcome that is merely hard to reach gets a test.
 
 ## Coverage
 

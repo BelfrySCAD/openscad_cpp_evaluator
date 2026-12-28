@@ -154,8 +154,8 @@ inline std::shared_ptr<TrailView<Value>> capturedLetTrail(const Closure& c) {
 // room for prepending: undef, and seen by no view.
 struct ListBuffer {
     std::vector<Value> v;      // never reallocated once a list views it
-    std::atomic<uint32_t> lo{0};     // first slot any view reaches
-    std::atomic<uint32_t> used{0};   // one past the last slot any view reaches
+    std::atomic<size_t> lo{0};       // first slot any view reaches
+    std::atomic<size_t> used{0};     // one past the last slot any view reaches
     // Set when this buffer came from appending (prepending): a list that was
     // extended at one end once is likely to be again at the same end, so ITS
     // copies get half again their size of room at that end, while a one-off

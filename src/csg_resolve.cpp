@@ -45,18 +45,13 @@ void Evaluator::setTreeDepthOrThrow(CSGNode& node, const oscad::ASTNode& errNode
 }
 
 void Evaluator::callBuiltinModuleValue(const std::string& builtin, const oscad::ModularCall& node, EvalContext& ctx) {
-    const auto& dispatch = resolveDispatch();
-    auto it = dispatch.find(builtin);
-    if (it == dispatch.end()) {
-        warnUnknownModule(builtin, node);
-        return;
-    }
+    const ResolveFn fn = resolveDispatch().at(builtin);  // moduleReference looked it up there
     callNameOverrides_.emplace_back(&node, builtin);
     struct PopCallName {
         std::vector<std::pair<const oscad::ModularCall*, std::string>>& v;
         ~PopCallName() { v.pop_back(); }
     } popCallName{callNameOverrides_};
-    callBuiltinModule(it->second, builtin, node, ctx);
+    callBuiltinModule(fn, builtin, node, ctx);
 }
 
 void Evaluator::warnUnknownModule(const std::string& name, const oscad::ModularCall& node) {
@@ -94,15 +89,8 @@ void Evaluator::callBuiltinModule(ResolveFn fn, const std::string& name, const o
     std::vector<std::unique_ptr<CSGNode>> children = std::move(treeStack_.back());
     treeStack_.pop_back();
 
-    // children() is a call-site substitution, not geometry of its own:
-    // its subtree is spliced into the enclosing accumulator.
-    if (name == "children") {
-        spliceModuleChildren(std::move(children), randsBefore, node);
-        return;
-    }
-
-    const bool uncacheable = (randsCallCount_ != randsBefore) ||
-                              std::any_of(children.begin(), children.end(), [](const auto& c) { return c->uncacheable; });
+    // Any rands() call since, a child's included: every child was resolved in fn.
+    const bool uncacheable = randsCallCount_ != randsBefore;
     auto treeNode = std::make_unique<CSGNode>();
     treeNode->kind = name;
     treeNode->node = &node;
@@ -268,19 +256,6 @@ std::vector<ColoredBody> Evaluator::evaluateImpl(const NodeList& nodes, EvalCont
         coverageResult = buildCoverageResult(roots, extra, coverageRecorder_);
     }
 
-    const bool anyShowOnly = std::any_of(result.begin(), result.end(),
-                                          [](const ColoredBody& b) { return b.role == BodyRole::ShowOnly; });
-    if (anyShowOnly) {
-        std::vector<ColoredBody> filtered;
-        for (ColoredBody& b : result) {
-            // rerootAtShowOnly already dropped everything outside the `!`;
-            // what is left is its subtree, `%` and `#` bodies included.
-            if (b.role == BodyRole::ShowOnly || b.role == BodyRole::Highlight ||
-                b.role == BodyRole::HighlightGhost || b.role == BodyRole::Background)
-                filtered.push_back(std::move(b));
-        }
-        return filtered;
-    }
     return result;
 }
 
@@ -303,7 +278,6 @@ void Evaluator::rerootAtShowOnly(std::vector<std::unique_ptr<CSGNode>>& tree) {
     while (!stack.empty()) {
         std::unique_ptr<CSGNode>& n = *stack.back();
         stack.pop_back();
-        if (!n) continue;
         if (n->kind == "show_only") found.push_back(&n);
         for (auto it = n->children.rbegin(); it != n->children.rend(); ++it) stack.push_back(&*it);
     }
@@ -311,9 +285,7 @@ void Evaluator::rerootAtShowOnly(std::vector<std::unique_ptr<CSGNode>>& tree) {
 
     if (found.size() > 1) {
         // Same rule as the reference: warn, and take the first.
-        const CSGNode& second = **found[1];
-        warn("More than one Root Modifier (!)",
-             second.node ? &second.node->position() : nullptr);
+        warn("More than one Root Modifier (!)", &(*found[1])->node->position());
     }
 
     // Moved out before the rest of the tree is dropped -- its owner is

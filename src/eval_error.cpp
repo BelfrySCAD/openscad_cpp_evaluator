@@ -37,9 +37,9 @@ const std::string& documentRoot() { return tDocumentRoot; }
 std::string relativeTo(const std::string& path, const std::string& base) {
     const std::filesystem::path p = oscad::pathFromUtf8(path);
     if (base.empty() || !p.is_absolute()) return path;
-    std::error_code ec;
+    std::error_code ec;  // on an error the result is empty, as it is for a path on another drive
     const std::filesystem::path rel = std::filesystem::relative(p, oscad::pathFromUtf8(base), ec);
-    return ec || rel.empty() ? path : oscad::utf8GenericFromPath(rel);
+    return rel.empty() ? path : oscad::utf8GenericFromPath(rel);
 }
 
 std::string locSuffix(const oscad::Position* pos, const std::string& base) {
@@ -153,7 +153,7 @@ std::string formatWarning(const std::string& msg, const oscad::Position* nodePos
 }
 
 bool isConfigVariable(const std::string& name) {
-    return !name.empty() && name[0] == '$' && name != "$children";
+    return name[0] == '$' && name != "$children";
 }
 
 bool declaresParam(const std::vector<std::unique_ptr<oscad::ParameterDeclaration>>& params, const std::string& name) {
@@ -189,7 +189,8 @@ void warnNamedArg(Evaluator& ev, NamedArgWarning w, const std::string& name, con
     case NamedArgWarning::None: return;
     case NamedArgWarning::Unexpected: warnUnexpectedNamedArg(ev, name, pos); return;
     case NamedArgWarning::SuppliedTwice: ev.warn("argument \"" + name + "\" supplied more than once", pos); return;
-    case NamedArgWarning::OverridesPositional: ev.warn("argument \"" + name + "\" overrides positional argument", pos); return;
+    default: ev.warn(  // OverridesPositional
+                 "argument \"" + name + "\" overrides positional argument", pos); return;
     }
 }
 
