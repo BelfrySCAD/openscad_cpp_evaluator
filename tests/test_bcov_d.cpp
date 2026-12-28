@@ -786,6 +786,8 @@ TEST(BcovSurface, GridsAreReadAsOpenscadReadsThem) {
         {"1 2x\n3 4\n", 0, true},
         {"1 2\n3 1e999\n", 0, true},                 // a number no double holds, too big
         {"1 2\n3 1e-400\n", 0, true},                // or too small
+        {"1 2\n3 1e-310\n", 0, true},                // or only as a subnormal,
+        {"1 2\n3 0x1p-1074\n", 0, true},             // in hex too, which RC1 does read
         {"1 2\n3 # 4\n", 0, true},                   // a comment starts a line or nothing
         {"1 2\n3 4\n5 x", 0, false},                 // silent in an unterminated last line
     };
@@ -900,6 +902,10 @@ TEST(BcovZip, MoreThanDeflateCanExpandToIsAnImpossibleSize) {
     std::string b = fileText(f.path);
     ASSERT_EQ(zipError(b), "");
     pokeLE<uint32_t>(b, b.size() - 22 - 51 + 24, 100000000u);  // under 2 GB, far over 1032:1
+    EXPECT_NE(zipError(b).find("entry 'a.txt' declares an impossible size"), std::string::npos) << zipError(b);
+
+    b = fileText(f.path);
+    pokeLE<uint32_t>(b, b.size() - 22 - 51 + 20, 0x90000000u);  // over the 2 GB the inflater can take
     EXPECT_NE(zipError(b).find("entry 'a.txt' declares an impossible size"), std::string::npos) << zipError(b);
 }
 

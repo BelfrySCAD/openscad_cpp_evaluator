@@ -258,6 +258,14 @@ std::vector<uint8_t> extractEntry(const std::vector<uint8_t>& file, const std::s
                                   "' uses an unsupported ZIP compression method (" + std::to_string(entry.method) +
                                   "; only stored and DEFLATE are supported)");
     }
+    // DEFLATE expands at most 1032:1, so a larger declared size is a lie,
+    // and its buffer would be allocated (and zeroed) before inflating.
+    // stb takes int lengths, so nothing past INT_MAX can be read either.
+    constexpr uint64_t kIntMax = static_cast<uint64_t>(std::numeric_limits<int>::max());
+    if (entry.method == 8 && (entry.compressedSize > kIntMax || entry.uncompressedSize > kIntMax ||
+                              entry.uncompressedSize > entry.compressedSize * 1032 + 1024)) {
+        throw std::runtime_error("'" + path + "': entry '" + entry.name + "' declares an impossible size");
+    }
     const size_t lh = entry.localHeaderOffset;
     if (lh > file.size() || file.size() - lh < 30 || readU32(&file[lh]) != 0x04034b50u) {
         throw std::runtime_error("'" + path + "': corrupt local file header for '" + entry.name + "'");
@@ -277,14 +285,6 @@ std::vector<uint8_t> extractEntry(const std::vector<uint8_t>& file, const std::s
     // DEFLATE stream (no zlib/gzip wrapper), so stb_image's
     // "_noheader_" decoder -- built for that same raw form when
     // decompressing PNG IDAT data -- applies directly.
-    // DEFLATE expands at most 1032:1, so a larger declared size is a lie,
-    // and its buffer would be allocated (and zeroed) before inflating.
-    // stb takes int lengths, so nothing past INT_MAX can be read either.
-    constexpr uint64_t kIntMax = static_cast<uint64_t>(std::numeric_limits<int>::max());
-    if (entry.compressedSize > kIntMax || entry.uncompressedSize > kIntMax ||
-        entry.uncompressedSize > entry.compressedSize * 1032 + 1024) {
-        throw std::runtime_error("'" + path + "': entry '" + entry.name + "' declares an impossible size");
-    }
     std::vector<uint8_t> out(entry.uncompressedSize);
     const int decoded = stbi_zlib_decode_noheader_buffer(
         reinterpret_cast<char*>(out.data()), static_cast<int>(out.size()),
