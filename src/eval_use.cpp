@@ -284,15 +284,14 @@ std::string normalPath(const std::string& p) {
 // not a mistake. Two different included files overriding each other are
 // silent too.
 //
-// `warnings`, when given, receives the file's parse-time warnings in the
+// `warnings` receives the file's parse-time warnings in the
 // order OpenSCAD's parser prints them: statement by statement, each
 // statement's undefined string escapes and the reassignments in its bodies,
 // in source order, then the reassignment it makes.
 std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::ASTNode*>& nodes,
-                                                 const std::string& mainFile, std::vector<std::string>* warnings) {
+                                                 const std::string& mainFile, std::vector<std::string>& warnings) {
     std::vector<Reassignment> found;
     auto merged = mergeReassignments(nodes, &found);
-    if (!warnings) return merged ? *merged : nodes;
     const std::string main = normalPath(mainFile);
     auto reassignment = [&](const Reassignment& r, std::vector<std::pair<int, std::string>>& out) {
         const std::string prevFile = normalPath(r.first->origin);
@@ -330,7 +329,7 @@ std::vector<const oscad::ASTNode*> mergeTopLevel(const std::vector<const oscad::
         for (const Reassignment& r : scan.reassigned) reassignment(r, lines);
         std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (; next < found.size() && found[next].here == &n->position(); ++next) reassignment(found[next], lines);
-        for (auto& l : lines) warnings->push_back(std::move(l.second));
+        for (auto& l : lines) warnings.push_back(std::move(l.second));
         lines.clear();
     }
     return merged ? *merged : nodes;
@@ -421,7 +420,7 @@ ResolvedUseScopes resolveUseGraph(const std::vector<const oscad::ASTNode*>& main
             for (const auto& n : files[i].ast) nodesIn.push_back(n.get());
         }
         FileWarnings& warnings = parseWarnings[normalPath(files[i].path)];
-        const std::vector<const oscad::ASTNode*> merged = mergeTopLevel(nodesIn, mainFile, &warnings.lines);
+        const std::vector<const oscad::ASTNode*> merged = mergeTopLevel(nodesIn, mainFile, warnings.lines);
 
         for (const oscad::ASTNode* nodePtr : merged) {
             if (nodePtr->kind() != oscad::NodeKind::UseStatement) {
@@ -555,7 +554,7 @@ ResolvedUseScopes resolveLibraryScopes(const std::vector<const oscad::ASTNode*>&
 
 void parseTimeWarnings(const std::vector<const oscad::ASTNode*>& nodes, const std::string& mainFile,
                        std::vector<std::string>& out) {
-    mergeTopLevel(nodes, mainFile, &out);
+    mergeTopLevel(nodes, mainFile, out);
 }
 
 ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& ownNodes, const std::string& currentFile,
@@ -570,7 +569,7 @@ ResolvedUseScopes resolveUseScopes(const std::vector<const oscad::ASTNode*>& own
         std::unordered_set<std::string> done;
         emitParseWarnings(normalPath(currentFile), parseWarnings, done, logFn);
     }
-    if (result.rootScope) result.rootScope->adoptTable(std::move(table));
+    result.rootScope->adoptTable(std::move(table));
     return result;
 }
 
