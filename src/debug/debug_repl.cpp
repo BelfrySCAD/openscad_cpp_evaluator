@@ -1,6 +1,7 @@
 #include "openscad_cpp_evaluator/debug_repl.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/value.hpp"
 
@@ -27,7 +28,7 @@ namespace {
 DebugRepl* g_activeDebugRepl = nullptr;
 
 extern "C" void handleSigint(int) {
-    if (g_activeDebugRepl) g_activeDebugRepl->requestPause();
+    g_activeDebugRepl->requestPause();  // installed only once this is set
 }
 
 std::string realpath(const std::string& path) {
@@ -349,7 +350,7 @@ std::pair<std::string, int> DebugRepl::frameLocation(int k, const std::vector<Ca
     const int n = static_cast<int>(callStack.size());
     std::string curOrigin = pauseOrigin;
     int curLine = pauseLine;
-    for (int i = 0; i < k && i < n; ++i) {
+    for (int i = 0; i < k && OSCAD_ALWAYS(i < n); ++i) {  // one frame per call, plus the top level
         const oscad::Position* callPos = callStack[static_cast<size_t>(n - 1 - i)].callPosition;
         curOrigin = callPos ? callPos->origin.str() : sourcePath_;
         curLine = callPos ? callPos->line : 0;
