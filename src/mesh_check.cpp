@@ -1,5 +1,7 @@
 #include "openscad_cpp_evaluator/mesh_check.hpp"
 
+#include "openscad_cpp_evaluator/always.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -31,11 +33,25 @@ void triVerts(const M& m, size_t t, Vert out[3]) {
     out[2] = m.triVerts[t * 3 + 2];
 }
 
+// Values per vertex: a position at least, whatever an unfinished mesh says.
+template <typename M>
+size_t strideOf(const M& m) { return std::max<size_t>(m.numProp, 3); }
+
+template <typename M>
+size_t vertCount(const M& m) { return m.vertProperties.size() / strideOf(m); }
+
 // Position of vertex v, whatever the stride happens to be.
 template <typename M>
 void pos(const M& m, Vert v, double out[3]) {
-    const size_t stride = m.numProp ? m.numProp : 3;
-    for (int i = 0; i < 3; ++i) out[i] = m.vertProperties[v * stride + i];
+    for (int i = 0; i < 3; ++i) out[i] = m.vertProperties[v * strideOf(m) + i];
+}
+
+// A face naming a vertex past the last. It has no position, so it can take
+// part in nothing.
+template <typename M>
+bool missesAVertex(const M& m, size_t t) {
+    const size_t n = vertCount(m);
+    return m.triVerts[t * 3] >= n || m.triVerts[t * 3 + 1] >= n || m.triVerts[t * 3 + 2] >= n;
 }
 
 // A face naming the same vertex twice. Its "edges" include a self-edge, so
@@ -65,9 +81,8 @@ bool degenerate(const M& m, size_t t) {
 // coordinates, matching the welding polyhedron() already does.
 template <typename M>
 size_t countUnwelded(const M& m) {
-    const size_t stride = m.numProp ? m.numProp : 3;
-    const size_t n = m.vertProperties.size() / stride;
-    const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, stride, 1e-6);
+    const size_t n = vertCount(m);
+    const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, strideOf(m), 1e-6);
     size_t extra = 0;
     for (size_t v = 0; v < n; ++v) extra += rep[v] != v;
     return extra;
@@ -163,6 +178,7 @@ std::string MeshDiagnosis::summary() const {
     add(degenerateFaces, "degenerate face", "degenerate faces");
     add(duplicateFaces, "duplicate face", "duplicate faces");
     add(unweldedVertices, "unwelded vertex", "unwelded vertices");
+    add(missingVertexFaces, "face naming a missing vertex", "faces naming a missing vertex");
     std::string out;
     for (size_t i = 0; i < parts.size(); ++i) {
         if (i) out += ", ";
@@ -175,8 +191,7 @@ template <typename M>
 MeshDiagnosis checkMesh(const M& mesh) {
     MeshDiagnosis d;
     const size_t tris = triCount(mesh);
-    const size_t stride = mesh.numProp ? mesh.numProp : 3;
-    const size_t nVerts = mesh.vertProperties.size() / stride;
+    const size_t nVerts = vertCount(mesh);
 
     // Directed uses per undirected edge. Directions are what distinguish a
     // consistently wound pair (a->b and b->a) from two faces wound the same
@@ -199,6 +214,10 @@ MeshDiagnosis checkMesh(const M& mesh) {
     vertTriList.reserve(tris * 3);
 
     for (size_t t = 0; t < tris; ++t) {
+        if (missesAVertex(mesh, t)) {
+            ++d.missingVertexFaces;
+            continue;
+        }
         if (degenerate(mesh, t)) ++d.degenerateFaces;
         // Counted, but NOT removed from the topology. A zero-area triangle
         // is still a face with three edges, and dropping it leaves those
@@ -228,7 +247,7 @@ MeshDiagnosis checkMesh(const M& mesh) {
     {
         std::vector<size_t> fill(vertTriStart.begin(), vertTriStart.end() - 1);
         for (size_t t = 0; t < tris; ++t) {
-            if (repeatsAVertex(mesh, t)) continue;   // skipped above too
+            if (missesAVertex(mesh, t) || repeatsAVertex(mesh, t)) continue;   // skipped above too
             Vert v[3];
             triVerts(mesh, t, v);
             for (int i = 0; i < 3; ++i) {
@@ -305,9 +324,8 @@ namespace {
 // so a mesh that is really closed reads as full of holes until it is done.
 template <typename M>
 std::vector<Vert> weldMap(const M& m, size_t& welded, double tolerance) {
-    const size_t stride = m.numProp ? m.numProp : 3;
-    const size_t n = m.vertProperties.size() / stride;
-    const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, stride, tolerance);
+    const size_t n = vertCount(m);
+    const std::vector<size_t> rep = weldPoints(m.vertProperties.data(), n, strideOf(m), tolerance);
     std::vector<Vert> remap(n);
     welded = 0;
     for (size_t v = 0; v < n; ++v) {
@@ -387,6 +405,10 @@ M repairMesh(const M& mesh, MeshRepairReport& report, double tolerance) {
     std::vector<std::pair<std::array<Vert, 3>, size_t>> byShape;
     byShape.reserve(nTris);
     for (size_t t = 0; t < nTris; ++t) {
+        if (missesAVertex(mesh, t)) {
+            isDegenerate[t] = 1;
+            continue;
+        }
         Vert v[3];
         triVerts(mesh, t, v);
         std::array<Vert, 3> f{remap[v[0]], remap[v[1]], remap[v[2]]};
@@ -627,6 +649,8 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
         tris.push_back({v[0], v[1], v[2]});
     }
 
+    const size_t nVerts = vertCount(mesh);
+
     // Removing a sliver can leave its neighbour split into pieces that are
     // themselves slivers, so this repeats. Bounded because each pass must
     // remove at least one face to continue.
@@ -636,6 +660,7 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
         for (size_t i = 0; i < tris.size(); ++i) {
             const auto& f = tris[i];
             if (f[0] == f[1] || f[1] == f[2] || f[0] == f[2]) continue;  // handled elsewhere
+            if (std::max({f[0], f[1], f[2]}) >= nVerts) continue;        // no such vertex: nothing to measure
             double a[3], b[3], c[3];
             pos(mesh, f[0], a); pos(mesh, f[1], b); pos(mesh, f[2], c);
             const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
@@ -742,7 +767,11 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // what stopped the last two from ever clearing.
             size_t nb = SIZE_MAX, fallback = SIZE_MAX;
             const uint64_t longEdge = edgeKey(undirected(a, b));
-            const auto wIt = std::lower_bound(wanted.begin(), wanted.end(), longEdge);  // collected above
+            const auto wIt = std::lower_bound(wanted.begin(), wanted.end(), longEdge);
+            if (OSCAD_NEVER(wIt == wanted.end() || *wIt != longEdge)) {  // collected above, from the same corners
+                ++report.leftBehind;
+                continue;
+            }
             for (size_t cand : ownersOf[static_cast<size_t>(wIt - wanted.begin())]) {
                 if (cand == si || dead[cand]) continue;
                 if (isSliver[cand]) {
@@ -766,7 +795,11 @@ M stripSlivers(const M& mesh, SliverStripReport& report) {
             // traverse it the same way round.
             const auto& n = tris[nb];
             int e = 0;
-            while (edgeKey(undirected(n[e], n[(e + 1) % 3])) != longEdge) ++e;
+            while (OSCAD_ALWAYS(e < 3) && edgeKey(undirected(n[e], n[(e + 1) % 3])) != longEdge) ++e;
+            if (OSCAD_NEVER(e == 3)) {  // ownersOf lists only faces with this edge
+                ++report.leftBehind;
+                continue;
+            }
             const Vert x = n[e], y = n[(e + 1) % 3], apex = n[(e + 2) % 3];
 
             dead[si] = 1;

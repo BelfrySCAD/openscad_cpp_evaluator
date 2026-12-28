@@ -689,6 +689,35 @@ TEST(BcovSliverStrip, ACornerInTwoCopiesBecomesOne) {
     EXPECT_EQ(report.restitched, 0u);
 }
 
+TEST(BcovMeshCheck, AFaceNamingAVertexThatDoesNotExistIsReported) {
+    // A whole tetrahedron and one face too many, naming the first vertex past the
+    // end or one far past it.
+    const manifold::MeshGL64 tetra = mesh64({0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2});
+    for (const uint64_t missing : {uint64_t{4}, uint64_t{1000000}, (uint64_t{1} << 32) + 1}) {
+        for (int corner = 0; corner < 3; ++corner) {
+            manifold::MeshGL64 mesh = tetra;
+            for (int i = 0; i < 3; ++i) mesh.triVerts.push_back(i == corner ? missing : static_cast<uint64_t>(i));
+            const MeshDiagnosis d = checkMesh(mesh);
+            EXPECT_EQ(d.summary(), "1 face naming a missing vertex") << missing << corner;
+            EXPECT_FALSE(d.manifold());
+            // Repair drops it; strip has no business with it and leaves it be.
+            MeshRepairReport repaired;
+            EXPECT_EQ(repairMesh(mesh, repaired).triVerts, tetra.triVerts);
+            EXPECT_EQ(repaired.summary(), "1 degenerate face dropped");
+            SliverStripReport stripped;
+            EXPECT_EQ(stripSlivers(mesh, stripped).triVerts.size(), 15u);
+            EXPECT_EQ(stripped.passes, 0u);
+        }
+    }
+}
+
+TEST(BcovMeshCheck, AMeshWithNoRoomForAPositionHasNoVertices) {
+    // Fewer than three values a vertex cannot be read as positions two or one apart.
+    manifold::MeshGL64 mesh = mesh64({0, 0, 0, 1}, {0, 1, 3});
+    mesh.numProp = 1;
+    EXPECT_EQ(checkMesh(mesh).summary(), "1 face naming a missing vertex");
+}
+
 TEST(BcovMeshRepair, AMeshOfNothingButDegenerateFacesComesOutEmpty) {
     MeshRepairReport report;
     const manifold::MeshGL64 out = repairMesh(mesh64({0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 1, 2}), report, 1e-6);
