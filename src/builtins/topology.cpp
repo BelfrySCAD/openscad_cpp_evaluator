@@ -1171,10 +1171,10 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
         return {};
     }
     const bool is2d = bLo->size() == 2;
-    std::optional<std::array<double, 3>> lo, hi;
+    std::array<double, 3> origin{}, hi{};   // of a solid's box
     if (!is2d) {
-        lo = std::array<double, 3>{(*bLo)[0], (*bLo)[1], (*bLo)[2]};
-        hi = std::array<double, 3>{(*bHi)[0], (*bHi)[1], (*bHi)[2]};
+        origin = {(*bLo)[0], (*bLo)[1], (*bLo)[2]};
+        hi = {(*bHi)[0], (*bHi)[1], (*bHi)[2]};
     }
     for (size_t a = 0; a < bLo->size(); ++a) {
         if (!((*bHi)[a] > (*bLo)[a])) {
@@ -1211,7 +1211,6 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     }
     const bool invert = truthy(params.at("invert"));
 
-    const std::array<double, 3> origin = *lo;
     std::array<double, 3> spacing{1.0, 1.0, 1.0};
     double edge = 0.0;
     // edge may also be one spacing per axis, as BOSL2's isosurface() takes
@@ -1449,7 +1448,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     std::array<double, 3> h = spacing;
     double c[3];
     for (int a = 0; a < 3; ++a) {
-        const double w = (*hi)[a] - origin[a];
+        const double w = hi[a] - origin[a];
         const double e = edgeVec ? edgeV[a] : edge;
         c[a] = marchGrid ? std::round(w / spacing[a]) : std::max(1.0, std::ceil(w / e - 1e-9));
     }
@@ -1460,7 +1459,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     size_t cells[3];
     for (int a = 0; a < 3; ++a) {
         cells[a] = static_cast<size_t>(c[a]);
-        if (!marchGrid) h[a] = ((*hi)[a] - origin[a]) / c[a];
+        if (!marchGrid) h[a] = (hi[a] - origin[a]) / c[a];
     }
     // One "outside" node beyond the box on every side, so every surface
     // closes; the clip below cuts that overhang back to the box.
@@ -1488,7 +1487,7 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
 
     if (solid.IsEmpty()) return {};
     solid = solid ^ manifold::Manifold::Cube(
-                        manifold::vec3((*hi)[0] - origin[0], (*hi)[1] - origin[1], (*hi)[2] - origin[2]))
+                        manifold::vec3(hi[0] - origin[0], hi[1] - origin[1], hi[2] - origin[2]))
                         .Translate(manifold::vec3(origin[0], origin[1], origin[2]));
     // A sample inside by less than rounding can show, 1e-300 say, leaves a
     // point or a sheet of no thickness.
