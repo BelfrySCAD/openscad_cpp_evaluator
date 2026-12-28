@@ -37,20 +37,13 @@ EvalContext Evaluator::blockScope(const EvalContext& ctx) const {
 
 void Evaluator::evalAssignment(const oscad::Assignment& node, EvalContext& ctx) {
     const std::string& name = node.name->name;
-    if (!name.empty() && name[0] == '$') {
+    if (name[0] == '$') {
         ctx.dyn->set(name, evalExprMaybeCompiled(*node.expr, ctx));
         ctx.dynExplicit->set(name, true);
         return;
     }
 
-    const oscad::Position* pos = &node.position();
-    if (const oscad::Position* const* firstPosEntry = ctx.dynPositions->find(name)) {
-        const oscad::Position* firstPos = *firstPosEntry;
-        const int firstLine = firstPos ? firstPos->line : 0;
-        warn("\"" + name + "\" was assigned on line " + std::to_string(firstLine) + " but was overwritten", pos);
-    }
     ctx.let_->set(name, evalExprMaybeCompiled(*node.expr, ctx));
-    ctx.dynPositions->set(name, pos);
 }
 
 void Evaluator::emitEcho(const std::vector<std::pair<std::optional<std::string>, Value>>& pairs) {

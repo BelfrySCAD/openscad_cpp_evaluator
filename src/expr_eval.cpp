@@ -37,9 +37,8 @@ bool ordered(Ord op, const T& x, const T& y) {
     case Ord::Lt: return x < y;
     case Ord::Gt: return y < x;
     case Ord::Le: return x < y || x == y; // false for NaN, as x <= y
-    case Ord::Ge: return y < x || x == y;
+    default: return y < x || x == y;      // Ge
     }
-    return false;
 }
 
 std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err, int depth = 0);
@@ -145,8 +144,6 @@ void Evaluator::emitWarning(const std::string& formatted) {
 }
 
 const oscad::Identifier* Evaluator::undefProbeTarget(const oscad::PrimaryCall& call) {
-    if (call.left->kind() != oscad::NodeKind::Identifier) return nullptr;
-    if (static_cast<const oscad::Identifier&>(*call.left).name != "is_undef") return nullptr;
     if (call.arguments.size() != 1) return nullptr;
     if (call.arguments[0]->kind() != oscad::NodeKind::PositionalArgument) return nullptr;
     const auto& arg = static_cast<const oscad::PositionalArgument&>(*call.arguments[0]);
@@ -158,7 +155,7 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
                                  bool warnIfUndef) {
     if (const Value* v = ctx.let_->find(name)) return *v;
 
-    if (!name.empty() && name[0] == '$') {
+    if (name[0] == '$') {
         // $-prefixed names are dynamic variables: a completely separate
         // namespace from lexically-scoped identifiers, never requiring a
         // scope declaration (unlike a bare identifier). Found via
@@ -251,8 +248,7 @@ const Value* Evaluator::libraryDollarDefault(const std::string& name, const Eval
     while (root && root->parent()) root = root->parent();
     if (!root || !libraryRoots_.count(root)) return nullptr;
     fileGlobal(*root, name);  // evaluates the file's globals, once
-    const auto it = usedFileCtx_.find(root);
-    return it == usedFileCtx_.end() ? nullptr : it->second.dyn->find(name);
+    return usedFileCtx_.at(root).dyn->find(name);
 }
 
 Value Evaluator::importLibrary(const std::string& path, bool privates, const oscad::ASTNode& node) {
@@ -267,7 +263,7 @@ Value Evaluator::importLibrary(const std::string& path, bool privates, const osc
         // nodes get their scopes the way `use`d files got theirs before the
         // run, or its bodies would run in the caller's scope.
         auto* table = const_cast<oscad::ScopeTable*>(scopeTable_);
-        if (!table || !rootCtx_) error("import: a library can only be imported while a script runs", node);
+        if (!table) error("import: a library can only be imported while a script runs", node);
         ImportedLibrary loaded{oscad::getProgramFromFile(path), {}, {}};
         std::vector<const oscad::ASTNode*> nodes = loaded.program.nodes;
         // The shared parse hands back the very nodes the main program holds
@@ -303,27 +299,27 @@ Value Evaluator::importLibrary(const std::string& path, bool privates, const osc
         Value done() { return Value{std::make_shared<const ValueObject>(ValueObject{std::move(items)})}; }
     } val, fn, mod;
     const auto exported = [&](const std::string& n) {
-        return !n.empty() && n[0] != '$' && (privates || n[0] != '_');
+        return n[0] != '$' && (privates || n[0] != '_');
     };
     for (const oscad::ASTNode* n : lib->own) {
         switch (n->kind()) {
             case oscad::NodeKind::Assignment: {
                 const std::string& name = static_cast<const oscad::Assignment&>(*n).name->name;
                 if (!exported(name)) break;
-                const std::optional<const Value*> v = fileGlobal(*lib->root, name);
-                val.put(name, v && *v ? **v : Value{});
+                const Value* v = *fileGlobal(*lib->root, name); // lib is one of the files it knows
+                val.put(name, v ? *v : Value{});
                 break;
             }
             case oscad::NodeKind::FunctionDeclaration: {
                 const std::string& name = static_cast<const oscad::FunctionDeclaration&>(*n).name->name;
                 if (!exported(name)) break;
-                if (ClosurePtr ref = functionReference(name, lib->root)) fn.put(name, Value{std::move(ref)});
+                fn.put(name, Value{functionReference(name, lib->root)});
                 break;
             }
             case oscad::NodeKind::ModuleDeclaration: {
                 const std::string& name = static_cast<const oscad::ModuleDeclaration&>(*n).name->name;
                 if (!exported(name)) break;
-                if (ClosurePtr ref = moduleReference(name, lib->root)) mod.put(name, Value{std::move(ref)});
+                mod.put(name, Value{moduleReference(name, lib->root)});
                 break;
             }
             default:
@@ -357,13 +353,13 @@ Value Evaluator::applyRange(const Value& startV, const Value& endV, const Value&
         return Value{};
     }
     const double* stepD = std::get_if<double>(&stepV);
-    if (!implicitStep && !stepD) {
+    if (!stepD) {
         warn("Unable to convert [...:" + fmtValue(stepV) + ":...] to a step value", pos);
         return Value{};
     }
     double start = *startD;
     double end = *endD;
-    double step = stepD ? *stepD : 1.0;
+    double step = *stepD;
     // A range whose begin is already past its end iterates zero times, which
     // is almost always a typo -- [5:0] where [5:-1:0] was meant. Reported
     // here, at construction, because that is where the reference reports it:
@@ -425,9 +421,6 @@ Value Evaluator::applyBinaryOp(oscad::NodeKind kind, const Value& a, const Value
         return result;
     };
     const auto order = [&](Ord op) -> Value {
-        if (const double* da = std::get_if<double>(&a)) {
-            if (const double* db = std::get_if<double>(&b)) return Value{ordered(op, *da, *db)};
-        }
         std::string err;
         if (const auto r = oscOrder(op, a, b, err)) return Value{*r};
         warn(err, &pos);

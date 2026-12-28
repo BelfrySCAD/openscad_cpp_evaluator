@@ -53,7 +53,7 @@ CallArgs resolveArgs(Evaluator& ev, const std::vector<std::unique_ptr<oscad::Arg
         if (argPtr->kind() == oscad::NodeKind::PositionalArgument) {
             auto& a = static_cast<const oscad::PositionalArgument&>(*argPtr);
             result.positional.emplace_back(pos++, ev.evalExprMaybeCompiled(*a.expr, ctx));
-        } else if (argPtr->kind() == oscad::NodeKind::NamedArgument) {
+        } else {
             auto& a = static_cast<const oscad::NamedArgument&>(*argPtr);
             result.named.emplace_back(a.name->name, ev.evalExprMaybeCompiled(*a.expr, ctx));
         }
@@ -92,7 +92,7 @@ ResolvedCallArgs resolveCallArgs(Evaluator& ev, const std::vector<std::unique_pt
 
     bool anyDollar = false;
     for (const auto& [key, value] : args.named) {
-        if (!key.empty() && key[0] == '$') {
+        if (key[0] == '$') {
             anyDollar = true;
             break;
         }
@@ -101,7 +101,7 @@ ResolvedCallArgs resolveCallArgs(Evaluator& ev, const std::vector<std::unique_pt
 
     EvalContext effCtx = ctx.childCtx();
     for (const auto& [key, value] : args.named) {
-        if (!key.empty() && key[0] == '$') effCtx.dyn->set(key, value);
+        if (key[0] == '$') effCtx.dyn->set(key, value);
     }
     return ResolvedCallArgs{std::move(args), std::move(effCtx)};
 }
