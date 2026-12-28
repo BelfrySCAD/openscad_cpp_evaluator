@@ -2,7 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 
 #include "test_helpers.hpp"
 
@@ -26,6 +28,20 @@ std::vector<std::string> warningsOf(const std::string& src) {
 }
 
 const manifold::Manifold& soleBody(const Evaluated& e) { return *e.bodies.at(0).body; }
+
+// How far the skin's corners are from the line a-b: the least and the most.
+std::pair<double, double> distancesFrom(const manifold::Manifold& skin, manifold::vec3 a, manifold::vec3 b) {
+    const manifold::MeshGL64 m = skin.GetMeshGL64();
+    double least = 1e300, most = 0;
+    for (size_t v = 0; v < m.vertProperties.size(); v += m.numProp) {
+        const manifold::vec3 p(m.vertProperties[v], m.vertProperties[v + 1], m.vertProperties[v + 2]), ab = b - a;
+        const double t = std::clamp(manifold::la::dot(p - a, ab) / manifold::la::dot(ab, ab), 0.0, 1.0);
+        const double d = manifold::la::length(p - (a + ab * t));
+        least = std::min(least, d);
+        most = std::max(most, d);
+    }
+    return {least, most};
+}
 
 } // namespace
 
@@ -194,4 +210,34 @@ TEST(AlphaWrap, FeatureLevelTwoMeansPoints) {
     evalSrc("echo(supported_feature(\"alpha-wrap\"));", [&](const std::string& m) { out.push_back(m); });
     ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0], "ECHO: 2");
+}
+
+TEST(AlphaWrap, ATriangleWithItsCornersInLineIsWrappedAsTheLineItIs) {
+    struct Case { const char* call; double offset; manifold::vec3 a, b; };
+    const Case cases[] = {
+        {"alpha_wrap(0.3, 0.0006568) polyhedron([[0,0,0],[0.421875,-0.5625,1.265625],[-0.1875,0.25,-0.5625]], [[0,2,1]]);",
+         0.0006568, {0.421875, -0.5625, 1.265625}, {-0.1875, 0.25, -0.5625}},
+        {"alpha_wrap(0.1, 2.53e-06) polyhedron([[0,0,0],[0.125,0.75,-0.75],[-0.125,-0.75,0.75]], [[0,1,2]]);",
+         2.53e-6, {0.125, 0.75, -0.75}, {-0.125, -0.75, 0.75}},
+        {"alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.125,0.75,-0.75],[1,6,-6]], [[1,2,0]]);", 1e-3, {0, 0, 0}, {1, 6, -6}},
+        // Not quite in line, by 1e-6 of the length: far less than the offset.
+        {"alpha_wrap(0.1, 1e-3) polyhedron([[0,0,0],[0.375,0.75,-0.75],[0.5,1,-1.000002]], [[2,0,1]]);", 1e-3, {0, 0, 0},
+         {0.5, 1, -1}},
+        {"alpha_wrap(0.1, 1e-4) polyhedron([[0,0,0],[0.25,-0.375,0.75],[0.5000005,-0.75,1.5]], [[1,2,0]]);", 1e-4, {0, 0, 0},
+         {0.5, -0.75, 1.5}},
+    };
+    for (const Case& c : cases) {
+        const Evaluated e = evalSrc(c.call);
+        ASSERT_EQ(e.bodies.size(), 1u) << c.call;
+        const manifold::Manifold& skin = soleBody(e);
+        ASSERT_EQ(skin.Status(), manifold::Manifold::Error::NoError) << c.call;
+        EXPECT_EQ(skin.Decompose().size(), 1u) << c.call;
+        const auto [least, most] = distancesFrom(skin, c.a, c.b);
+        EXPECT_NEAR(least, c.offset, 0.03 * c.offset) << c.call;
+        EXPECT_NEAR(most, c.offset, 0.03 * c.offset) << c.call;
+        // A rod with round ends holds it; its corners are all on that surface.
+        const double length = manifold::la::length(c.b - c.a), area = std::numbers::pi * c.offset * c.offset;
+        EXPECT_LT(skin.Volume(), area * (length + 4 * c.offset / 3)) << c.call;
+        EXPECT_GT(skin.Volume(), 0.3 * area * length) << c.call;
+    }
 }

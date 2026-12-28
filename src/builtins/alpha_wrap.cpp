@@ -79,6 +79,10 @@ V3 cross(V3 a, V3 b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b
 double len(V3 a) { return std::sqrt(dot(a, a)); }
 
 struct Tri { V3 a, b, c; };
+// The square of a triangle's height over its length: below this it is a
+// sliver, and below the next its corners are in line as far as a float says.
+constexpr double kSliver2 = 1e-6;
+constexpr double kInLine2 = 1e-14;
 
 // Closest point on a triangle (Ericson, Real-Time Collision Detection 5.1.5).
 V3 closestOnTri(V3 p, const Tri& t) {
@@ -94,12 +98,31 @@ V3 closestOnTri(V3 p, const Tri& t) {
     double d5 = dot(ab, cp), d6 = dot(ac, cp);
     if (d6 >= 0 && d5 <= d6) return t.c;
     double vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) return t.a + ac * (d2 / (d2 - d6));
+    if (vb <= 0 && d6 <= 0) return t.a + ac * (d2 / (d2 - d6));
     double va = d3 * d6 - d5 * d4;
-    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
-        return t.b + (t.c - t.b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    if (va <= 0) return t.b + (t.c - t.b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
     double den = 1.0 / (va + vb + vc);
+    // A sliver's weights are off by far more than its width, so only the one
+    // across it is used: the place along it is measured afresh.
+    if (const double ab2 = dot(ab, ab); va + vb + vc < kSliver2 * ab2 * ab2) {
+        const V3 q = t.a + ac * (vc * den);
+        return q + ab * (dot(ab, p - q) / ab2);
+    }
     return t.a + ab * (vb * den) + ac * (vc * den);
+}
+
+// What closestOnTri() needs of a triangle much longer than it is wide: its
+// longest side first. One whose corners are in line but for rounding is that
+// side alone, as the sums there would be nothing but rounding.
+Tri tidied(const Tri& t) {
+    const std::array<Tri, 3> turns{t, Tri{t.b, t.c, t.a}, Tri{t.c, t.a, t.b}};
+    const Tri& l = *std::max_element(turns.begin(), turns.end(), [](const Tri& x, const Tri& y) {
+        return dot(x.b - x.a, x.b - x.a) < dot(y.b - y.a, y.b - y.a);
+    });
+    const V3 ab = l.b - l.a, n = cross(ab, l.c - l.a);
+    const double ab4 = dot(ab, ab) * dot(ab, ab);
+    if (dot(n, n) <= kInLine2 * ab4) return {l.a, l.b, l.a};
+    return dot(n, n) < kSliver2 * ab4 ? l : t;
 }
 
 // Separating-axis test: does the tetrahedron overlap the triangle?
@@ -128,7 +151,10 @@ bool tetTriOverlap(const V3 q[4], const Tri& t) {
 // whether a tetrahedron overlaps any of them.
 class Oracle {
 public:
-    explicit Oracle(std::vector<Tri> t) : tris_(std::move(t)) { build(0, static_cast<int>(tris_.size())); }
+    explicit Oracle(std::vector<Tri> t) : tris_(std::move(t)) {
+        for (Tri& tri : tris_) tri = tidied(tri);
+        build(0, static_cast<int>(tris_.size()));
+    }
 
     V3 lo() const { return nodes_[0].lo; }
     V3 hi() const { return nodes_[0].hi; }
