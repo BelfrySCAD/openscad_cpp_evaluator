@@ -1490,7 +1490,9 @@ std::vector<ColoredBody> generateLevelSet(Evaluator& ev, const CSGParams& params
     solid = solid ^ manifold::Manifold::Cube(
                         manifold::vec3((*hi)[0] - origin[0], (*hi)[1] - origin[1], (*hi)[2] - origin[2]))
                         .Translate(manifold::vec3(origin[0], origin[1], origin[2]));
-    if (solid.IsEmpty()) return {};
+    // A sample inside by less than rounding can show, 1e-300 say, leaves a
+    // point or a sheet of no thickness.
+    if (solid.IsEmpty() || solid.Volume() == 0) return {};
     ColoredBody b;
     b.body = std::move(solid);
     std::vector<ColoredBody> out;

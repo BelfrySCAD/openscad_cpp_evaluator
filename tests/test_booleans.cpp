@@ -1372,6 +1372,16 @@ TEST(LevelSet, AnIsovalueNearTheLargestNumberStillCounts) {
     EXPECT_GE(soleBody(most).Volume(), 1.0 - 1.0 / 48 - 1e-12);
 }
 
+TEST(LevelSet, ASampleInsideByNextToNothingIsNoSolid) {
+    // The surface goes round the sample at no distance from it: a body of one
+    // point, or a sheet, without volume.
+    for (const char* in : {"i==0&&j==0&&k==0", "i==1&&j==1&&k==1", "k==1"}) {
+        Evaluated e = evalSrc(std::string("levelset([for(i=[0:2])[for(j=[0:2])[for(k=[0:2]) ") + in +
+                              " ? -1e-300 : 1]]], bounds=[[0,0,0],[1,1,1]]);");
+        EXPECT_TRUE(e.bodies.empty()) << in;
+    }
+}
+
 TEST(LevelSet, ABoxThatNearlyReachesTheLargestNumberWarns) {
     const std::vector<std::string> w =
         levelsetWarnings("levelset([[[-1,-1],[-1,-1]],[[-1,-1],[-1,-1]]], bounds=[[0,0,0],[1.7e308,1,1]]);");
