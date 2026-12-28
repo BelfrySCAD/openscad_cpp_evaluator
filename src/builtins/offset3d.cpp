@@ -1427,10 +1427,19 @@ Manifold offset3d(const Manifold& m, double d, Offset3DMode mode, int segs) {
     // chamfered 10-cube's volume at 1e5 from it.
     const manifold::Box bb = m.BoundingBox();
     const vec3 c = (bb.min + bb.max) / 2.0;
+    // And at a size of 1 or more, as the smallest lengths it tells apart are
+    // set against that: a power of two moves no digit. Not so large that the
+    // rounding of a place far from the origin shows (1e-16 of it). A huge part
+    // is made smaller, as the squares of 1e160 are infinite.
+    const vec3 half = bb.max - c;
+    const double size = std::max({maxAbs({half}), std::fabs(d), 1e-6 * maxAbs({c})});
+    const double up = size < 1 || size > 1e15 ? std::ldexp(1.0, std::min(1000, -std::ilogb(size))) : 1.0;
     // A leaf first: Translate() of a lazy CSG result pushes the move into its
     // operands and redoes the booleans out there (t41 seed 2 lost 0.114).
-    Mesh mm = meshOf(offsetCentered(bare(m.Translate(-c)), d, mode, segs));
-    for (vec3& v : mm.V) v += c;
+    Mesh mm = meshOf(m.Translate(-c));
+    for (vec3& v : mm.V) v *= up;
+    mm = meshOf(offsetCentered(fromMesh(mm.V, mm.T), d * up, mode, segs));
+    for (vec3& v : mm.V) v = v / up + c;
     return fromMesh(mm.V, mm.T);
 }
 

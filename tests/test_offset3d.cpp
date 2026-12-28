@@ -223,6 +223,20 @@ TEST(Offset3D, CavitiesInOneWallAreKept) {
                std::pow(10.2, 3) - 4 * std::pow(0.8, 3));
 }
 
+TEST(Offset3D, APartOfAnySizeIsOffsetTheSame) {
+    // Below 1e-7 the distance was taken for nothing, whatever it is of the part,
+    // and from 1e77 the squares of lengths overflow.
+    for (const char* s : {"1e-3", "1e-8", "1e-30", "1e90"})
+        for (const std::string& at : {"[0,0,0]", "[5,0,3]"}) {
+            const std::string S = std::string("s=") + s + ";";
+            const double unit = std::pow(std::stod(s), 3);
+            EXPECT_NEAR(vol(S + "offset(delta=s) translate(s*" + at + ") cube(4*s);") / unit, 216, 1e-3) << s;
+            EXPECT_NEAR(vol(S + "offset(delta=-s) translate(s*" + at + ") cube(4*s);") / unit, 8, 1e-3) << s;
+        }
+    // Still nothing: a billionth of the part.
+    EXPECT_EQ(vol("offset(delta=1e-9) cube(1);"), 1);
+}
+
 TEST(Offset3D, FarFromTheOriginIsTheSame) {
     // The offset runs at the origin: Manifold's union lost 0.35 of this
     // volume at 1e5 from it.

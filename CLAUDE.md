@@ -2538,7 +2538,18 @@ and Manifold later collapsed it with 0.27 of the volume.
   definition (in A, in a piece) so a spurious solid or void goes and a real one stays. A void is
   never `Compose`d back (Compose ignores an inside-out shell): solids minus voids turned right side
   out, from the outside in, so that a solid inside a void is added after that void is taken out.
-- `|d|` below `1e-7` of the part's size returns the input: double precision cannot place it.
+- **Lengths are told apart against a size of at least 1**, so a smaller part is scaled up by a power
+  of two (no digit changes) and back; one past 1e15 is scaled down, as squares of lengths overflow
+  from 1e154. `|d|` below `1e-7` of the part's size returns the input:
+  double precision cannot place it.
+- **A face narrower than the hair has no normal worth the name.** Outward, `Simplify` takes such
+  steps out of the input first (`hasHairline`): a miter on a 2e-11 nick reached 1e10. It tries 1e-9,
+  1e-8 and 1e-7 of the size and keeps the first that leaves nothing up to 30 times as wide;
+  collapsing only some of a cluster of steps leaves worse normals than leaving all of them.
+- **Flat means flat to `kFlat`'s angle, everywhere.** A side made of several squares, each off by
+  rounding, is one side: `corners2D` finds the exact hull first and drops points on a side after
+  (dropping them in the walk lost real corners), and a neighbour in front of a face by less than
+  that angle does not make a corner a saddle.
 
 **Exact contact.** Where parts meet at precisely the offset distance, every contact joins (the
 growth by `1e-9·scale` above), so the result is the one just past contact. Do not check that
