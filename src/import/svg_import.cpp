@@ -194,7 +194,9 @@ bool validRefs(const std::string& s, size_t b, size_t e, const Entities& ents) {
         const std::string digits = ref.substr(hex ? 2 : 1);
         if (digits.empty() || digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
             return false;
-        const unsigned long cp = digits.size() > 8 ? 0 : std::strtoul(digits.c_str(), nullptr, hex ? 16 : 10);
+        const size_t first = std::min(digits.find_first_not_of('0'), digits.size());
+        const unsigned long cp =
+            digits.size() - first > 8 ? 0 : std::strtoul(digits.c_str() + first, nullptr, hex ? 16 : 10);
         const bool isChar = cp == 0x9 || cp == 0xA || cp == 0xD || (cp >= 0x20 && cp <= 0xD7FF) ||
                             (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF);
         if (!isChar) return false;

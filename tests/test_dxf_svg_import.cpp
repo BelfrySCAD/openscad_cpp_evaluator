@@ -436,6 +436,45 @@ TEST(SvgImport, WellFormedXmlThatIsNotSvgImportsNothing) {
     }
 }
 
+namespace {
+
+// What an SVG file holding a rect of 5 by 2 comes to: "drawn", "nothing"
+// (or a rect of another size) or "refused".
+std::string svgOutcome(const std::string& text) {
+    const auto path = tempPath("outcome.svg");
+    writeFile(path, text);
+    std::string outcome;
+    try {
+        const std::vector<Contour2d> contours = loadSvgContours(path.string());
+        double width = 0, height = 0;
+        for (const Contour2d& c : contours)
+            for (const auto& p : c) {
+                width = std::max(width, p[0]);
+                height = std::max(height, -p[1]);
+            }
+        outcome = std::abs(width - 5) < 1e-6 && std::abs(height - 2) < 1e-6 ? "drawn" : "nothing";
+    } catch (const std::exception&) {
+        outcome = "refused";
+    }
+    std::filesystem::remove(path);
+    return outcome;
+}
+
+const std::string kSvgRect = "<rect width=\"5\" height=\"2\"/>";
+const std::string kSvgDrawing = "<svg>" + kSvgRect + "</svg>";
+
+} // namespace
+
+TEST(SvgImport, ACharacterReferenceMayHaveLeadingZeros) {
+    const auto width = [](const std::string& w) { return "<svg><rect width=\"" + w + "\" height=\"2\"/></svg>"; };
+    EXPECT_EQ(svgOutcome(width("&#0000000053;")), "drawn");
+    EXPECT_EQ(svgOutcome(width("&#x000000000035;")), "drawn");
+    // Too large, also where 32 or 64 bits would wrap round to 53; and 0.
+    EXPECT_EQ(svgOutcome(width("&#4294967349;")), "refused");
+    EXPECT_EQ(svgOutcome(width("&#18446744073709551669;")), "refused");
+    EXPECT_EQ(svgOutcome(width("5&#00000000000;")), "refused");
+}
+
 // A directory named .svg cannot be read: OpenSCAD's words, not ours.
 TEST(SvgImport, UnreadableSvgGetsOpenScadsMessage) {
     const auto path = tempPath("a_directory.svg");
