@@ -2060,6 +2060,12 @@ const std::vector<std::string>& exportExtensions() {
     return exts;
 }
 
+// A mesh file holds single precision, where a larger coordinate is infinite.
+static void refuseInfinite(const std::vector<float>& coords) {
+    if (!std::all_of(coords.begin(), coords.end(), [](float c) { return std::isfinite(c); }))
+        throw std::runtime_error("The model is too large to export: a coordinate is past 3.4e38");
+}
+
 std::vector<std::string> exportModel(const std::string& path, const std::vector<ColoredBody>& bodies,
                                       const ExportOptions& opts) {
     std::string ext = opts.format.empty() ? lowerExtension(path) : opts.format;
@@ -2125,6 +2131,7 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
             splitBodiesForExport(bodies, &openParts, opts.splitComponents, opts.splitColors);
         reportOpen(openParts);
         if (objects.empty()) throw std::runtime_error("No geometry to export");
+        for (const ExportObject& o : objects) refuseInfinite(o.verts);
         if (ext == ".3mf") {
             writeThreeMf(path, objects);
         } else if (ext == ".amf") {
@@ -2145,6 +2152,7 @@ std::vector<std::string> exportModel(const std::string& path, const std::vector<
 
     std::vector<int> openParts;
     manifold::MeshGL mesh = mergeBodies(bodies, openParts);
+    refuseInfinite(mesh.vertProperties);
     reportOpen(openParts);
 
     if (opts.stripSlivers) {

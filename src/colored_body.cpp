@@ -256,6 +256,8 @@ manifold::Manifold unionWelded(std::vector<manifold::Manifold> parts) {
         whole = whole.Union(boxes.back());
     }
     const double eps = 1e-9 * manifold::la::length(whole.Size());
+    // Past 1e153 or so the size has no square, and no hair to grow by.
+    if (!std::isfinite(eps)) return manifold::Manifold::BatchBoolean(parts, manifold::OpType::Add);
     const double reach = 10 * eps;   // a rounding gap is ~1e-15 of the size
     PosMap movedFrom;
     std::vector<manifold::Box> meets;
