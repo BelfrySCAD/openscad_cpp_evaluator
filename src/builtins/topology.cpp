@@ -126,15 +126,6 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
     return result;
 }
 
-// fill() -- 2D only: union the children, then discard every hole, keeping
-// just the outer boundaries. Ported from the reference's applyFill2D: union
-// the children, keep only the *positive* outlines, then re-union those (two
-// outers can overlap once the holes between them are gone, and the result
-// has to come back as one sanitized region rather than a pile of loops).
-//
-// A 3D child gets the reference's own "not yet implemented for 3D" warning
-// and contributes nothing.
-
 CSGParams resolveFill(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
     (void)args;
@@ -145,56 +136,42 @@ CSGParams resolveFill(Evaluator& ev, const oscad::ModularCall& node, EvalContext
 }
 
 namespace {
-
-// Shoelace. Manifold orients an outer contour counter-clockwise (positive
-// area) and a hole clockwise, so the sign is the whole test.
-double signedArea(const manifold::SimplePolygon& poly) {
-    double a = 0.0;
-    for (size_t i = 0, n = poly.size(); i < n; ++i) {
-        const auto& p = poly[i];
-        const auto& q = poly[(i + 1) % n];
-        a += static_cast<double>(p.x) * q.y - static_cast<double>(q.x) * p.y;
+// `shape` without its holes: the contours that run counter-clockwise.
+manifold::CrossSection withoutHoles(const manifold::CrossSection& shape) {
+    manifold::Polygons outlines;
+    for (manifold::SimplePolygon& ring : shape.ToPolygons()) {
+        double area = 0.0;
+        for (size_t i = 0; i < ring.size(); ++i) area += manifold::la::cross(ring[i], ring[(i + 1) % ring.size()]);
+        if (area > 0) outlines.push_back(std::move(ring));
     }
-    return a / 2.0;
+    return manifold::CrossSection(outlines, manifold::CrossSection::FillRule::NonZero);
 }
-
 } // namespace
 
-std::vector<ColoredBody> generateFill(Evaluator& ev, const CSGParams&,
-                                       const std::vector<std::unique_ptr<CSGNode>>& children,
+// fill(): the outlines of the 2D children's union, without its holes, which
+// also covers what stands in them. A bay that is open to the outside stays
+// open, and so does the space between pieces that touch only at points. A hole
+// that touches the top of its outline is left as it is: Clipper2 makes it a
+// part of that outline, and OpenSCAD gives the same. 3D children add nothing
+// but a warning. background/highlight/show_only bodies pass through untouched,
+// as in hull(). Written from a behaviour specification, not from OpenSCAD's
+// source.
+std::vector<ColoredBody> generateFill(Evaluator& ev, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>& children,
                                        const oscad::ASTNode& node) {
-    const std::vector<ColoredBody> bodies = flattenCsgTree(children);
-    if (bodies.empty()) return {};
-    const RoleSplit split = splitByRole(bodies);
-
-    std::optional<ColoredBody> filled;
-    if (!split.foreground.empty()) {
-        for (const ColoredBody& c : split.foreground) {
-            if (c.body) {
-                ev.warn("fill() not yet implemented for 3D", &node.position());
-                break;
-            }
-        }
-        if (const std::optional<manifold::CrossSection> cs = toCrossSection(split.foreground)) {
-            manifold::Polygons outers;
-            for (const manifold::SimplePolygon& loop : cs->ToPolygons()) {
-                if (signedArea(loop) > 0.0) outers.push_back(loop);
-            }
-            if (!outers.empty()) {
-                ColoredBody cb;
-                cb.section = manifold::CrossSection(outers, manifold::CrossSection::FillRule::Positive);
-                cb.color = split.foreground.front().color;
-                filled = std::move(cb);
-            }
-        }
-    }
+    const RoleSplit split = splitByRole(flattenCsgTree(children));
+    if (std::any_of(split.foreground.begin(), split.foreground.end(),
+                    [](const ColoredBody& c) { return c.body.has_value(); }))
+        ev.warn("fill() not yet implemented for 3D", &node.position());
 
     std::vector<ColoredBody> result;
-    if (filled) result.push_back(std::move(*filled));
-    result.insert(result.end(), split.background.begin(), split.background.end());
-    result.insert(result.end(), split.highlight.begin(), split.highlight.end());
-    result.insert(result.end(), split.showOnly.begin(), split.showOnly.end());
-    result.insert(result.end(), split.displayOnly.begin(), split.displayOnly.end());
+    if (const auto shape = toCrossSection(split.foreground); shape && !shape->IsEmpty()) {
+        ColoredBody cb;
+        cb.section = withoutHoles(*shape);
+        cb.color = split.foreground.front().color;
+        result.push_back(std::move(cb));
+    }
+    for (const auto* group : {&split.background, &split.highlight, &split.showOnly, &split.displayOnly})
+        result.insert(result.end(), group->begin(), group->end());
     return result;
 }
 

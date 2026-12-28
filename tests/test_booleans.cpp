@@ -608,7 +608,7 @@ TEST(Minkowski2D, AShapeWithAHoleHasBothItsContoursSwept) {
 
 // -- fill() ---------------------------------------------------------------
 //
-// 2D only: union the children, then drop every hole. Each area below was
+// Everything the children enclose together. Each area below was
 // checked against OpenSCAD 2026.02.01 by extruding the same shape and
 // comparing STL volumes -- the filled cases matched to 0.0000.
 
@@ -622,9 +622,7 @@ TEST(Fill, ClosesAHole) {
 }
 
 TEST(Fill, MergesOverlappingOutlinesIntoOne) {
-    // Two holed squares 4 apart. Filling drops both holes and the outer
-    // boundaries then overlap, so the result must be re-unioned into a
-    // single 14x10 region rather than left as two loops.
+    // Two holed squares 4 apart make one 14x10 region.
     Evaluated e = evalSrc(
         "fill() { difference() { square(10, center=true); circle(3, $fn=64); }"
         "         translate([4,0]) difference() { square(10, center=true); circle(3, $fn=64); } }");
@@ -634,8 +632,7 @@ TEST(Fill, MergesOverlappingOutlinesIntoOne) {
 }
 
 TEST(Fill, NestedOutlinesCollapseToTheOutermost) {
-    // A ring inside another ring's hole: only the outermost boundary is
-    // positive, so everything inside it fills solid.
+    // A ring inside another ring's hole: everything inside the outer one fills.
     Evaluated e = evalSrc(
         "fill() { difference() { circle(10, $fn=64); circle(8, $fn=64); }"
         "         difference() { circle(6, $fn=64); circle(4, $fn=64); } }");
@@ -655,14 +652,11 @@ TEST(Fill, LeavesADisjointRegionDisjoint) {
 }
 
 TEST(Fill, HoleLeftOpenToTheOutsideIsNotAHole) {
-    // Notching the ring so its inner void connects to the outside leaves one
-    // positive outline, which fills to the full disc -- same as the closed
-    // ring above, and the same as OpenSCAD gives.
-    Evaluated e = evalSrc(
-        "fill() difference() { difference() { circle(10, $fn=64); circle(8, $fn=64); } square(3); }");
+    // A slot through one wall of the ring: a C, whose inside is a bay.
+    Evaluated e = evalSrc("fill() difference() { square(20); translate([2,2]) square(16); translate([9,-1]) square([2,4]); }");
     ASSERT_EQ(e.bodies.size(), 1u);
     ASSERT_TRUE(e.bodies[0].section.has_value());
-    EXPECT_NEAR(e.bodies[0].section->Area(), 313.6548, 0.01);
+    EXPECT_NEAR(e.bodies[0].section->Area(), 400.0 - 256.0 - 4.0, 1e-6);
 }
 
 TEST(Fill, SolidShapeIsUnchanged) {
@@ -682,6 +676,143 @@ TEST(Fill, ThreeDeeChildWarnsAndContributesNothing) {
 TEST(Fill, NoChildrenIsEmptyNotAnError) {
     Evaluated e = evalSrc("fill();");
     EXPECT_TRUE(e.bodies.empty());
+}
+
+namespace {
+double filledArea(const std::string& code) {
+    Evaluated e = evalSrc(code);
+    EXPECT_EQ(e.bodies.size(), 1u) << code;
+    return e.bodies.size() == 1 && e.bodies[0].section ? e.bodies[0].section->Area() : -1.0;
+}
+} // namespace
+
+TEST(Fill, AreasAreOpenScads) {
+    // From OpenSCAD 2026.11-RC1.
+    const std::pair<double, const char*> shapes[] = {
+        {400, "fill() difference(){square(20);translate([5,5])square(5);}"},
+        {400, "fill() {difference(){square(20);translate([2,2])square(16);} translate([8,8])square(2);}"},
+        {460, "fill() {difference(){square(20);translate([5,-1])square([10,16]);} translate([0,-3])square([20,4]);}"},
+        {250, "fill() difference(){square(20);translate([5,-1])square([10,16]);}"},
+        {50, "fill() {square(5);translate([5,5])square(5);}"},
+        {50, "fill() polygon([[0,0],[10,10],[10,0],[0,10]]);"},
+        {100, "fill() difference(){square(10);polygon([[0,5],[5,2],[5,8]]);}"},
+        {100, "fill() polygon([[0,0],[10,0],[10,10],[0,10],[2,2],[8,2],[8,8],[2,8]],[[0,1,2,3],[4,5,6,7]]);"},
+        {144, "fill() difference(){square(12);translate([3,3])square(3);translate([6,6])square(3);}"},
+    };
+    for (const auto& [area, code] : shapes) EXPECT_NEAR(filledArea(code), area, 1e-6) << code;
+}
+
+TEST(Fill, AHoleThatOtherChildrenCloseIsFilled) {
+    // A U and the bar across its mouth: neither has a hole.
+    const std::string u = "difference() { square(10); translate([2,2]) square([6,9]); }";
+    EXPECT_NEAR(filledArea("fill() " + u), 100.0 - 48.0, 1e-6);
+    EXPECT_NEAR(filledArea("fill() { " + u + " translate([0,9]) square([10,1]); }"), 100.0, 1e-6);
+}
+
+TEST(Fill, AHoleThatTouchesTheOutlineIsFilledExceptAtTheTop) {
+    // From OpenSCAD 2026.11-RC1. A hole that touches the top side is a part of the outline that Clipper2
+    // makes, so it stays open. That is a quirk of OpenSCAD, and kept.
+    const std::pair<double, const char*> shapes[] = {
+        {85, "fill() difference(){square(10);polygon([[5,10],[2,5],[8,5]]);}"},
+        {100, "fill() difference(){square(10);polygon([[10,5],[5,8],[5,2]]);}"},
+        {100, "fill() difference(){square(10);polygon([[5,0],[8,5],[2,5]]);}"},
+        {100, "fill() difference(){square(10);polygon([[0,0],[6,3],[3,6]]);}"},
+        {100, "fill() rotate(37) difference(){square(10);polygon([[0,5],[5,2],[5,8]]);}"},
+    };
+    for (const auto& [area, code] : shapes) EXPECT_NEAR(filledArea(code), area, 1e-6) << code;
+}
+
+TEST(Fill, PiecesThatTouchOnlyAtPointsEncloseNothing) {
+    // From OpenSCAD 2026.11-RC1: what lies between them is open to the outside.
+    const std::pair<double, const char*> shapes[] = {
+        {4, "fill() for (p = [[1,0],[0,1],[2,1],[1,2]]) translate(p) square(1);"},
+        {50, "fill() difference() { square(10); polygon([[0,5],[5,0],[10,5],[5,10]]); }"},
+        {100, "fill() {square(5);translate([5,5])square(5);translate([10,0])square(5);translate([5,-5])square(5);}"},
+    };
+    for (const auto& [area, code] : shapes) EXPECT_NEAR(filledArea(code), area, 1e-6) << code;
+}
+
+TEST(Fill, ChildrenThatMakeNothingGiveNothingAndNoMessage) {
+    for (const char* code : {"fill();", "fill() { }", "fill() if (false) square(1);", "fill() square(0);",
+                             "fill() difference() { square(1); square(2); }"}) {
+        std::vector<std::string> messages;
+        Evaluated e = evalSrc(code, [&](const std::string& m) { messages.push_back(m); });
+        EXPECT_TRUE(e.bodies.empty()) << code;
+        EXPECT_TRUE(messages.empty()) << code << ": " << messages[0];
+    }
+}
+
+TEST(Fill, SaysOnceThatItTakesNoSolids) {
+    std::vector<std::string> messages;
+    Evaluated e = evalSrc("\nfill() {\n  cube(1);\n  sphere(2);\n}",
+                          [&](const std::string& m) { messages.push_back(m); });
+    EXPECT_TRUE(e.bodies.empty());
+    ASSERT_EQ(messages.size(), 1u);
+    EXPECT_EQ(messages[0].find("WARNING: fill() not yet implemented for 3D in file "), 0u) << messages[0];
+    EXPECT_NE(messages[0].find(", line 2"), std::string::npos) << messages[0];
+}
+
+TEST(Fill, AnEmptySolidIsASolidToo) {
+    std::vector<std::string> messages;
+    Evaluated e = evalSrc("fill() cube(0);", [&](const std::string& m) { messages.push_back(m); });
+    EXPECT_TRUE(e.bodies.empty());
+    ASSERT_EQ(messages.size(), 1u);
+    EXPECT_NE(messages[0].find("fill() not yet implemented for 3D"), std::string::npos) << messages[0];
+}
+
+TEST(Fill, AFlatChildBeforeASolidIsStillFilled) {
+    EXPECT_NEAR(filledArea("fill() { difference() { square(4); translate([1,1]) square(1); } cube(9); }"), 16.0, 1e-6);
+}
+
+TEST(Fill, ArgumentsAreUnexpected) {
+    std::vector<std::string> messages;
+    Evaluated e = evalSrc("fill(1, colour=2) square(3);", [&](const std::string& m) { messages.push_back(m); });
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_NEAR(e.bodies[0].section->Area(), 9.0, 1e-9);
+    ASSERT_EQ(messages.size(), 2u);
+    EXPECT_TRUE(anyContains(messages, "Too many unnamed arguments supplied"));
+    EXPECT_TRUE(anyContains(messages, "variable \"colour\" not specified as parameter"));
+}
+
+TEST(Fill, ChildrenAreAScopeOfTheirOwn) {
+    std::vector<std::string> messages;
+    Evaluated e = evalSrc("a = 1; fill() { a = 3; echo(inside=a); square(a); } echo(after=a);",
+                          [&](const std::string& m) { messages.push_back(m); });
+    EXPECT_EQ(messages, (std::vector<std::string>{"ECHO: inside = 3", "ECHO: after = 1"}));
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_NEAR(e.bodies[0].section->Area(), 9.0, 1e-9);
+}
+
+TEST(Fill, MarkedChildrenComeAfterTheFilledShapeUnchanged) {
+    // Each of them a ring of its own size, so that one filled or left out would show.
+    Evaluated e = evalSrc(
+        "module ring(s) difference() { square(s); translate([1,1]) square(1); }"
+        "fill() { !ring(3); #translate([20,0]) ring(4); %ring(5); ring(10); }");
+    const std::vector<std::pair<BodyRole, double>> expected = {{BodyRole::Normal, 116.0},   // the `#` one takes part too
+                                                               {BodyRole::Background, 24.0},
+                                                               {BodyRole::HighlightGhost, 15.0},
+                                                               {BodyRole::ShowOnly, 8.0}};
+    ASSERT_EQ(e.bodies.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_EQ(e.bodies[i].role, expected[i].first) << i;
+        ASSERT_TRUE(e.bodies[i].section) << i;
+        EXPECT_NEAR(e.bodies[i].section->Area(), expected[i].second, 1e-6) << i;
+    }
+}
+
+TEST(Fill, AnOpenMeshPassesThrough) {
+    Evaluated e = evalSrc("fill() polyhedron([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]]);");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_TRUE(e.bodies[0].isDisplayOnly());
+}
+
+TEST(Fill, HasTheColourOfTheFirstChildThatTakesPart) {
+    Evaluated e = evalSrc(
+        "fill() { %color(\"lime\") square(1); color(\"red\") square(2); color(\"blue\") translate([5,0]) square(2); }");
+    ASSERT_EQ(e.bodies.size(), 2u);
+    EXPECT_NEAR(e.bodies[0].section->Area(), 8.0, 1e-6);
+    EXPECT_EQ(e.bodies[0].color, (std::array<float, 4>{1, 0, 0, 1}));
+    EXPECT_FALSE(evalSrc("fill() { square(2); color(\"blue\") square(3); }").bodies.at(0).color);
 }
 
 // -- Mixed 2D/3D children -------------------------------------------------
