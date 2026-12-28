@@ -42,6 +42,7 @@ enum class Op {
     BindReference,  // the reference on top (`function f`, f declared in a module) keeps ctx.let_
     LoadLocal,      // a = slot index
     StoreLocal,     // a = slot index (pops)
+    StoreLetLocal,  // StoreLocal that also binds names[b] in ctx.let_: see LateLetSite
     LoadDyn,        // a = name pool index ($-prefixed)
     StoreDyn,       // a = name pool index (pops; also marks dynExplicit)
     WarnDuplicateLet, // a = name pool index (pops; warns, binds nothing -- see Evaluator::warnDuplicateLet)
@@ -64,7 +65,10 @@ enum class Op {
     Jump,           // a = target pc
     JumpIfFalse,    // pops; if !truthy(v), pc = a
     JumpIfTrue,     // pops; if truthy(v), pc = a
-    OpenLocalScope, // a = slotStart, b = slotCount -- resets slots[a, a+b) to undef
+    // a = slotStart, b = slotCount -- resets slots[a, a+b) to undef. c = 1 +
+    // an index into CompiledChunk::lateLetSites, or 0: opens a level of
+    // ctx.let_ too, which a CloseExprScope after the body closes.
+    OpenLocalScope,
     BuildList,      // a = element count; pops that many values (in reverse push order), pushes a fresh ValueList
     CallFn,         // a = index into CompiledChunk::callSites, b = argument count (pops that many, in push order)
 
@@ -997,6 +1001,16 @@ struct CompiledChunk {
     std::vector<CallSite> callSites;
     std::vector<UpvalueRef> upvalues;
     std::vector<ClosureSite> closureSites;
+    // A let() list with a literal that names a variable the list assigns only
+    // later, or the one being assigned: `let(a = [function(n) n == 0 ? 0 :
+    // a[0](n - 1)]) ...`. There is nothing to capture when the literal is
+    // made, so the list binds those names in ctx.let_ as well, and the literal
+    // captures that. Until then such a name means what it does outside the
+    // list: `outer` are the slots of this frame it means there.
+    struct LateLetSite {
+        std::vector<std::pair<std::string, int>> outer;
+    };
+    std::vector<LateLetSite> lateLetSites;
     // Op::MakeModuleClosure's sites. `captures` holds each visible name once,
     // its innermost binding; a capture whose targetDecl is the chunk's own
     // selfDecl reads this frame's slot.

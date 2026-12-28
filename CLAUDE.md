@@ -510,7 +510,7 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    in the file reads one, and keeps it for the run. `ResolvedUseScopes::usedFileGlobals` carries
    the per-file assignment lists and every entry point hands them over with
    `Evaluator::setUsedFileGlobals` (CLI, both binding paths, the tests); a caller that skips that
-   keeps the old per-read fallback. Before this, `evalIdentifier`'s scope fallback re-evaluated the
+   has the expression evaluated on each read. Before this, `evalIdentifier` re-evaluated the
    assignment's expression on EVERY read from inside a function -- `callCtx()` isolates `let_` so the
    root level was invisible -- which made `r = rands(0,1,1); function g() = r;` give `g() != g()`
    (OpenSCAD: equal) and a 20K-element global list read 2000 times from a function cost 9.7s
@@ -520,6 +520,15 @@ closed in one pass after a fresh "anything still unimplemented?" audit. Each bel
    per call); and a global read from a function BEFORE its assignment has run is `undef` with an
    "Ignoring unknown variable" warning, exactly as upstream, where the old fallback had quietly
    computed the not-yet-assigned value.
+   **A module's, block's or let()'s variable read before its assignment has run** is not computed
+   early either: `module m() { a = f(); v = 3; function f() = v; }` gives `a` the `v` outside `m`, or
+   `undef` and the warning. Nothing but a global is ever looked up in the static scope: whatever else
+   has a value is in `let_`, a slot or a capture. The one case that needs help is a literal in an
+   expression `let()` list that names a variable of the list with no slot yet, `let(a = [function(n)
+   n == 0 ? 0 : a[0](n - 1)]) a[0](9)`: `CompileScope::expect`/`bindLateNames` find it, and that list
+   then also binds those names in a `let_` level of its own, which the literal captures
+   (`CompiledChunk::LateLetSite`). Function literals one after another in a list still go through
+   `Op::PatchClosureCapture`.
 **Each name's stack stays ascending by level.** `lookup()` is a merge walk that depends on it, so
 every write goes through `bindAtLevel` (`scope_trail.hpp`), which inserts in order rather than
 pushing. They differ when an older level sets a name after a newer one that is still alive: an

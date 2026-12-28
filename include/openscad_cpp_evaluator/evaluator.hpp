@@ -659,17 +659,12 @@ public:
     // _builtin_parent_module.
     Value parentModuleName(int idx) const;
 
-    // Identifier resolution: let_ -> ($-prefixed only) dyn -> PI -> static
-    // Scope::lookupVariable fallback (re-evaluates that declaration's own
-    // expr against `ctx`). Public so the bytecode VM's LOAD_FREE opcode
-    // (bytecode_vm.cpp) can call it directly for any identifier that isn't
-    // a compile-time-resolved local slot -- this already gives the correct
-    // answer for a compiled function's own parameter names too (their slot
-    // never gets written into ctx.let_, so this just falls through to the
-    // scope-fallback's own ParameterDeclaration -> undef rule, exactly
-    // matching applyDefaults' existing sibling-isolation behavior; see
-    // bytecode_compiler.cpp's own header comment on default-value
-    // compilation for why that's relied on, not incidental).
+    // Identifier resolution: let_ -> ($-prefixed only) dyn -> PI -> the
+    // variable of the file (fileGlobal). A name of a module, block, call or
+    // let() that is running but not in let_ is not assigned yet, so it is
+    // looked for in the file as if that one were not there. Public so the
+    // bytecode VM's LOAD_FREE opcode (bytecode_vm.cpp) can call it directly
+    // for any identifier that isn't a compile-time-resolved local slot.
     Value evalIdentifier(const std::string& name, const oscad::Position* position, EvalContext& ctx, bool warnIfUndef);
 
     // Pure Value x Value -> Value implementations behind the bytecode VM's
@@ -1812,13 +1807,13 @@ private:
     // evaluates ALL of its assignments, in source order, into a context of
     // its own, kept here for the rest of the run. Before this, a function
     // reading a global re-evaluated the assignment's expression on every
-    // read (evalIdentifier's scope fallback): `r = rands(0,1,1); function
+    // read: `r = rands(0,1,1); function
     // g() = r;` gave `g() != g()`, and a 20K-element global list read 2000
     // times from a function cost 9.7s. OpenSCAD itself re-evaluates a used
     // file's globals per CALL, which is a long-standing upstream bug, not
     // behaviour to match. Returns nullopt for a file this evaluator was
-    // never told about (setUsedFileGlobals), so such a caller keeps the
-    // old fallback; nullptr for a known file whose global is not (yet)
+    // never told about (setUsedFileGlobals), for which evalIdentifier
+    // evaluates the variable's expression; nullptr for a known file whose global is not (yet)
     // assigned -- a forward read, undef in OpenSCAD too.
     std::optional<const Value*> fileGlobal(const oscad::Scope& fileRoot, const std::string& name);
     struct ImportedLibrary {

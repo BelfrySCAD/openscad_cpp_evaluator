@@ -644,6 +644,14 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     ++f.pc;
                     break;
                 }
+                case Op::StoreLetLocal: {
+                    Value& slot = f.slots[static_cast<size_t>(ins.a)];
+                    slot = std::move(f.stack.back());
+                    f.stack.pop_back();
+                    ctx.let_->set(f.chunk->names[static_cast<size_t>(ins.b)], slot);
+                    ++f.pc;
+                    break;
+                }
                 case Op::LoadDyn: {
                     const std::string& name = f.chunk->names[static_cast<size_t>(ins.a)];
                     if (const Value* v = ctx.let_->find(name)) {
@@ -686,7 +694,8 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 case Op::LoadUpvalue: {
                     const CompiledChunk::UpvalueRef& uv = f.chunk->upvalues[static_cast<size_t>(ins.a)];
                     const Value* v = ctx.let_->find(uv.name);
-                    f.stack.push_back(v ? *v : Value{});
+                    // Whatever made the closure captured every name it needs, set or not.
+                    f.stack.push_back(OSCAD_ALWAYS(v) ? *v : Value{});
                     ++f.pc;
                     break;
                 }
@@ -712,7 +721,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                             continue;
                         }
                         const Value* v = ctx.let_->find(cap.name);
-                        capturedTrail->set(cap.name, v ? *v : Value{});
+                        capturedTrail->set(cap.name, OSCAD_ALWAYS(v) ? *v : Value{});
                     }
                     auto closure = std::make_shared<const Closure>(Closure{site.node, capturedTrail, ctx.scopeOf(*site.node)});
                     for (const std::string* selfName : selfNames) {
@@ -730,7 +739,7 @@ Value driveVm(Evaluator& ev, size_t floor) {
                         const Value* v = cap.targetDecl == f.chunk->selfDecl
                                              ? &f.slots[static_cast<size_t>(cap.slot)]
                                              : ctx.let_->find(cap.name);
-                        capturedTrail->set(cap.name, v ? *v : Value{});
+                        capturedTrail->set(cap.name, OSCAD_ALWAYS(v) ? *v : Value{});
                     }
                     Closure c{nullptr, capturedTrail, ctx.scopeOf(*site.node)};
                     c.moduleDecl = site.node->decl.get();
@@ -740,11 +749,9 @@ Value driveVm(Evaluator& ev, size_t floor) {
                     break;
                 }
                 case Op::PatchClosureCapture: {
-                    // Always a closure: only a literal, or a ternary of them, is patched.
+                    // Always a closure that captures: only a literal is patched.
                     const ClosurePtr& consumer = std::get<ClosurePtr>(f.slots[static_cast<size_t>(ins.a)]);
-                    if (auto trail = capturedLetTrail(*consumer)) {
-                        trail->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
-                    }
+                    capturedLetTrail(*consumer)->set(f.chunk->names[static_cast<size_t>(ins.b)], f.slots[static_cast<size_t>(ins.c)]);
                     ++f.pc;
                     break;
                 }
@@ -838,6 +845,13 @@ Value driveVm(Evaluator& ev, size_t floor) {
                 }
                 case Op::OpenLocalScope: {
                     for (int i = 0; i < ins.b; ++i) f.slots[static_cast<size_t>(ins.a + i)] = Value{};
+                    if (ins.c) {
+                        EvalContext inner = ctx;
+                        inner.let_ = ctx.let_->openChild(/*isolate=*/false);
+                        for (const auto& [name, slot] : f.chunk->lateLetSites[static_cast<size_t>(ins.c - 1)].outer)
+                            inner.let_->set(name, f.slots[static_cast<size_t>(slot)]);
+                        f.ctxChain.push_back(std::move(inner));
+                    }
                     ++f.pc;
                     break;
                 }

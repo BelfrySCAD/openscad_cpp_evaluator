@@ -190,7 +190,12 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
 
     if (name == "PI") return Value{std::numbers::pi};
 
-    const oscad::ASTNode* decl = ctx.scope->lookupVariable(name);
+    // let_ holds every variable of the calls, blocks and let()s around the
+    // name that has been assigned. One of them that is not there is assigned
+    // further on, and here the name means what it does in the file.
+    const oscad::Scope* file = ctx.scope;
+    while (file && file->parent()) file = file->parent();
+    const oscad::ASTNode* decl = file ? file->lookupVariable(name) : nullptr;
     if (decl == nullptr) {
         if (warnIfUndef && name == "self")
             warn("Ignoring unknown variable \"self\": a function or module literal has self only when read from an object",
@@ -199,19 +204,16 @@ Value Evaluator::evalIdentifier(const std::string& name, const oscad::Position* 
             warn("Ignoring unknown variable \"" + name + "\"", position);
         return Value{};
     }
-    if (decl->kind() == oscad::NodeKind::ParameterDeclaration) return Value{};
-    // A file-level global (its declaring scope has no parent) is read back
-    // from its file's once-evaluated values, never re-evaluated -- see
-    // fileGlobal. Anything else (a module body's own variable reached from
-    // a function declared inside it) keeps the on-demand evaluation.
-    const oscad::Scope* declScope = ctx.scopeOf(*decl);
-    if (declScope && declScope->parent() == nullptr && rootCtx_) {
-        if (std::optional<const Value*> v = fileGlobal(*declScope, name)) {
+    // Read back from its file's once-evaluated values, never re-evaluated --
+    // see fileGlobal.
+    if (rootCtx_) {
+        if (std::optional<const Value*> v = fileGlobal(*file, name)) {
             if (*v) return **v;
             if (warnIfUndef) warn("Ignoring unknown variable \"" + name + "\"", position);
             return Value{};
         }
     }
+    // A host that evaluates an expression without running the file.
     return evalExprMaybeCompiled(*static_cast<const oscad::Assignment*>(decl)->expr, ctx);
 }
 
