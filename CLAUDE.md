@@ -910,8 +910,8 @@ grep for `ponytail:`.
   `kind`/`isBuiltin`/canonicalized `params`/recursively-hashed `children` (deliberately excluding
   the AST pointer, so the same script re-parsed into a brand-new AST still hits). `CSGNode::
   uncacheable` (set during *resolve*, in `callBuiltinModule` and the VM's wrap ops — a before/after
-  comparison of `Evaluator::noteRandsCall()`'s counter, propagated to parents via `any(child.
-  uncacheable)` and, for a spliced children()/user-module call, explicitly onto every spliced
+  comparison of `Evaluator::noteRandsCall()`'s counter, which covers the children too, the wrap ops
+  adding `any(child.uncacheable)`, and, for a spliced children()/user-module call, explicitly onto every spliced
   sibling if the taint came from the splicing node's own resolve rather than a child's) forces a
   permanent cache miss for any subtree that called `rands()` while resolving, since such a
   subtree's resolved params aren't a pure function of its own content anymore (the actual `rands()`
@@ -1315,8 +1315,8 @@ grep for `ponytail:`.
   the bounding box, as OpenSCAD does without one.
   **`writeDxf` is the third 2D writer**, also on `collect2d()`: OpenSCAD's own `export_dxf.cc`
   layout verbatim (AC1006 header with the extents, one CONTINUOUS linetype, layer 0, every contour
-  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; 1- and 2-vertex contours as
-  `POINT`/`LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
+  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; a 2-vertex contour, a hull of
+  points in a line, as a `LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
   deliberate differences: coordinates are the **shortest text that round-trips the double**
   (`dxfNum`), not OpenSCAD's 6 significant digits -- a DXF feeds a cutter, and its circles do not
   survive a re-import otherwise; and `$EXTMAX` is right for a model below zero (OpenSCAD seeds its
