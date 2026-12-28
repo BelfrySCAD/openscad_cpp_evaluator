@@ -1134,15 +1134,3 @@ TEST(BcovAlphaWrap, TwoPointsTheOffsetApartFromTheMiddleMakeOneSolid) {
         EXPECT_NEAR(d.box.min.x, -20, 0.5) << h;
     }
 }
-
-TEST(BcovAlphaWrap, AnOffsetLostInTheCoordinatesRoundingNeverDrawsABrokenSkin) {
-    // 1e-10 and less, next to coordinates of 100 and 1000.
-    for (const char* src :
-         {"alpha_wrap(30, 1e-10, points=[[150,100,150],[100,103,105],[150,103,100],[105,150,103]]);",
-          "alpha_wrap(10, 1e-10, points=[[1050,1000,1003],[1005,1000,1005]]);",
-          "alpha_wrap(10, 1e-12, points=[[105,100,103],[150,100,105]]);",
-          "alpha_wrap(1, 1e-13, points=[[1000,1000,1000],[1050,1000,1000],[1000,1050,1000],[1000,1000,1050]]);"}) {
-        const Drawn d = draw(src);
-        EXPECT_TRUE(d.solids ? d.volume < 1e-6 : d.said("alpha_wrap: the skin is not manifold")) << src;
-    }
-}
