@@ -32,6 +32,26 @@ TEST(Hull, TwoDCirclesHullToACrossSection) {
     EXPECT_GT(e.bodies[0].section->Area(), std::numbers::pi); // more than one circle's worth
 }
 
+TEST(Hull, TwoDPointsInALineHullToNothing) {
+    // Manifold's hull of these is a contour with fewer than three points, which
+    // cannot be triangulated: to draw or extrude it was "ERROR: vector".
+    for (const std::string flat : {"polygon([[0,0],[5,7],[10,14]]);", "polygon([[1,1],[1,1],[1,1]]);", "square(0);",
+                                   "{ polygon([[0,0],[1,1],[2,2]]); polygon([[3,3],[4,4],[5,5]]); }"}) {
+        const Evaluated e = evalSrc("square(5); hull() " + flat);
+        double area = 0;
+        for (const ColoredBody& b : e.bodies) {
+            area += b.section->Area();
+            for (const auto& contour : b.section->ToPolygons()) EXPECT_GE(contour.size(), 3u) << flat;
+        }
+        EXPECT_NEAR(area, 25.0, 1e-9) << flat;
+        EXPECT_NO_THROW(toRenderableBodies(e.bodies)) << flat;
+        EXPECT_NO_THROW(evalSrc("linear_extrude(1) hull() " + flat)) << flat;
+        EXPECT_NO_THROW(evalSrc("rotate_extrude() hull() " + flat)) << flat;
+    }
+    // A thin one is still a shape.
+    EXPECT_GT(evalSrc("hull() polygon([[0,0],[5,7.001],[10,14]]);").bodies.at(0).section->Area(), 0.0);
+}
+
 TEST(Hull, NoChildrenIsEmpty) {
     Evaluated e = evalSrc("hull();");
     EXPECT_TRUE(e.bodies.empty());

@@ -57,6 +57,11 @@ namespace {
 manifold::Manifold flatHullIsNothing(manifold::Manifold hull) {
     return hull.Volume() > 0 ? hull : manifold::Manifold();
 }
+// Nor is a 2D hull with no area: Manifold leaves a contour of two points or none,
+// which cannot be triangulated.
+manifold::CrossSection flatHullIsNothing(manifold::CrossSection hull) {
+    return hull.Area() > 0 ? hull : manifold::CrossSection();
+}
 } // namespace
 
 std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::vector<std::unique_ptr<CSGNode>>& children,
@@ -103,7 +108,7 @@ std::vector<ColoredBody> generateHull(Evaluator&, const CSGParams&, const std::v
             for (const ColoredBody& c : split.foreground)
                 if (OSCAD_ALWAYS(c.section)) sections.push_back(*c.section);   // no body, so a section
             ColoredBody cb;
-            cb.section = manifold::CrossSection::Hull(sections);
+            cb.section = flatHullIsNothing(manifold::CrossSection::Hull(sections));
             cb.color = split.foreground.front().color;
             hullResult = std::move(cb);
         }
