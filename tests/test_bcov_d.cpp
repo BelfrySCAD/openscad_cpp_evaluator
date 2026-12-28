@@ -6,6 +6,7 @@
 #include "openscad_cpp_evaluator/evaluator.hpp"
 #include "openscad_cpp_evaluator/font_match.hpp"
 #include "openscad_cpp_evaluator/freetype_font_provider.hpp"
+#include "openscad_cpp_evaluator/mesh_import.hpp"
 #include "openscad_cpp_evaluator/text_metrics.hpp"
 #include "openscad_cpp_evaluator/zip_stored.hpp"
 
@@ -16,10 +17,22 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <thread>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 using namespace oscadeval;
 using namespace oscadeval::test;
@@ -184,6 +197,29 @@ TEST(BcovDxfImport, APathStuckAtItsEndGrowsFromItsStart) {
                                                line("1", "6", "2", "5") + line("0", "5", "3", "5") +
                                                line("1", "5", "2", "5") + line("2", "5", "3", "5")));
     EXPECT_NEAR(r.area, 5, 1e-3);
+}
+
+TEST(BcovDxfImport, APathThatDoesNotCloseLosesTheEndItsTurnSays) {
+    // Two triangles of area 8 joined by a chain from (10, 0) to (0, 0), which
+    // is the third path taken and the only one that does not close. Its
+    // leftmost point is its last. Turning left there it loses that point,
+    // and what is left has area 8; else it loses its first, leaving 12.
+    for (const auto& [y, area] : {std::pair{"4", 28.0}, {"-4", 24.0}}) {
+        const Ran r = importText("a.dxf", entities(line("-4", "2", "0", "0") + line("0", "0", "-4", "-2") +
+                                                   line("-4", "-2", "-4", "2") + line("10", "0", "10", y) +
+                                                   line("10", y, "6", "0") + line("6", "0", "0", "0") +
+                                                   line("10", "0", "14", "2") + line("14", "2", "14", "-2") +
+                                                   line("14", "-2", "10", "0")));
+        EXPECT_NEAR(r.area, area, 1e-2) << y;
+    }
+}
+
+TEST(BcovDxfImport, FlagsPastAnIntAreIllegalAndSkipped) {
+    const std::string closed = dxf({{0, "LWPOLYLINE"}, {8, "0"}, {70, "-9999999999"}, {70, "9999999999"}});
+    const Ran r = importText("a.dxf", entities(kSquare + closed));
+    EXPECT_NEAR(r.area, 16, 1e-6);
+    EXPECT_TRUE(r.logged("Illegal value '-9999999999'in `")) << r.all();
+    EXPECT_TRUE(r.logged("Illegal value '9999999999'in `")) << r.all();
 }
 
 TEST(BcovDxfImport, AnEntityInTheBlocksSectionOutsideAnyBlockIsIgnored) {
@@ -355,7 +391,16 @@ TEST(BcovSvg, AMalformedFileIsAParseError) {
         "<svg><rect hidden width=\"5\" height=\"2\"/></svg>", "<svg><rect width=\"5\" height=\"2\" hidden></rect></svg>",
         "<svg><rect width=\"5\" height=\"2\" width=\"6\"/></svg>",
         // A second root element.
-        "<svg>" + kRect + "</svg><g/>"};
+        "<svg>" + kRect + "</svg><g/>",
+        // A quote that never closes, and references that do not end in ';'.
+        "<svg a=\"5", width("&#53"), width("&#53x;"),
+        // Words XML does not know, or not there.
+        "<?a+b?><svg>" + kRect + "</svg>", entity("<!ENTITY v FOO \"5\"><!ENTITY w \"5\">"),
+        "<!DOCTYPE svg FOO \"x\"><svg>" + kRect + "</svg>", "<svg>" + kRect + "</svg x>",
+        // A parameter entity that would end the declarations it stands in.
+        entity("<!ENTITY w \"5\"><!ENTITY % p \"]\">%p;"),
+        // Declarations the file ends inside of.
+        "<!DOCTYPE svg [<!ELEMENT svg ANY", "<!DOCTYPE svg [", "<?xml version=\"1.0\""};
     for (const std::string& text : cases) {
         const TempFile f("a.svg", text);
         EXPECT_EQ(importFailure("import(" + f.quoted() + ");"),
@@ -374,6 +419,11 @@ TEST(BcovSvg, WellFormedOdditiesDrawTheRect) {
         {"\xEF\xBB\xBF<svg>" + kRect + "</svg>", ""},                   // a byte-order mark
         {"<svg>" + kRect + "</svg><!-- junk --><?pi x?>", ""},
         {"<svg><g/>" + kRect + "</svg>", ""},
+        {"<?xml-stylesheet href=\"a\"?><svg>" + kRect + "</svg>", ""},   // not an XML declaration
+        {"<!DOCTYPE svg SYSTEM 'a.dtd'><svg>" + kRect + "</svg>", ""},
+        {"<!DOCTYPE svg [<!ENTITY w PUBLIC \"a\" \"b\">]><svg>" + kRect + "</svg>", ""},
+        {"<svg>&amp;" + kRect + "</svg>", ""},
+        {"<svg><rect _a=\"1\" \xC3\xA9=\"1\" a.b=\"1\" width=\"5\" height=\"2\"/></svg>", ""},
         {"<svg><rect x=\" 5\" width=\"5\" height=\"2\"/></svg>", ""},   // not a number: 0
         {"<svg><path d=\"\"/>" + kRect + "</svg>", ""},
         {"<svg><rect id=\"&#xE000;\" width=\"5\" height=\"2\"/></svg>", ", id=\"\xEE\x80\x80\""},
@@ -605,6 +655,100 @@ TEST(BcovFileImport, ARepairThatBreaksAGoodMeshDoesNotSayStill) {
     EXPECT_FALSE(r.logged("still not manifold")) << r.all();
 }
 
+// -- the import limit ---------------------------------------------------------
+// Small files that multiply themselves past the 20 million elements an import
+// may make. tests/test_hostile_imports.cpp has those that reach it by nesting.
+
+namespace {
+
+std::string repeated(const std::string& s, int n) {
+    std::string out;
+    for (int i = 0; i < n; ++i) out += s;
+    return out;
+}
+
+// What `load` says of a file holding `text`, or "" if it reads it.
+std::string loadError(const std::string& name, const std::string& text, const std::function<void(const std::string&)>& load) {
+    const TempFile f(name, text);
+    try {
+        load(f.str());
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST(BcovImportLimit, ABlockOfManyLinesInsertedOftenIsRefused) {
+    // 2,001 times 10,000 lines, counted as each block is built. Stretched to
+    // infinity, none of them is kept.
+    const std::string blocks = dxf({{0, "SECTION"}, {2, "BLOCKS"}, {0, "BLOCK"}, {2, "b"}}) +
+                               repeated(line("0", "0", "1", "0"), 10000) + dxf({{0, "ENDBLK"}, {0, "ENDSEC"}});
+    const std::string insert = dxf({{0, "INSERT"}, {2, "b"}, {10, "0"}, {20, "0"}, {41, "inf"}});
+    const std::string err = loadError("many.dxf", blocks + entities(repeated(insert, 2001)),
+                                      [](const std::string& p) { loadDxf(p); });
+    EXPECT_NE(err.find("expands to more than 20000000 elements"), std::string::npos) << err;
+}
+
+TEST(BcovImportLimit, AMeshOfManyTrianglesUsedOftenIsRefused) {
+    // One face of 20,002 corners is 20,000 triangles; it is placed 1,002 times.
+    const std::string corners = repeated("0 1 2 ", 6667) + "0";
+    const std::string x3d = "<X3D><Scene><Shape DEF='S'><IndexedFaceSet coordIndex='" + corners +
+                            "'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet></Shape>" +
+                            repeated("<Shape USE='S'/>", 1001) + "</Scene></X3D>";
+    EXPECT_EQ(loadError("many.x3d", x3d, [](const std::string& p) { loadX3d(p); }),
+              "X3D: expands to more than 20000000 elements");
+    const std::string vrml = "#VRML V2.0 utf8\nDEF S Shape { geometry IndexedFaceSet { coord Coordinate { "
+                             "point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ " + corners + " ] } }\n" +
+                             repeated("USE S\n", 1001);
+    EXPECT_EQ(loadError("many.wrl", vrml, [](const std::string& p) { loadVrml(p); }),
+              "VRML: expands to more than 20000000 elements");
+}
+
+TEST(BcovImportLimit, ElementsThatDrawNothingCountToo) {
+    // 199 curves of 100,001 points leave room for fewer than 100,000 elements.
+    const std::string text = "<svg>" + repeated("<path d=\"M0,0 Q0,0 0,0\"/>", 199) + repeated("<a/>", 100000) + "</svg>";
+    Discretizer disc;
+    disc.fn = 1e5;
+    EXPECT_EQ(loadError("many.svg", text, [&](const std::string& p) { loadSvgContours(p, {}, nullptr, 72.0, false, disc); }),
+              "SVG: expands to more than 20000000 elements");
+}
+
+#ifndef _WIN32
+TEST(BcovImportLimit, AFileWithNoSizeCannotBeRead) {
+    // A pipe opens, but has no end to seek to.
+    const fs::path pipe = tempPath("pipe");
+    fs::remove(pipe);
+    ASSERT_EQ(mkfifo(pipe.c_str(), 0600), 0);
+    const int held = open(pipe.c_str(), O_RDWR | O_NONBLOCK);  // or opening it to read would wait
+    ASSERT_GE(held, 0);
+    const auto error = [&](const std::function<void(const std::string&)>& load) {
+        try {
+            load(pipe.string());
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    EXPECT_EQ(error([](const std::string& p) { loadStl(p); }), "could not read '" + pipe.string() + "'");
+    EXPECT_EQ(error([](const std::string& p) { readStoredZipEntry(p, "a"); }), "Could not read '" + pipe.string() + "'");
+    close(held);
+    fs::remove(pipe);
+}
+#endif
+
+TEST(BcovMesh, AnAmfEndingInsideATagKeepsTheObjectsBeforeIt) {
+    const std::string box = "<vertices>"
+        "<vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>"
+        "<vertex><coordinates><x>0</x><y>0</y><z>1</z></coordinates></vertex></vertices><volume>"
+        "<triangle><v1>0</v1><v2>2</v2><v3>1</v3></triangle><triangle><v1>0</v1><v2>1</v2><v3>3</v3></triangle>"
+        "<triangle><v1>1</v1><v2>2</v2><v3>3</v3></triangle><triangle><v1>0</v1><v2>3</v2><v3>2</v3></triangle></volume>";
+    EXPECT_NEAR(importText("a.amf", "<amf><object id=\"1\"><mesh>" + box + "</mesh></object><object").volume, 1.0 / 6, 1e-9);
+}
+
 // -- surface() ---------------------------------------------------------------
 // Volumes and warnings are RC1's.
 
@@ -652,6 +796,12 @@ TEST(BcovSurface, GridsAreReadAsOpenscadReadsThem) {
         EXPECT_EQ(r.logged("Illegal value in '" + f.str() + "': " + illegal), c.warns) << c.text << "\n" << r.all();
         EXPECT_EQ(r.log.size(), c.warns ? 1u : 0u) << c.text << "\n" << r.all();
     }
+}
+
+TEST(BcovSurface, OnlyAFileNamedAsAnImageIsReadAsOne) {
+    // Text all the same, if a bad grid.
+    const TempFile f("a.dat", "GIF8 1\n2 3\n");
+    EXPECT_TRUE(run("surface(" + f.quoted() + ");").logged("Illegal value in '" + f.str() + "'"));
 }
 
 TEST(BcovSurface, ADamagedPngDrawsNothing) {
