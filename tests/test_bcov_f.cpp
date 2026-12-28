@@ -767,3 +767,160 @@ TEST(BcovAlphaWrap, APointHasNoSizeToScaleTheDefaultsBy) {
     EXPECT_NEAR(d.volume, std::numbers::pi / 6, 0.05);
     EXPECT_NEAR(d.box.Center().x, 1, 0.02);
 }
+
+// ---- Shapes that round to nothing -----------------------------------------
+
+TEST(BcovExtrude, ATurnTooSmallToMoveAVertexDrawsNothing) {
+    const Drawn d = draw("rotate_extrude(angle=1e-20) translate([5,0]) square(10);");
+    EXPECT_EQ(d.solids, 0u);
+    EXPECT_TRUE(d.log.empty());
+}
+
+TEST(BcovExtrude, ProjectionLeavesOutBackgroundAndFlatChildren) {
+    // The % square is scenery and has no solid to project.
+    const Drawn d = draw("projection() { %square(5); cube(1); }");
+    EXPECT_NEAR(d.area2d, 1.0, 1e-9);
+}
+
+TEST(BcovLevelset, ASpeckTooSmallForTheBoxIsNothing) {
+    // Inside by 1e-14 of a cell at one corner sample only.
+    const Drawn d = draw("levelset([for(i=[0:2]) [for(j=[0:2]) [for(k=[0:2]) i+j+k==0 ? -1e-14 : 1]]],"
+                         " bounds=[[0,0,0],[1,1,1]]);");
+    EXPECT_EQ(d.solids, 0u);
+    EXPECT_TRUE(d.log.empty());
+}
+
+// ---- polyhedron() faces ---------------------------------------------------
+
+TEST(BcovPolyhedron, AFaceWithNoEarStillClosesTheSolid) {
+    // A tetrahedron whose faces reach the edge x = 0..10 through two middle
+    // points 2^-43 apart, one point once rounded to float. The face between
+    // them is so thin that no corner of it counts as an ear.
+    const Drawn d = draw("w = pow(2,-44);"
+                         "polyhedron([[0,1,0], [5,1-w,0], [10,1,0], [5,1+w,0], [5,-9,0], [5,1,10]],"
+                         " [[4,2,3,0], [5,0,1,2], [3,2,1,0], [5,4,0], [4,5,2]]);");
+    EXPECT_TRUE(d.log.empty());
+    EXPECT_EQ(d.solids, 1u);
+    EXPECT_NEAR(d.volume, 1000.0 / 6, 1e-6);
+}
+
+TEST(BcovPolyhedron, AFaceThatRunsAlongAnEdgeTwiceKeepsBothSidesOfIt) {
+    // Two tetrahedra touching along the edge 0-1, their faces in the plane
+    // z = 0 given as one face: 3 1 0, then 2 1 0.
+    const Drawn d = draw("polyhedron([[0,0,0], [10,0,0], [0,10,0], [0,-10,0], [1,1,-10], [1,-1,10]],"
+                         " [[3,1,0,2,1,0], [4,0,1], [4,1,2], [4,2,0], [5,0,1], [5,1,3], [5,3,0]]);");
+    EXPECT_TRUE(d.log.empty());
+    EXPECT_NEAR(d.volume, 2 * 1000.0 / 6, 1e-6);
+}
+
+TEST(BcovPolyhedron, ATriangleWithTwoSidesIsNotAnOpenSurface) {
+    // Closed and consistently wound, but no solid: neither complaint fits.
+    const Drawn d = draw("polyhedron([[0,0,0], [1,0,0], [0,1,0]], [[0,1,2], [0,2,1]]);");
+    EXPECT_TRUE(d.said("mesh is not a valid solid (1 duplicate face); drawing the object as a surface"));
+    EXPECT_FALSE(d.said("not closed"));
+    EXPECT_FALSE(d.said("not consistently wound"));
+}
+
+// ---- render_module() from C++ ---------------------------------------------
+
+TEST(BcovRenderModule, WithNoLookupScopeItSearchesTheContexts) {
+    const auto ast = parseSrc("module m(s) cube(s); echo(\"now\");");
+    const auto scope = oscad::buildScopes(ast);
+    std::vector<std::string> log;
+    Evaluator* self = nullptr;
+    Value found, lost;
+    // Geometry can only be measured while a script runs: ask from its echo().
+    Evaluator ev([&](const std::string& m) {
+        log.push_back(m);
+        if (m != "ECHO: \"now\"") return;
+        const auto call = [&](const oscad::Scope* in) {
+            EvalContext ctx = EvalContext::makeRoot(in);
+            return self->evalRenderModule({{std::nullopt, Value{SharedString("m")}}, {std::nullopt, Value{2.0}}}, ctx,
+                                          *ast.back());
+        };
+        found = call(scope.get());
+        lost = call(nullptr);
+    });
+    self = &ev;
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    ev.evaluate(ast, ctx);
+    ASSERT_TRUE(isObject(found));
+    EXPECT_NEAR(std::get<double>(*objectFieldOrNull(found, "volume")), 8.0, 1e-9);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(lost));
+    EXPECT_TRUE(anyContains(log, "no user-defined module named 'm'"));
+}
+
+// ---- alpha_wrap(): input that lies exactly on the edge of a rule ----------
+
+TEST(BcovAlphaWrap, TrianglesWithAllThreeCornersInLineAddNothingToThePlateTheyLieIn) {
+    // Forty of them, their corners in every order, exactly in the plane.
+    const std::string slivers =
+        "[for(i=[0:39]) let(a=i%3, b=(i*5)%4, c=1+i%2, d=(i*3)%2+(i%5==0?1:0))"
+        " for(j=[[0,2,1],[1,0,2],[0,1,2]][i%3]) (U*(a+c*j)+V*(b+d*j))/8]";
+    for (const char* plate : {"U=[0.25,-0.375,1]; V=[0.875,-0.875,0.125];", "U=[0.5,-0.75,1]; V=[-1,0.25,0.625];",
+                              "U=[-0.5,0.875,0.25]; V=[0.75,1,-0.375];", "U=[1,0.125,-0.25]; V=[0.375,0.5,0.875];"}) {
+        const auto wrap = [&](const std::string& points, const std::string& faces) {
+            return draw(plate + std::string("alpha_wrap(0.3, 0.05) polyhedron(concat([[0,0,0], U, U+V, V], ") + points +
+                        "), concat([[0,1,2], [0,2,3]], " + faces + "));");
+        };
+        const Drawn bare = wrap("[]", "[]"), with = wrap(slivers, "[for(i=[0:39]) [4+3*i, 5+3*i, 6+3*i]]");
+        EXPECT_EQ(with.solids, 1u) << plate;
+        EXPECT_NEAR(with.volume, bare.volume, 1e-9) << plate;
+        EXPECT_GT(bare.volume, 0.04) << plate;
+    }
+}
+
+TEST(BcovAlphaWrap, ABallWhoseCentreIsJustAtTheOffsetStillGetsIn) {
+    // Two points 2*offset apart, give or take 1e-5: the balls that come up to
+    // the middle have centres within rounding of the offset distance.
+    for (const char* cloud :
+         {"H=10*(1+1e-6)/0.9996649438686944; D=[0.115,-0.652,0.749]; alpha_wrap(20, 10, points=[H*D,-H*D]);",
+          "H=10*(1+1e-6)/1.0000844964301765; D=[-0.877,0.456,0.152]; alpha_wrap(10, 10, points=[H*D,-H*D]);",
+          "H=10*(1+9e-6)/1.0006203076092348; D=[0.724,-0.364,-0.587]; alpha_wrap(20, 10, points=[H*D,-H*D]);",
+          "H=10*(1+6e-6)/1.0003169497714213; D=[-0.208,0.911,-0.357]; alpha_wrap(10, 10, points=[H*D,-H*D]);"}) {
+        const std::string src = cloud;
+        const Evaluated e = evalSrc(src);
+        ASSERT_EQ(e.bodies.size(), 1u) << src;
+        const manifold::Manifold& skin = *e.bodies[0].body;
+        ASSERT_EQ(skin.Status(), manifold::Manifold::Error::NoError) << src;
+        EXPECT_GT(skin.Volume(), 800) << src;
+        // Every corner of the skin is the offset away from the nearer point.
+        const Evaluated points = evalSrc(src.substr(0, src.find("alpha_wrap")) +
+                                         "for(s=[1,-1]) translate(s*H*D) cube(1e-3, center=true);");
+        manifold::vec3 at[2];
+        for (int i = 0; i < 2; ++i) {
+            const manifold::Box b = points.bodies[points.bodies.size() - 2 + i].body->BoundingBox();
+            at[i] = b.Center();
+        }
+        const manifold::MeshGL64 mesh = skin.GetMeshGL64();
+        for (size_t v = 0; v < mesh.vertProperties.size(); v += mesh.numProp) {
+            const manifold::vec3 p(mesh.vertProperties[v], mesh.vertProperties[v + 1], mesh.vertProperties[v + 2]);
+            EXPECT_NEAR(std::min(manifold::la::length(p - at[0]), manifold::la::length(p - at[1])), 10, 1e-3) << src;
+        }
+    }
+}
+
+TEST(BcovAlphaWrap, TwoPointsTheOffsetApartFromTheMiddleMakeOneSolid) {
+    for (const char* h : {"10*(1-56e-6)", "10", "10*(1+49e-6)"}) {
+        const Drawn d = draw(std::string("H=") + h + "; alpha_wrap(3, 10, points=[[-H,0,0],[H,0,0]]);");
+        EXPECT_EQ(d.solids, 1u) << h;
+        EXPECT_TRUE(d.log.empty()) << h;
+        // Under two balls of radius 10, and most of them.
+        EXPECT_GT(d.volume, 7600) << h;
+        EXPECT_LT(d.volume, 8378) << h;
+        EXPECT_NEAR(d.box.max.x, 20, 0.5) << h;
+        EXPECT_NEAR(d.box.min.x, -20, 0.5) << h;
+    }
+}
+
+TEST(BcovAlphaWrap, AnOffsetLostInTheCoordinatesRoundingNeverDrawsABrokenSkin) {
+    // 1e-10 and less, next to coordinates of 100 and 1000.
+    for (const char* src :
+         {"alpha_wrap(30, 1e-10, points=[[150,100,150],[100,103,105],[150,103,100],[105,150,103]]);",
+          "alpha_wrap(10, 1e-10, points=[[1050,1000,1003],[1005,1000,1005]]);",
+          "alpha_wrap(10, 1e-12, points=[[105,100,103],[150,100,105]]);",
+          "alpha_wrap(1, 1e-13, points=[[1000,1000,1000],[1050,1000,1000],[1000,1050,1000],[1000,1000,1050]]);"}) {
+        const Drawn d = draw(src);
+        EXPECT_TRUE(d.solids ? d.volume < 1e-6 : d.said("alpha_wrap: the skin is not manifold")) << src;
+    }
+}
