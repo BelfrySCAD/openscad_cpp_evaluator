@@ -1,4 +1,5 @@
 #include "openscad_cpp_evaluator/zip_stored.hpp"
+#include "openscad_cpp_evaluator/always.hpp"
 #include "openscad_cpp_parser/utf8_path.hpp"
 
 // Declarations only (STB_IMAGE_IMPLEMENTATION is defined once, in
@@ -74,9 +75,10 @@ std::vector<uint8_t> deflateRaw(const std::vector<uint8_t>& data) {
     int outLen = 0;
     unsigned char* compressed = stbi_zlib_compress(const_cast<unsigned char*>(data.data()),
                                                      static_cast<int>(data.size()), &outLen, /*quality=*/8);
-    if (!compressed) return {};
+    if (OSCAD_NEVER(!compressed)) return {};  // out of memory
     std::vector<uint8_t> raw;
-    if (outLen > 6) raw.assign(compressed + 2, compressed + outLen - 4);
+    // The header and trailer are 6 bytes, and even no data is a byte or more between them.
+    if (OSCAD_ALWAYS(outLen > 6)) raw.assign(compressed + 2, compressed + outLen - 4);
     free(compressed);
     return raw;
 }
@@ -299,7 +301,7 @@ std::vector<uint8_t> zlibCompress(const uint8_t* data, size_t size) {
     int outLen = 0;
     unsigned char* z = stbi_zlib_compress(const_cast<unsigned char*>(data), static_cast<int>(size), &outLen,
                                            /*quality=*/8);
-    if (!z) return {};
+    if (OSCAD_NEVER(!z)) return {};  // out of memory
     std::vector<uint8_t> out(z, z + outLen);
     free(z);
     return out;
@@ -325,7 +327,7 @@ void writeDeflateZip(const std::string& path, const std::vector<ZipEntry>& entri
         // even larger, once framing is counted) once compressed -- store it
         // raw instead in that case, same as deflateRaw() returning empty on
         // outright failure.
-        if (!compressed.empty() && compressed.size() < e.data.size()) {
+        if (OSCAD_ALWAYS(!compressed.empty()) && compressed.size() < e.data.size()) {
             placed.push_back(PlacedEntry{e.name, 8, std::move(compressed), crc, static_cast<uint32_t>(e.data.size())});
         } else {
             placed.push_back(PlacedEntry{e.name, 0, e.data, crc, static_cast<uint32_t>(e.data.size())});
