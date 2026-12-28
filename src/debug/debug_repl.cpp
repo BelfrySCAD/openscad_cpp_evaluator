@@ -439,11 +439,15 @@ DebugAction DebugRepl::debugHook(int line, int depth, bool forced, bool exprLeve
     const std::string resolved = resolveOrigin(origin);
     bool stepHit = false;
     if (stepCmd_ == "over") {
-        // Another file at the same depth is a child that a library's
-        // children() runs, which is stepped over -- except at top level,
-        // where it is an include's end. Shallower, the call has returned.
+        // Into another file only where the code stepped over returns to it:
+        // its caller's, or the main file. Any other was only passed through
+        // -- an include ahead, or a library that ran the child just left.
+        // Mirrors BelfrySCAD's DebugSession::_make_hook.
+        const bool returned = depth < stepDepth_;
         stepHit = depth <= stepDepth_ && !exprLevel &&
-                  (resolved == stepOrigin_ ? line != stepLine_ : depth < stepDepth_ || depth == 0);
+                  (resolved == stepOrigin_ ? line != stepLine_
+                                           : (returned && resolved == stepCaller_) ||
+                                                 ((returned || depth == 0) && resolved == sourcePath_));
     } else if (stepCmd_ == "into") {
         stepHit = (line != stepLine_ || resolved != stepOrigin_) && !exprLevel;
     } else if (stepCmd_ == "out") {
@@ -545,22 +549,22 @@ DebugAction DebugRepl::interact(int line, int depth, const std::string& origin,
         if (cmd == "step" || cmd == "s") {
             lastRepeatableCmd_ = "step";
             lastRepeatableArg_.clear();
-            return resume(std::string("into"), line, depth, origin);
+            return resume(std::string("into"), line, depth, origin, callStack);
         }
         if (cmd == "next" || cmd == "n") {
             lastRepeatableCmd_ = "next";
             lastRepeatableArg_.clear();
-            return resume(std::string("over"), line, depth, origin);
+            return resume(std::string("over"), line, depth, origin, callStack);
         }
         if (cmd == "finish" || cmd == "fin") {
             lastRepeatableCmd_ = "finish";
             lastRepeatableArg_.clear();
-            return resume(std::string("out"), line, depth, origin);
+            return resume(std::string("out"), line, depth, origin, callStack);
         }
         if (cmd == "child" || cmd == "sc") {
             lastRepeatableCmd_ = "child";
             lastRepeatableArg_.clear();
-            return resume(std::string("to_child"), line, depth, origin);
+            return resume(std::string("to_child"), line, depth, origin, callStack);
         }
         if (cmd == "stop") {
             quit_ = true;
@@ -659,12 +663,20 @@ PostRunAction DebugRepl::takePostRunAction() {
     return action;
 }
 
-DebugAction DebugRepl::resume(std::optional<std::string> stepCmd, int line, int depth, const std::string& origin) {
+DebugAction DebugRepl::resume(std::optional<std::string> stepCmd, int line, int depth, const std::string& origin,
+                              const std::vector<CallStackFrame>& callStack) {
     if (stepCmd) {
         stepCmd_ = stepCmd;
         stepLine_ = line;
         stepDepth_ = depth;
         stepOrigin_ = origin;
+        // In a child block the innermost frame is the module that ran it.
+        stepCaller_.reset();
+        if (!callStack.empty()) {
+            const CallStackFrame& f = callStack.back();
+            if (f.callPosition && f.declPosition && resolveOrigin(f.declPosition->origin) == origin)
+                stepCaller_ = resolveOrigin(f.callPosition->origin);
+        }
     }
     if (stepCmd == "to_child") {
         stepToChildTargets_.clear();

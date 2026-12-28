@@ -899,6 +899,36 @@ TEST(CliDebugRepl, NextLeavesAModuleOfAnotherFile) {
     std::filesystem::remove(out);
 }
 
+TEST(CliDebugRepl, NextPassesOverAFileThatIsNotReturnedTo) {
+    const auto lib = writeScript("dbg_pass_lib.scad", "module inner() {\n    union() children();\n}\n"
+                                                      "module outer() {\n    inner() children();\n    cube(1);\n}\n");
+    const auto out = lib.parent_path() / "dbg_pass_out.stl";
+    // Where `next` stops after line `from` of the main script.
+    auto next = [&](const std::string& script, int from) {
+        const auto src = writeScript("dbg_pass_main.scad", script);
+        std::istringstream in = feedInput({"break " + std::to_string(from), "run", "continue", "next", "quit"});
+        std::ostringstream said, err;
+        runCli({src.string(), "-o", out.string(), "--debug"}, in, said, err);
+        const std::string text = said.str(), hit = "Breakpoint hit at ";
+        const size_t at = text.rfind(hit);
+        return at == std::string::npos ? text : text.substr(at + hit.size(), text.find('\n', at) - at - hit.size());
+    };
+    // The library that ran the child just left.
+    EXPECT_EQ(next("use <" + lib.string() + ">\nouter()\n    cube(7);\nsphere(4);\n", 3), "dbg_pass_main.scad:4");
+    // An include ahead.
+    writeScript("dbg_pass_lib.scad", "cube(1);\n");
+    EXPECT_EQ(next("cube(1);\ncube(2);\ninclude <" + lib.string() + ">\nsphere(4);\n", 2), "dbg_pass_main.scad:4");
+    // But a library that called another's module is returned to.
+    const auto lib2 = writeScript("dbg_pass_lib2.scad", "module b() {\n    cube(1);\n}\n");
+    writeScript("dbg_pass_lib.scad", "use <" + lib2.string() + ">\nmodule a() {\n    b();\n    cube(2);\n}\n");
+    const auto src = writeScript("dbg_pass_main.scad", "use <" + lib.string() + ">\na();\n");
+    std::istringstream in = feedInput({"break " + lib2.string() + ":2", "run", "continue", "next", "quit"});
+    std::ostringstream said, err;
+    runCli({src.string(), "-o", out.string(), "--debug"}, in, said, err);
+    EXPECT_NE(said.str().find("Breakpoint hit at dbg_pass_lib.scad:4"), std::string::npos) << said.str();
+    for (const auto& f : {lib, lib2, src, out}) std::filesystem::remove(f);
+}
+
 TEST(CliDebugRepl, FinishInsideFunctionPrintsReturnedValueAndBacktraceShowsCallFrame) {
     // "finish" (returnHook's own print, only reachable from inside a user
     // *function* call -- modules never invoke returnHook) and backtrace's

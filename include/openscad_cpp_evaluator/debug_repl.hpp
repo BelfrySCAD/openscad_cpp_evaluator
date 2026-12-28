@@ -184,7 +184,8 @@ private:
     // positions outward exactly like printBacktrace. Shared by both.
     std::pair<std::string, int> frameLocation(int k, const std::vector<CallStackFrame>& callStack,
                                                 const std::string& pauseOrigin, int pauseLine) const;
-    DebugAction resume(std::optional<std::string> stepCmd, int line = 0, int depth = 0, const std::string& origin = "");
+    DebugAction resume(std::optional<std::string> stepCmd, int line = 0, int depth = 0, const std::string& origin = "",
+                       const std::vector<CallStackFrame>& callStack = {});
 
     std::istream& in_;
     std::ostream& out_;
@@ -198,6 +199,8 @@ private:
     int stepLine_ = 0;
     int stepDepth_ = 0;
     std::string stepOrigin_;
+    // The file of the call that runs the code stepped over; none in a child block.
+    std::optional<std::string> stepCaller_;
     // Snapshotted from Evaluator::lastChildrenPositions() when "child" is
     // issued, each origin normalized through resolveOrigin() to match how
     // debugHook()'s own `resolved` is normalized -- otherwise a raw,
