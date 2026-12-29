@@ -2493,3 +2493,46 @@ TEST(Union2d, ADeadEndHairlineIsClosed) {
             around += std::hypot(loop[i].x - loop[j].x, loop[i].y - loop[j].y);
     EXPECT_NEAR(around, 60.0 + 40.0, 1e-3);
 }
+
+// A union takes all its parts in one pass. It covers what it did when they
+// were added one by one: tiles that share edges are one square ...
+TEST(Union2d, TilesThatShareEdgesAreOneShape) {
+    Evaluated e = evalSrc("union() { for (i=[0:19]) for (j=[0:19]) translate([i, j]) square(1); }");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    EXPECT_EQ(e.bodies[0].section->NumContour(), 1u);
+    EXPECT_NEAR(e.bodies[0].section->Area(), 400.0, 1e-6);
+}
+
+// ... and a hole stays only where no other part covers it: here each frame
+// but the first has its hole covered by the frame before it.
+TEST(Union2d, OnlyUncoveredHolesAreLeft) {
+    Evaluated e = evalSrc(
+        "linear_extrude(1) for (i=[0:9]) translate([i * 5, 0])"
+        "difference() { square(10); translate([1, 4]) square(2); }");
+    EXPECT_NEAR(soleBody(e).Volume(), 550.0 - 4.0, 1e-6);
+}
+
+// Statements of one colour in a row are united together; the painter's order
+// between colours stays.
+TEST(Union2dColor, AColourComesBackAfterAnother) {
+    Evaluated e = evalSrc(
+        "union() { color(\"red\") square(10); color(\"red\") translate([5, 0]) square(10);"
+        "color(\"blue\") translate([10, 0]) square(10); color(\"red\") translate([18, 0]) square(10); }");
+    const auto parts = colouredAreas(e.bodies);
+    ASSERT_EQ(parts.size(), 2u);
+    EXPECT_EQ(parts[0].first, kRed);
+    EXPECT_NEAR(parts[0].second, 100.0 + 100.0, 1e-6);
+    EXPECT_NEAR(parts[1].second, 80.0, 1e-6);
+}
+
+// One statement with two colours: it covers what came before it, not itself.
+TEST(Union2dColor, AStatementOfTwoColoursCoversWhatCameBefore) {
+    Evaluated e = evalSrc(
+        "union() { color(\"red\") square(10);"
+        "for (i=[0, 1]) color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }");
+    const auto parts = colouredAreas(e.bodies);
+    ASSERT_EQ(parts.size(), 2u);
+    EXPECT_EQ(parts[0].first, kRed);
+    EXPECT_NEAR(parts[0].second, 50.0 + 100.0, 1e-6);
+    EXPECT_NEAR(parts[1].second, 100.0, 1e-6);
+}

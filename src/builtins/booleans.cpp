@@ -62,6 +62,12 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies) {
     return r;
 }
 
+// In one pass over all of them. Added one by one to a growing shape, each step
+// went over everything already there: 1,600 squares took 2.6 s, not 0.1 s.
+manifold::CrossSection unionOf(const std::vector<manifold::CrossSection>& sections) {
+    return manifold::CrossSection::BatchBoolean(sections, manifold::OpType::Add);
+}
+
 // Unions every 2D child into a single CrossSection; nullopt if there are no
 // 2D children at all. Mirrors _to_cross_section. Shared by
 // linear_extrude/rotate_extrude/offset/roof (extrude.cpp, roof.cpp).
@@ -69,15 +75,13 @@ RoleSplit splitByRole(const std::vector<ColoredBody>& bodies) {
 // unioning them in filled a differenced-away notch back in (BelfrySCAD
 // #866). OpenSCAD shows neither under these operations, so they are dropped.
 std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBody>& bodies) {
-    std::optional<manifold::CrossSection> cs;
-    bool unioned = false;
+    std::vector<manifold::CrossSection> sections;
     for (const ColoredBody& b : bodies) {
-        if (!b.section || isModifierGhost(b)) continue;
-        unioned = unioned || cs.has_value();
-        cs = cs ? (*cs + *b.section) : *b.section;
+        if (b.section && !isModifierGhost(b)) sections.push_back(*b.section);
     }
-    if (unioned) cs = closeHairlines(*cs);
-    return cs;
+    if (sections.empty()) return std::nullopt;
+    if (sections.size() == 1) return sections.front();
+    return closeHairlines(unionOf(sections));
 }
 
 // A 2D union whose pieces miss each other by rounding error alone, closed
@@ -322,32 +326,37 @@ struct Part2d {
     manifold::CrossSection section;
 };
 
-// Appends `add` to `parts`, merging into an existing part of the same
-// colour so `union() { color("red") a; color("red") b; }` stays one body.
-void addPart(std::vector<Part2d>& parts, const std::optional<std::array<float, 4>>& color,
-             const manifold::CrossSection& section) {
+// Adds to `parts`, merging into an existing part of the same colour so
+// `union() { color("red") a; color("red") b; }` stays one body.
+void addPart(std::vector<Part2d>& parts, Part2d&& add) {
     for (Part2d& p : parts) {
-        if (p.color == color) {
-            p.section = p.section + section;
+        if (p.color == add.color) {
+            p.section = p.section + add.section;
             return;
         }
     }
-    parts.push_back({color, section});
+    parts.push_back(std::move(add));
 }
 
-// The 2D operands of one statement, grouped by colour.
+// The 2D operands of one statement, or of several, grouped by colour.
 std::vector<Part2d> partsOf(const std::vector<ColoredBody>& sections2d) {
+    std::vector<std::pair<std::optional<std::array<float, 4>>, std::vector<manifold::CrossSection>>> groups;
+    for (const ColoredBody& c : sections2d) {
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == c.color; });
+        if (it == groups.end()) it = groups.insert(groups.end(), {c.color, {}});
+        it->second.push_back(*c.section);
+    }
     std::vector<Part2d> parts;
-    for (const ColoredBody& c : sections2d) addPart(parts, c.color, *c.section);
+    for (const auto& [color, sections] : groups) parts.push_back({color, unionOf(sections)});
     return parts;
 }
 
 // Every part's section unioned -- the shape the statement covers,
 // whatever colours it is in.
 manifold::CrossSection coveredBy(const std::vector<Part2d>& parts) {
-    manifold::CrossSection all;
-    for (const Part2d& p : parts) all = all + p.section;
-    return all;
+    std::vector<manifold::CrossSection> sections;
+    for (const Part2d& p : parts) sections.push_back(p.section);
+    return unionOf(sections);
 }
 
 void dropEmptyParts(std::vector<Part2d>& parts) {
@@ -381,6 +390,22 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
     // part has been cut away", which matters to difference().
     std::vector<Part2d> res2d;
     bool have2d = false;
+    // union(): 2D operands not in res2d yet. Statements in a row that are all
+    // of one colour go in together, in one pass (see unionOf).
+    std::vector<ColoredBody> pending2d;
+    const auto addPending2d = [&] {
+        if (pending2d.empty()) return;
+        std::vector<Part2d> added = partsOf(pending2d);
+        pending2d.clear();
+        // Later wins the overlap: notch what is already there by everything
+        // these statements cover, then add their parts. Same rule as two
+        // overlapping 3D solids of different colours, and the same thing a
+        // painter does.
+        const manifold::CrossSection grp = coveredBy(added);
+        for (Part2d& p : res2d) p.section = p.section - grp;
+        for (Part2d& p : added) addPart(res2d, std::move(p));
+        dropEmptyParts(res2d);
+    };
     size_t idx = 0;
     // Whether the 3D operands could possibly disagree on colour. Only then
     // is attachTriColors worth its GetMeshGL(), which evaluates the boolean
@@ -543,20 +568,18 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
                 else res3d->knownEmpty.reset();
             }
         }
-        if (!sections2d.empty()) {
+        if (!sections2d.empty() && op == "union") {
+            const auto otherColor = [&](const ColoredBody& c) { return c.color != sections2d.front().color; };
+            if (std::any_of(pending2d.begin(), pending2d.end(), otherColor) ||
+                std::any_of(sections2d.begin(), sections2d.end(), otherColor))
+                addPending2d();
+            pending2d.insert(pending2d.end(), sections2d.begin(), sections2d.end());
+        } else if (!sections2d.empty()) {
             std::vector<Part2d> stmtParts = partsOf(sections2d);
             const manifold::CrossSection grp = coveredBy(stmtParts);
             if (!have2d) {
                 res2d = std::move(stmtParts);
                 have2d = true;
-            } else if (op == "union") {
-                // Later wins the overlap: notch what is already there by
-                // everything this statement covers, then add this
-                // statement's parts. Same rule as two overlapping 3D
-                // solids of different colours, and the same thing a
-                // painter does.
-                for (Part2d& p : res2d) p.section = p.section - grp;
-                for (Part2d& np : stmtParts) addPart(res2d, np.color, np.section);
             } else if (op == "difference") {
                 for (Part2d& p : res2d) p.section = p.section - grp;
             } else {   // intersection
@@ -565,6 +588,8 @@ std::vector<ColoredBody> generateCsg(Evaluator& ev, const CSGParams& params, con
             dropEmptyParts(res2d);
         }
     }
+
+    addPending2d();
 
     if (res3d && rememberParts && unionParts.size() > 1) {
         res3d->mergedFrom = std::make_shared<const std::vector<ColoredBody>>(std::move(unionParts));

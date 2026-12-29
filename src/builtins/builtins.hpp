@@ -106,6 +106,7 @@ inline bool isObject(const Value& v) { return std::holds_alternative<ObjectPtr>(
 // not enabled in this build -- so this mirrors it. Shared by import.cpp and
 // primitives_3d.cpp, both of which report why a mesh wouldn't build.
 std::string manifoldErrorName(manifold::Manifold::Error e);
+manifold::CrossSection unionOf(const std::vector<manifold::CrossSection>& sections);
 std::optional<manifold::CrossSection> toCrossSection(const std::vector<ColoredBody>& bodies);
 manifold::CrossSection closeHairlines(const manifold::CrossSection& cs);
 

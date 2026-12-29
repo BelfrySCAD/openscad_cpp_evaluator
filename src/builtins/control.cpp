@@ -73,19 +73,17 @@ ColoredBody combineBodies(const std::vector<ColoredBody>& bodies) {
         cb.knownEmpty = unionEmptyOf(bodies3d, [](const ColoredBody* b) -> const ColoredBody& { return *b; });
         return cb;
     }
-    std::vector<const ColoredBody*> sections;
+    std::vector<manifold::CrossSection> sections;
     // Every body has one of the two, and no caller passes none at all.
     for (const ColoredBody& b : bodies)
-        if (OSCAD_ALWAYS(b.section)) sections.push_back(&b);
+        if (OSCAD_ALWAYS(b.section)) sections.push_back(*b.section);
     if (OSCAD_NEVER(sections.empty())) {
         ColoredBody cb;
         cb.body = manifold::Manifold();
         return cb;
     }
-    manifold::CrossSection cs = *sections.front()->section;
-    for (size_t i = 1; i < sections.size(); ++i) cs = cs + *sections[i]->section;
     ColoredBody cb;
-    cb.section = std::move(cs);
+    cb.section = unionOf(sections);
     cb.color = bodies.front().color;
     return cb;
 }

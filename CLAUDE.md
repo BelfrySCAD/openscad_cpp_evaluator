@@ -997,7 +997,8 @@ grep for `ponytail:`.
   never need their own `CSGNode`). `booleans.cpp` also hosts two small helpers shared well beyond
   boolean ops — `splitByRole`/`RoleSplit` (background/highlight/show_only splitting, declared in
   `builtins.hpp`, used by `topology.cpp`'s hull/minkowski too) and `toCrossSection` (unions every 2D
-  child into one `CrossSection`, used by `extrude.cpp`/`roof.cpp`); `control.cpp` hosts
+  child into one `CrossSection`, used by `extrude.cpp`/`roof.cpp`; every 2D
+  union goes through `unionOf`, one pass over all the parts, never one by one onto a growing shape); `control.cpp` hosts
   `combineBodies` (3D-union-else-2D-union, `intersection_for`'s own per-iteration combine
   step, reused by `extrude.cpp`'s `projection()`). `booleans.cpp`'s `generateCsg` also calls
   `attachTriColors` (a local helper, same file) on a real 3D boolean-merge result before returning:
