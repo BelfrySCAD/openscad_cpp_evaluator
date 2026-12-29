@@ -952,7 +952,7 @@ TEST(ExportPdf, PaperSizeAndOrientation) {
 
 TEST(ExportPdf, DrawsTheRulerAndItsCaptionByDefault) {
     const Pdf pdf = pdfOf("square([70,25]);", "ruler.pdf");
-    EXPECT_NE(pdf.content.find("Scale is to calibrate actual printed dimension"), std::string::npos);
+    EXPECT_NE(pdf.content.find("To check the scale of a print, measure 100 mm along this ruler"), std::string::npos);
     // Labels every 20mm, both signs -- the ruler is model space projected
     // across the whole sheet, not a scale bar under the drawing.
     EXPECT_NE(pdf.content.find("(0) Tj"), std::string::npos);
@@ -981,7 +981,7 @@ TEST(ExportPdf, ScaleOffLeavesJustTheDrawing) {
     ExportPdfOptions opts;
     opts.showScale = false;
     const Pdf pdf = pdfOf("square([70,25]);", "noscale.pdf", opts);
-    EXPECT_EQ(pdf.content.find("Scale is to calibrate"), std::string::npos);
+    EXPECT_EQ(pdf.content.find("To check the scale"), std::string::npos);
     EXPECT_EQ(pdf.content.find(" Tj"), std::string::npos);
 }
 
@@ -989,7 +989,7 @@ TEST(ExportPdf, TheCaptionCanBeDroppedWithoutDroppingTheRuler) {
     ExportPdfOptions opts;
     opts.showScaleMsg = false;
     const Pdf pdf = pdfOf("square([70,25]);", "nomsg.pdf", opts);
-    EXPECT_EQ(pdf.content.find("Scale is to calibrate"), std::string::npos);
+    EXPECT_EQ(pdf.content.find("To check the scale"), std::string::npos);
     EXPECT_NE(pdf.content.find("(20) Tj"), std::string::npos);
 }
 

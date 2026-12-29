@@ -31,76 +31,9 @@ std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(s
 
 enum class Ord { Lt, Gt, Le, Ge };
 
-template <class T>
-bool ordered(Ord op, const T& x, const T& y) {
-    switch (op) {
-    case Ord::Lt: return x < y;
-    case Ord::Gt: return y < x;
-    case Ord::Le: return x < y || x == y; // false for NaN, as x <= y
-    default: return y < x || x == y;      // Ge
-    }
-}
-
-std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err, int depth = 0);
-
-// The reference's VectorType::operator< (Value.cc): lexicographic, each
-// element pair compared with `<` -- equal elements are NOT skipped first, so
-// [undef] < [undef] warns -- and an unordered pair makes the whole result
-// undef, its message gaining "in vector comparison at index i" per level.
-std::optional<bool> vectorLess(const Value& a, const Value& b, std::string& err, int depth) {
-    static const ListItems kEmpty;
-    const ListPtr& la = std::get<ListPtr>(a);
-    const ListPtr& lb = std::get<ListPtr>(b);
-    const auto& ia = la ? la->items : kEmpty;
-    const auto& ib = lb ? lb->items : kEmpty;
-    checkValueDepth(++depth);
-    const size_t n = std::min(ia.size(), ib.size());
-    for (size_t i = 0; i < n; ++i) {
-        const double* da = std::get_if<double>(&ia[i]);
-        const double* db = std::get_if<double>(&ib[i]);
-        if (da && db) {  // the common case, kept cheap
-            if (*da < *db) return true;
-            if (*db < *da) return false;
-            continue;
-        }
-        const auto lt = oscOrder(Ord::Lt, ia[i], ib[i], err, depth);
-        if (!lt) {
-            err += "\n\tin vector comparison at index " + std::to_string(i);
-            return std::nullopt;
-        }
-        if (*lt) return true;
-        std::string ignored;
-        if (oscOrder(Ord::Lt, ib[i], ia[i], ignored, depth).value_or(false)) return false;
-    }
-    return ia.size() < ib.size();
-}
-
-// `<`/`>`/`<=`/`>=` as the reference's less_visitor & co. (Value.cc):
-// same-type numbers/strings/bools compare directly; vectors through
-// vectorLess (`a > b` is `b < a`, `a <= b` is `!(b < a)`, `a >= b` is
-// `!(a < b)`). Anything else is undef with `err` set: different types are
-// "undefined operation (A op B)", same-type undef/object/function the
-// reference's own reversed "operation undefined (A op A)". Verified against
-// OpenSCAD 2026.11-RC1. Ranges, which the reference orders, still warn.
-std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err, int depth) {
-    if (const double* da = std::get_if<double>(&a)) {
-        if (const double* db = std::get_if<double>(&b)) return ordered(op, *da, *db);
-    }
-    static constexpr const char* kSym[] = {" < ", " > ", " <= ", " >= "};
-    const char* sym = kSym[static_cast<int>(op)];
-    if (a.index() != b.index()) {
-        err = "undefined operation (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
-        return std::nullopt;
-    }
-    if (const bool* ba = std::get_if<bool>(&a)) return ordered(op, *ba, std::get<bool>(b));
-    if (const SharedString* sa = std::get_if<SharedString>(&a)) return ordered(op, *sa, std::get<SharedString>(b));
-    if (std::holds_alternative<ListPtr>(a)) {
-        const bool swap = op == Ord::Gt || op == Ord::Le;
-        const auto lt = swap ? vectorLess(b, a, err, depth) : vectorLess(a, b, err, depth);
-        if (!lt) return std::nullopt;
-        return (op == Ord::Lt || op == Ord::Gt) ? *lt : !*lt;
-    }
-    err = "operation undefined (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
+// CLEAN-ROOM: to be written from the behaviour specification. `err` is the warning when there is no order.
+std::optional<bool> oscOrder(Ord, const Value&, const Value&, std::string& err, int = 0) {
+    err = "not written yet";
     return std::nullopt;
 }
 

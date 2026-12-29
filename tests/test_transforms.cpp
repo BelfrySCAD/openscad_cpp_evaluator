@@ -321,8 +321,7 @@ TEST(Color, ShortHexColorParses) {
     EXPECT_FLOAT_EQ((*e.bodies[0].color)[2], 0.0f);
 }
 
-// color() parses as OpenSCAD's builtin_color / parse_color do (ColorNode.cc,
-// ColorUtil.cc at upstream master cc19000e0). Before, an unreadable colour
+// color() reads a colour as OpenSCAD does. Before, an unreadable colour
 // drew white, `transparent` was opaque black, and rebeccapurple, xkcd names
 // and hex with alpha were all unreadable.
 

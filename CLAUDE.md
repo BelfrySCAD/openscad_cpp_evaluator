@@ -966,14 +966,7 @@ grep for `ponytail:`.
 - `include/openscad_cpp_evaluator/segments.hpp`, `src/builtins/segments.cpp` — `$fn`/`$fa`/`$fs` ->
   circular-shape segment count (`fnSegments`/`fnSegmentsFromCtx`), used by sphere/cylinder/circle.
 - `include/openscad_cpp_evaluator/css_colors.hpp`, `src/css_colors.cpp`, `src/xkcd_colors.{hpp,cpp}` —
-  `parseColor`, OpenSCAD's `parse_color` (ColorUtil.cc): CSS Color Level 4 names (148, with
-  `rebeccapurple`) plus `transparent` (alpha 0), `"xkcd:<name>"` over the 949 xkcd survey names
-  (generated from OpenSCAD's `XkcdColors.h`, CC0), all case-insensitive, then strict `#rgb` /
-  `#rgba` / `#rrggbb` / `#rrggbbaa`. `color()` (`src/builtins/color.cpp`) follows `builtin_color`:
-  an unreadable string warns `Unable to parse color "…"` and sets NO colour (children keep their
-  own, or the outer one) -- it used to draw white; a list fills missing channels with 1 and warns
-  outside 0..1; a numeric `alpha` replaces any alpha, a 4-list's included (checked on the 2026.02.01
-  binary's 3MF export). `cssColor` (white fallback) is only for SVG/PDF export options.
+  `parseColor` and `color()`: CLEAN-ROOM, to be described.
 - `src/builtins/{primitives_2d,primitives_3d,transforms,color,booleans,modifiers,control}.cpp` —
   one file per builtin group, each a `ResolveFn`/`GenerateFn` pair (or a few, where several builtin
   names share one pair — circle/square/polygon, translate/rotate/scale/mirror/multmatrix/resize,
@@ -1098,19 +1091,7 @@ grep for `ponytail:`.
   shut. Note the reduction is NOT monotonic in the tolerance (1.0 gave *more* triangles than 0.5 on
   the test model, since simplification can force re-triangulation), so don't read a jump as a bug.
 
-- `polyhedron()` faces are split by **libtess2, as OpenSCAD splits them** (`triangulateFace`,
-  `primitives_3d.cpp`; vendored at `third_party/libtess2`, upstream c655ece plus OpenSCAD's two
-  patches, see its README). A face that is not flat has no right split -- the split decides how it
-  folds -- so only the reference's own tessellator cannot drift from it: the earlier
-  best-shaped-ear rule folded a BOSL2 `skin()` cap across its middle where OpenSCAD runs it along an
-  edge, and flipped as a parameter moved by 0.005 (BelfrySCAD #1127). Same settings as
-  `GeometryUtils::tessellatePolygonWithHoles`: odd winding, constrained Delaunay, float input,
-  libtess2 picks the plane, a triangle running an input edge backwards is flipped. A triangle
-  passes straight through; a face libtess2 does not cover whole falls back to the ear clipper.
-  A face with a coordinate past 1e15 is handed over scaled by a power of two: libtess2 multiplies
-  coordinates in floats, and an overflow there made it crash or flip one edge forever.
-  Flat regions may still be split differently from OpenSCAD's STL (Manifold re-splits coplanar
-  triangles), which changes nothing: the dovetail matches it to 7e-8.
+- `polyhedron()` faces: CLEAN-ROOM, to be described.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
   merely *almost* closed can take part in CSG. Another BelfrySCAD extension: nothing in the language
   could repair geometry, and a mesh from a library generator or an import is routinely a few
@@ -1292,16 +1273,7 @@ grep for `ponytail:`.
   than the face, so an object whose triangles are not all one colour is written as one volume per
   colour — per-triangle `<color>` is legal in the spec but poorly supported by the slicers that are
   the audience for it.
-  **`writeSvg` is the one 2D writer**, and the only one that reads `ColoredBody::section` rather
-  than `.body`: SVG 1.1, millimetres at 1:1, every contour of a body (holes included) a
-  `M .. L .. z` subpath of that body's single `<path>`. Model space is Y-up and SVG's is Y-down, so
-  the whole point transform is a Y negation; the page is the bounding box padded by **half the
-  stroke width** and rounded outward to whole millimetres, which is why the margin is not a
-  constant and why `stroke=false` shrinks the document. Both rules are OpenSCAD's, read from its
-  `export_svg.cc` — `ExportSvg.MatchesRealOpenscadByteForByte` pins the output against the real
-  binary's, vertex order and 6-vertex line wrap included. A 3D body in the list throws
-  ("Current top level object is not a 2D object"), as OpenSCAD refuses too: there is no projection
-  to fall back on. `ExportOptions::svg` carries OpenSCAD's five `-O export-svg/...` settings.
+  `writeSvg`: CLEAN-ROOM, to be described.
   **`writePov` writes POV-Ray, as `mesh2`** — one per object `splitBodiesForExport` produces, with
   a welded vertex list, a `texture_list` of the object's colours and a texture index per triangle
   (so per-triangle colour needs no unwelding, unlike PLY), and `inside_vector` so POV-Ray treats it
@@ -1316,16 +1288,7 @@ grep for `ponytail:`.
   becomes POV-Ray's **horizontal** `angle` through an expression on `image_width/image_height`
   (OpenSCAD writes it across unchanged, zooming its renders in by the aspect ratio). No camera frames
   the bounding box, as OpenSCAD does without one.
-  **`writeDxf` is the third 2D writer**, also on `collect2d()`: OpenSCAD's own `export_dxf.cc`
-  layout verbatim (AC1006 header with the extents, one CONTINUOUS linetype, layer 0, every contour
-  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; a 2-vertex contour, a hull of
-  points in a line, as a `LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
-  deliberate differences: coordinates are the **shortest text that round-trips the double**
-  (`dxfNum`), not OpenSCAD's 6 significant digits -- a DXF feeds a cutter, and its circles do not
-  survive a re-import otherwise; and `$EXTMAX` is right for a model below zero (OpenSCAD seeds its
-  maxima with `numeric_limits<double>::min()`, the smallest POSITIVE double). Every number goes
-  through the classic locale, the file stream included: Qt sets the process locale, and a grouping
-  locale writes a 1500-vertex count as `1.500`.
+  `writeDxf`: CLEAN-ROOM, to be described.
   **`writeCsg` is the odd one out: it writes the CSG tree, not the bodies**, as OpenSCAD source in
   the layout of OpenSCAD's own `.csg`, so shapes stay exact and FreeCAD, which reads `.csg`, builds
   true cylinders and can save STEP. It needs `ExportOptions::csgTree` and refuses without it; the
@@ -1344,22 +1307,7 @@ grep for `ponytail:`.
   module here. It still fails, on OpenSCAD's files too, for an extrusion or nested boolean inside a
   two-part `union()`/`intersection()`: `checkObjShape` there recomputes the object and not what it
   depends on. Polyhedron faces come out as triangles.
-  **`writePdf` is the other 2D writer**, and shares `collect2d()` with `writeSvg` so the all-2D
-  rule and its refusal have one implementation. Everything else differs from SVG: the drawing is
-  **centred on a fixed paper size** rather than the page being cut to fit, and **PDF user space is
-  Y-up like the model's, so there is NO Y negation** — `pt = mm * 72/25.4` plus a centring offset,
-  symmetric in both axes. (OpenSCAD's own file negates Y only because Cairo draws Y-down and then
-  flips the whole page; its centring is also a fraction of a point off, because it truncates the
-  span to an `int` — a bug, not a spec, so ours centres exactly.) With `showScale` it draws
-  OpenSCAD's ruler: two axes at a 30pt margin, ticks every **10mm of model space** (hard-coded —
-  `gridSize` drives only the optional grid), labels on every second tick, and the caption telling
-  you what to measure. That ruler is the point of the format: it is what lets a printed page reveal
-  a printer's scaling error. Text is the **base-14 `/Helvetica`** every reader supplies, so nothing
-  is embedded and no font metrics are needed — Cairo's subset-embedded font is a Cairo habit, not a
-  PDF requirement, and skipping it is what turned this from a project into a writer. The content
-  stream is Flate-compressed through `zip_stored.hpp`'s `zlibCompress` (PDF's `/FlateDecode` *is* a
-  zlib stream), falling back to raw when that would not shrink it. `writePdf` returns warnings
-  rather than `void`: a model too big for the page is drawn anyway and said so.
+  `writePdf`: CLEAN-ROOM, to be described.
   `colored_body.hpp`/`.cpp`'s `toRenderableBodies()` (thin-extrudes any top-level 2D-only result to
   a 1-unit-tall `flatPreview` Manifold) must run on a body list before handing it to any of the
   MESH writers — none of them look at `ColoredBody::section` at all, only `.body`. Not before
