@@ -17,12 +17,13 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <locale>
 #include <map>
-#include <sstream>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 namespace oscadeval {
 
@@ -1428,29 +1429,29 @@ void writeSvg(const std::string& path, const std::vector<ColoredBody>& bodies, c
 
 namespace {
 
-// The shortest decimal that reads back as exactly `v`, in the classic
-// locale (Qt sets the process locale from the environment, so printf could
-// write "1,5" on a German system and no DXF reader would take it). -0 is
-// written as 0, and a non-finite value -- which no contour should hold --
-// as 0 rather than as text a reader would choke on.
-std::string dxfNum(double v) {
-    if (!std::isfinite(v) || v == 0.0) return "0";
-    for (int digits = 6; digits < 17; ++digits) {
-        std::ostringstream o;
-        o.imbue(std::locale::classic());
-        o.precision(digits);
-        o << v;
-        std::istringstream in(o.str());
-        in.imbue(std::locale::classic());
-        double back = 0.0;
-        in >> back;
-        if (back == v) return o.str();
-    }
-    std::ostringstream o;  // 17 digits always round-trip a double
-    o.imbue(std::locale::classic());
-    o.precision(17);
-    o << v;
-    return o.str();
+// The shortest decimal, of 6 digits or more, that reads back as exactly `v`,
+// whatever the locale (Qt sets the process locale from the environment, so
+// printf could write "1,5" on a German system and no DXF reader would take
+// it). -0 is written as 0, and a non-finite value -- which no contour should
+// hold -- as 0 rather than as text a reader would choke on. A float stays one:
+// as a double, 0.1f would be 0.100000001490116.
+template <typename T>
+std::string exactNum(T v) {
+    if (!std::isfinite(v) || v == 0) return "0";
+    constexpr int kMost = std::numeric_limits<T>::max_digits10;
+    char buf[40], rounded[40];   // -1.2345678901234567e-308 is 24
+    const auto write = [&](char* to, auto... how) {
+        return std::string_view(to, static_cast<size_t>(std::to_chars(to, to + sizeof buf, v, how...).ptr - to));
+    };
+    // to_chars finds the fewest digits that will do; %g then rounds `v` to so
+    // many. Just above a power of two that can be another number, which does
+    // not read back: only where one digit more is the most there are.
+    const std::string_view shortest = write(buf, std::chars_format::scientific);
+    int digits = static_cast<int>(
+        std::count_if(shortest.begin(), shortest.begin() + static_cast<std::ptrdiff_t>(shortest.find('e')),
+                      [](char c) { return c >= '0' && c <= '9'; }));
+    if (digits == kMost - 1 && write(rounded, std::chars_format::scientific, digits - 1) != shortest) digits = kMost;
+    return std::string(write(buf, std::chars_format::general, std::max(digits, 6)));
 }
 
 } // namespace
@@ -1462,7 +1463,7 @@ void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies) {
 
     // A point is the groups 10 and 20; a line's second one 11 and 21.
     const auto point = [&](double x, double y, char nth = '0') {
-        out << " 1" << nth << "\n" << dxfNum(x) << "\n 2" << nth << "\n" << dxfNum(y) << "\n";
+        out << " 1" << nth << "\n" << exactNum(x) << "\n 2" << nth << "\n" << exactNum(y) << "\n";
     };
     out << "999\nDXF from OpenSCAD\n  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1006\n"
            "  9\n$INSBASE\n 10\n0.0\n 20\n0.0\n 30\n0.0\n";
@@ -1497,31 +1498,8 @@ void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies) {
 
 namespace {
 
-// dxfNum's rule for a float: the shortest text that reads back as the same
-// float. Mesh vertices and colours are floats, and printing them as doubles
-// would turn 0.1f into 0.100000001490116.
-std::string floatNum(float v) {
-    if (!std::isfinite(v) || v == 0.0f) return "0";
-    for (int digits = 6; digits < 9; ++digits) {
-        std::ostringstream o;
-        o.imbue(std::locale::classic());
-        o.precision(digits);
-        o << v;
-        std::istringstream in(o.str());
-        in.imbue(std::locale::classic());
-        float back = 0.0f;
-        in >> back;
-        if (back == v) return o.str();
-    }
-    std::ostringstream o;  // 9 digits always round-trip a float
-    o.imbue(std::locale::classic());
-    o.precision(9);
-    o << v;
-    return o.str();
-}
-
 std::string povVec(double x, double y, double z) {
-    return "<" + dxfNum(x) + ", " + dxfNum(y) + ", " + dxfNum(z) + ">";
+    return "<" + exactNum(x) + ", " + exactNum(y) + ", " + exactNum(z) + ">";
 }
 
 // The scene around the meshes: everything but the mesh2 objects and a
@@ -1580,7 +1558,7 @@ void writePovDefaultCamera(std::ostream& out, const double lo[3], const double h
     double c[3], r;
     povBounds(lo, hi, c, r);
     out << "#declare BB_CENTER = " << povVec(c[0], c[1], c[2]) << ";\n"
-        << "#declare BB_RADIUS = " << dxfNum(r) << ";\n"
+        << "#declare BB_RADIUS = " << exactNum(r) << ";\n"
         << "#declare VIEW_ASPECT = image_width / image_height;\n"
         << "#declare HALF_FOV_V = radians(17.5);\n"
         << "#declare HALF_FOV_H = atan(tan(HALF_FOV_V) * VIEW_ASPECT);\n"
@@ -1611,8 +1589,8 @@ void writePov(const std::string& path, const std::vector<ExportObject>& objects,
     writePovPreamble(out);
 
     const auto rgbf = [](const std::array<float, 4>& c) {
-        return "<" + floatNum(c[0]) + ", " + floatNum(c[1]) + ", " + floatNum(c[2]) + ", " +
-               floatNum(1.0f - c[3]) + ">";
+        return "<" + exactNum(c[0]) + ", " + exactNum(c[1]) + ", " + exactNum(c[2]) + ", " +
+               exactNum(1.0f - c[3]) + ">";
     };
 
     bool any = false;
@@ -1650,8 +1628,8 @@ void writePov(const std::string& path, const std::vector<ExportObject>& objects,
 
         out << "mesh2 {\n  vertex_vectors { " << vertCount;
         for (size_t v = 0; v < vertCount; ++v) {
-            out << ",\n    <" << floatNum(o.verts[v * 3]) << ", " << floatNum(o.verts[v * 3 + 1]) << ", "
-                << floatNum(o.verts[v * 3 + 2]) << ">";
+            out << ",\n    <" << exactNum(o.verts[v * 3]) << ", " << exactNum(o.verts[v * 3 + 1]) << ", "
+                << exactNum(o.verts[v * 3 + 2]) << ">";
         }
         out << "\n  }\n  texture_list { " << palette.size();
         for (const std::array<float, 4>& c : palette) {
@@ -1681,10 +1659,10 @@ void writePov(const std::string& path, const std::vector<ExportObject>& objects,
         //    same.
         const ExportPovCamera& c = *opts.camera;
         out << "camera { look_at <0, 0, 0>\n"
-            << " location <0, 0, " << dxfNum(c.distance) << ">\n"
-            << " angle degrees(2 * atan(tan(radians(" << dxfNum(c.fov) << " / 2)) * image_width / image_height))"
+            << " location <0, 0, " << exactNum(c.distance) << ">\n"
+            << " angle degrees(2 * atan(tan(radians(" << exactNum(c.fov) << " / 2)) * image_width / image_height))"
             << " up <0, 1, 0> right <1, 0, 0> sky <0, 1, 0> right -x*image_width/image_height\n"
-            << "rotate <" << dxfNum(c.vpr[0]) << ", " << dxfNum(c.vpr[1]) << " + clock * 3, " << dxfNum(c.vpr[2])
+            << "rotate <" << exactNum(c.vpr[0]) << ", " << exactNum(c.vpr[1]) << " + clock * 3, " << exactNum(c.vpr[2])
             << " + clock>\n"
             << "translate " << povVec(c.vpt[0], c.vpt[1], c.vpt[2]) << "\n"
             << "}\n";
