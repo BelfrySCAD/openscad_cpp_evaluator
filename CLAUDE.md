@@ -39,6 +39,16 @@ OpenSCAD AST and produces Manifold CSG geometry. This port builds on two depende
   units (`hb_font_set_scale` to unitsPerEm on one side, `FT_LOAD_NO_SCALE` on the other), so the
   split costs nothing to bridge.
 
+## Do not read OpenSCAD's source
+
+OpenSCAD is GPL and this project is MIT. Never read, port or paraphrase its source, not for a detail
+either: work from what the program does (run it and compare), its documentation, and the references of
+the file formats. Where nothing else will do, have one person write down the behaviour and another, who
+has not seen the source, write the code. Other GPL programs (CGAL, FreeCAD) are the same. Permissive
+libraries that OpenSCAD also uses (libtess2, Manifold, Clipper2) are fine, from their own repositories.
+
+## The plan
+
 The full design and phase-by-phase build order live in the plan this repo is being built from:
 `/Users/gminette/.claude/plans/please-plan-out-a-twinkly-anchor.md`. Read it before starting a new
 phase — it has the rationale for every non-obvious choice (value model, `EvalContext` lifetime,
@@ -1299,10 +1309,10 @@ grep for `ponytail:`.
   **`writePov` writes POV-Ray, as `mesh2`** — one per object `splitBodiesForExport` produces, with
   a welded vertex list, a `texture_list` of the object's colours and a texture index per triangle
   (so per-triangle colour needs no unwelding, unlike PLY), and `inside_vector` so POV-Ray treats it
-  as a SOLID (the `ior 1.32` interior refracts; CSG works). OpenSCAD's `export_pov.cc` writes every
-  face as its own flat `polygon` object instead. The rest of the scene is OpenSCAD's: header,
-  MATERIAL finish, 27 lights around the bounding box, radiosity from `rad_def.inc`, colour as
-  `rgbf` with filter = 1 − alpha. `ExportPovOptions::camera` ($vpt, $vpr, distance, fov; Python
+  as a SOLID (the `ior 1.32` interior refracts; CSG works). OpenSCAD writes every
+  face as its own flat `polygon` object instead. The rest of the scene is our own (`dceba46`, from a
+  behaviour specification): a neutral studio backdrop, key, fill and rim lights placed from the
+  bounding box, radiosity from `rad_def.inc`, colour as `rgbf` with filter = 1 − alpha. `ExportPovOptions::camera` ($vpt, $vpr, distance, fov; Python
   `pov_camera`, 8 numbers) writes OpenSCAD's camera block with **two fixes, both found by rendering
   in POV-Ray 3.7 and comparing with BelfrySCAD's PNG of the same camera** (they now agree to a
   pixel): `rotate` comes before `translate`, since the eye orbits `$vpt` (OpenSCAD translates first
@@ -1485,7 +1495,7 @@ grep for `ponytail:`.
   SVG spec says, where libsvg divides by zero and draws NaN vertices at the origin; and
   OpenSCAD's 2D pipeline drops vertices within ~1.1e-8 mm of collinear, which ours (any 2D
   shape, not just SVG) does not -- spec `paths-cubic02` keeps two such vertices at an S-curve's
-  inflection. **Placement is `pageMap()`, matching the reference's `import_svg.cc` by its
+  inflection. **Placement is `pageMap()`, matching the reference by its
   output**: the page's `width`/`height` to mm (a unitless length at `dpi=`,
   72 by default; `px` at 96; a `dpi` below 0.001 warns and is 72), the `viewBox` scaled onto the
   page under `preserveAspectRatio`
@@ -1838,7 +1848,7 @@ than the current pause point). Ported identically (same qualifier syntax, same e
 
 ## Curve discretization: `$fn`/`$fe`/`$fa`/`$fs` (`Discretizer`, segments.hpp)
 
-A port of upstream's `CurveDiscretizer` (src/core/CurveDiscretizer.cc): circle/arc segment counts,
+Written from a behaviour specification (`d7ca3b6`, `c15b5b6`), not OpenSCAD's code: circle/arc segment counts,
 `linear_extrude` slice counts (helix, conical helix, diagonal) and outline splitting. Every count was
 checked against the 2026.02.01 binary (`--enable=discretization-by-error`), including volumes, since
 the side-quad diagonal choice changes a twisted solid without changing its triangle count.
@@ -1857,7 +1867,7 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
   - A fractional `$fn` truncated instead of rounding up.
 - **Twisted/non-uniform extrusions are built by hand** (`extrudeTwisted`, extrude.cpp), not by
   `Manifold::Extrude`: their side quads are not planar and upstream splits each along its SHORTER
-  diagonal (`sgn_vdiff`, ties broken by twist direction and hole-ness). `Manifold::Extrude` always picks
+  diagonal (ties broken by twist direction and hole-ness). `Manifold::Extrude` always picks
   the same diagonal: same triangle count, different volume (241 vs 254 for a 180-degree twist).
   Planar cases (no twist, uniform scale) and a top scaled to zero stay on `Manifold::Extrude`.
 - **1-2 section arcs** (short `rotate_extrude` angles at coarse settings): `Revolve` substitutes its own
