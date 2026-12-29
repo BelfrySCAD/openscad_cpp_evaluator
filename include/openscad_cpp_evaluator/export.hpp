@@ -153,11 +153,15 @@ struct ExportSvgOptions {
     double strokeWidth = 0.35;
 };
 
-// CLEAN-ROOM: to be written from the behaviour specification. Throws std::runtime_error if the model is 3D.
+// SVG 1.1, 1 unit = 1 mm: one <path> per body with all its contours in it, on
+// a page that is the model's bounds (and half the stroke round them) in whole
+// millimetres. Throws std::runtime_error if the model is 3D.
 void writeSvg(const std::string& path, const std::vector<ColoredBody>& bodies,
               const ExportSvgOptions& opts = {});
 
-// CLEAN-ROOM: to be written from the behaviour specification.
+// DXF: each contour a closed LWPOLYLINE on layer 0, or a LINE if it has two
+// points. Coordinates are written in full, as the file may drive a cutter.
+// Throws as writeSvg does.
 void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies);
 
 // Options for the PDF writer, named and defaulted after OpenSCAD's own
@@ -176,7 +180,7 @@ struct ExportPdfOptions {
     bool showScaleMsg = true;
     bool showGrid = false;
     double gridSize = 10.0;
-    // Drawn bottom-left when set. The DESIGN's name -- the writer has no
+    // Drawn top-left when set. The DESIGN's name -- the writer has no
     // way to know it, so a caller that wants it must pass it.
     bool showFilename = false;
     std::string designFilename;
@@ -198,7 +202,8 @@ bool paperFromName(const std::string& name, ExportPdfOptions::Paper& out);
 // "portrait"/"landscape"/"auto" -> Orientation, same contract.
 bool orientationFromName(const std::string& name, ExportPdfOptions::Orientation& out);
 
-// CLEAN-ROOM: to be written from the behaviour specification. Returns the
+// PDF 1.4: one page of a fixed size, the model at its true size in the middle,
+// and a ruler in the model's coordinates to check a print by. Returns the
 // warnings to surface; throws std::runtime_error if the model is not 2D, there
 // is nothing to draw, or the file cannot be opened.
 std::vector<std::string> writePdf(const std::string& path, const std::vector<ColoredBody>& bodies,

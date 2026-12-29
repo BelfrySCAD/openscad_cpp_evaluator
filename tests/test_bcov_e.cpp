@@ -519,8 +519,9 @@ TEST(BcovExport2d, ADxfCoordinateReadsBackAsTheSameNumber) {
 TEST(BcovExport2d, AModelTooBigForThePaperSaysSo) {
     std::vector<std::string> warnings;
     const std::string pdf = exported(".pdf", {flat(manifold::CrossSection::Square({500, 10}))}, &warnings);
-    EXPECT_EQ(warnings, std::vector<std::string>{"geometry is larger than the printable area of the selected paper size; "
-                                                 "it is drawn anyway and will run off the page."});
+    EXPECT_EQ(warnings, std::vector<std::string>{"The model is 500 x 10 mm, larger than the printable area of 188.736 x 275.872 mm: "
+                                                 "it will run off the page. Choose a larger paper size, turn the page or "
+                                                 "scale the model down."});
     EXPECT_EQ(pdf.rfind("%PDF-1.4", 0), 0u);
 }
 

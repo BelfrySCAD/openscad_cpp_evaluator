@@ -543,6 +543,27 @@ M 18.0866,-7.3806 L 16.4645,-8.46447 L 15.3806,-10.0866 L 15,-12 L 15.3806,-13.9
               expected);
 }
 
+TEST(ExportSvg, APathBreaksAfterEverySixthPoint) {
+    const std::string twelve = svgOf("circle(5, $fn=12);", "twelve.svg");
+    EXPECT_EQ(countOf(twelve, "\n L "), 1u);
+    EXPECT_EQ(countOf(twelve, "\n z\n"), 1u); // the break comes even when only the end follows
+    const std::string thirteen = svgOf("circle(5, $fn=13);", "thirteen.svg");
+    EXPECT_EQ(countOf(thirteen, "\n L "), 2u);
+    EXPECT_EQ(countOf(thirteen, "\n z\n"), 0u);
+}
+
+TEST(ExportSvg, PageSizesAreWholeNumbersHoweverLarge) {
+    EXPECT_NE(svgOf("square([23456788.5, 10]);", "large.svg")
+                  .find("<svg width=\"23456790mm\" height=\"12mm\" viewBox=\"-1 -11 23456790 12\""),
+              std::string::npos);
+}
+
+TEST(ExportSvg, AColourOptionCannotEndItsAttribute) {
+    ExportSvgOptions opts;
+    opts.strokeColor = "\"<&";
+    EXPECT_NE(svgOf("square(1);", "escaped.svg", opts).find("stroke=\"&quot;&lt;&amp;\""), std::string::npos);
+}
+
 // -- DXF (2D) --------------------------------------------------------------
 
 namespace {
@@ -643,6 +664,12 @@ TEST(ExportDxf, NumbersIgnoreTheGlobalLocale) {
     EXPECT_NE(text.find(" 90\n1500\n"), std::string::npos);
     EXPECT_EQ(dxfValueAfter(text, "$EXTMAX", " 10"), "1000.5");
     EXPECT_EQ(text.find(','), std::string::npos);
+}
+
+TEST(ExportDxf, ATiltedShapeIsSeenFromAbove) {
+    const std::string text = dxfOf("rotate([60,0,0]) square(10);", "tilted.dxf");
+    EXPECT_EQ(dxfValueAfter(text, "$EXTMAX", " 10"), "10");
+    EXPECT_NEAR(std::stod(dxfValueAfter(text, "$EXTMAX", " 20")), 5.0, 1e-9);
 }
 
 TEST(ExportDxf, RefusesA3dModel) {
@@ -1054,6 +1081,55 @@ TEST(ExportPdf, MetadataIsOptional) {
     const Pdf without = pdfOf("square(10);", "nometa.pdf", opts);
     EXPECT_EQ(without.file.find("/Title"), std::string::npos);
     EXPECT_EQ(without.file.find("/Info"), std::string::npos);
+}
+
+TEST(ExportPdf, TheRulerIsThirtyPointsFromTheEdges) {
+    const std::string page = pdfOf("square(10, center=true);", "axes.pdf").content;
+    EXPECT_NE(page.find("30 30 m 30 812 l S\n"), std::string::npos) << page;
+    EXPECT_NE(page.find("30 30 m 565 30 l S\n"), std::string::npos);
+    // The model's origin is the page's middle: 5 mm of tick, and the labels beside it.
+    EXPECT_NE(page.find("297.5 30 m 297.5 15.8268 l S\n"), std::string::npos);
+    EXPECT_NE(page.find("30 421 m 15.8268 421 l S\n"), std::string::npos);
+    EXPECT_NE(page.find("BT /F1 6 Tf 1 0 0 1 298.5 17.8268 Tm (0) Tj ET\n"), std::string::npos);
+    EXPECT_NE(page.find("BT /F1 6 Tf 1 0 0 1 15.8268 424 Tm (0) Tj ET\n"), std::string::npos);
+    EXPECT_NE(page.find("BT /F1 5 Tf 1 0 0 1 31 31 Tm (To check"), std::string::npos);
+    // 94 mm either way across and 137 mm up and down: 19 + 27 ticks, 9 + 13 of them with a label.
+    EXPECT_EQ(countOf(page, " l S\n"), 2u + 19 + 27);
+    EXPECT_EQ(countOf(page, " Tj"), 1u + 9 + 13);
+}
+
+TEST(ExportPdf, HeavyGridLinesPerSize) {
+    // As above, 94 mm and 137 mm on either side of the origin.
+    struct Grid { double size; size_t heavy, light; };
+    for (const Grid& g : {Grid{3, 21 + 31, 42 + 60}, Grid{2.5, 19 + 27, 56 + 84}, Grid{10, 19 + 27, 0}, Grid{25, 2, 16}}) {
+        ExportPdfOptions opts = drawingOnly(); // the grid does not need the ruler
+        opts.stroke = false;
+        opts.showGrid = true;
+        opts.gridSize = g.size;
+        std::istringstream page(pdfOf("square(10, center=true);", "heavy.pdf", opts).content);
+        size_t heavy = 0, light = 0;
+        std::string line, width;
+        while (std::getline(page, line)) {
+            if (const size_t at = line.find(" w"); at != std::string::npos) width = line.substr(0, at);
+            if (line.find(" l S") != std::string::npos) ++(width == "0.36" ? heavy : light);
+        }
+        EXPECT_EQ(heavy, g.heavy) << g.size;
+        EXPECT_EQ(light, g.light) << g.size;
+    }
+}
+
+TEST(ExportPdf, TheFileNameIsAtTheTopAndEscaped) {
+    ExportPdfOptions opts = drawingOnly();
+    opts.showFilename = true;
+    opts.designFilename = "a(1)\\\xC3\xA9.scad";
+    const std::string page = pdfOf("square(10);", "escaped.pdf", opts).content;
+    EXPECT_NE(page.find("BT /F1 10 Tf 1 0 0 1 30 812 Tm (a\\(1\\)\\\\.scad) Tj ET\n"), std::string::npos) << page;
+}
+
+TEST(ExportPdf, AModelFarAwayIsDrawnInTheMiddleToo) {
+    // So far out that the next multiple of 10 mm is the same number.
+    const std::string page = pdfOf("translate([1e18,0]) square(10);", "far.pdf").content;
+    EXPECT_NE(page.find("(1000000000000000000) Tj"), std::string::npos) << page;
 }
 
 TEST(ExportPdf, PaperAndOrientationNames) {

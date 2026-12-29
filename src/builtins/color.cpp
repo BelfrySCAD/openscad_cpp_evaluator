@@ -1,6 +1,7 @@
 #include "builtins.hpp"
 
-#include <cstdio>
+#include <algorithm>
+#include <charconv>
 
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/css_colors.hpp"
@@ -8,11 +9,35 @@
 
 namespace oscadeval {
 
-// CLEAN-ROOM: to be written from the behaviour specification.
 BuiltinWrapParams computeColorParams(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
+    const auto checkRange = [&](const char* what, double v) {
+        if (!(v < 0.0 || v > 1.0)) return;
+        char shown[64];
+        const auto end = std::to_chars(shown, shown + sizeof shown, static_cast<float>(v), std::chars_format::fixed, 1);
+        ev.warn(std::string("color() expects ") + what + " between 0.0 and 1.0. Value of " +
+                    std::string(shown, end.ptr) + " is out of range",
+                &node.position());
+    };
+
     std::optional<std::array<double, 4>> rgba;
-    (void)args;
+    const Value c = getArg(args, 0, "c");
+    if (const SharedString* name = std::get_if<SharedString>(&c)) {
+        rgba = parseColor(*name);
+        if (!rgba) ev.warn("Unable to parse color \"" + std::string(*name) + "\"", &node.position());
+    } else if (const ListPtr* list = std::get_if<ListPtr>(&c)) {
+        rgba = {1.0, 1.0, 1.0, 1.0};
+        for (size_t i = 0; *list && i < std::min<size_t>(4, (*list)->items.size()); ++i) {
+            const double* number = std::get_if<double>(&(*list)->items[i]);
+            (*rgba)[i] = number ? *number : 0.0;
+            checkRange("numbers", (*rgba)[i]);
+        }
+    }
+    const Value alpha = getArg(args, 1, "alpha");
+    if (const double* a = std::get_if<double>(&alpha)) {
+        if (rgba) (*rgba)[3] = *a;
+        checkRange("alpha", *a);
+    }
 
     // No colour: the child context inherits the outer one (childCtx's
     // nullopt), and generateColor passes the children through untouched.
