@@ -46,7 +46,9 @@ std::optional<std::partial_ordering> threeWay(const Value& a, const Value& b, st
     if (const SharedString *x = std::get_if<SharedString>(&a), *y = std::get_if<SharedString>(&b); x && y)
         return x->str().compare(y->str()) <=> 0;
     const ListPtr *x = std::get_if<ListPtr>(&a), *y = std::get_if<ListPtr>(&b);
-    if (!x || !y || !*x || !*y) return std::nullopt;
+    if (!x || !y) return std::nullopt;
+    // A host can hand in a null list: it is an empty one.
+    if (!*x || !*y) return (*x && !(*x)->items.empty()) <=> (*y && !(*y)->items.empty());
     checkValueDepth(depth + 1);
     const ListItems &l = (*x)->items, &r = (*y)->items;
     for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) {

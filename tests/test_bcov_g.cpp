@@ -826,6 +826,10 @@ TEST(BcovApi, NullListsAndObjectsReadAsEmpty) {
     const Value none{ListPtr{}}, one = Value{makeList({Value{1.0}})}, noObject{ObjectPtr{}};
     EXPECT_TRUE(std::get<bool>(ev.applyBinaryOp(K::LessThanOp, none, one, pos)));
     EXPECT_FALSE(std::get<bool>(ev.applyBinaryOp(K::LessThanOp, one, none, pos)));
+    // Nested too, and equal to another null or an empty list: then the 1 and 2 after it decide.
+    const Value empty{makeList()}, null1{makeList({none, Value{1.0}})};
+    for (const Value& e : {none, empty})
+        EXPECT_TRUE(std::get<bool>(ev.applyBinaryOp(K::GreaterThanOp, Value{makeList({e, Value{2.0}})}, null1, pos)));
     const Value undef{};
     EXPECT_EQ(ev.applyIndexAccess(none, Value{0.0}).index(), undef.index());
     EXPECT_EQ(ev.applyIndexAccess(noObject, Value{std::string("k")}).index(), undef.index());
