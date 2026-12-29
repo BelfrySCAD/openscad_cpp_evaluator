@@ -358,7 +358,8 @@ int runCli(const std::vector<std::string>& args, std::istream& in, std::ostream&
 
             std::vector<ColoredBody> bodies;
             try {
-                bodies = toRenderableBodies(evaluator.evaluate(used.processedNodes, ctx));
+                // As they are: toRenderableBodies()'s slabs are for a screen, and no file has them.
+                bodies = evaluator.evaluate(used.processedNodes, ctx);
             } catch (const EvalError& e) {
                 if (debug && std::string(e.what()) == kDebuggingStoppedMessage) {
                     const PostRunAction action = repl->takePostRunAction();

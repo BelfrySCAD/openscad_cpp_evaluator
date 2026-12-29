@@ -514,6 +514,9 @@ TEST(BcovExport2d, ADxfCoordinateReadsBackAsTheSameNumber) {
     // 0.1 + 0.2 needs all 17 digits.
     const std::string dxf = text(exported(".dxf", {flat(manifold::CrossSection::Square({0.1 + 0.2, 1.5}))}));
     EXPECT_NE(dxf.find(" 10\n0.30000000000000004\n 20\n1.5\n"), std::string::npos) << dxf;
+    // 2^-44: of 16 digits, those nearest to it read back as another number.
+    const std::string tiny = text(exported(".dxf", {flat(manifold::CrossSection::Square({std::ldexp(1.0, -44), 1e6}))}));
+    EXPECT_NE(tiny.find(" 10\n5.6843418860808015e-14\n 20\n1e+06\n"), std::string::npos) << tiny;
 }
 
 TEST(BcovExport2d, AModelTooBigForThePaperSaysSo) {
