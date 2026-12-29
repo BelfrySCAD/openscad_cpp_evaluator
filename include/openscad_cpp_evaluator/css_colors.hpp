@@ -6,7 +6,9 @@
 
 namespace oscadeval {
 
-// CLEAN-ROOM: to be written from the behaviour specification.
+// Red, green, blue and alpha, from 0 to 1, of a CSS name, "xkcd:" and a name
+// of the xkcd survey, or "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa". Case does
+// not matter. nullopt if it is no colour.
 std::optional<std::array<double, 4>> parseColor(const std::string& text);
 
 // parseColor with the alpha replaced, and white for anything unparseable.

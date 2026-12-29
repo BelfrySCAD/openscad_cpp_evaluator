@@ -966,7 +966,13 @@ grep for `ponytail:`.
 - `include/openscad_cpp_evaluator/segments.hpp`, `src/builtins/segments.cpp` — `$fn`/`$fa`/`$fs` ->
   circular-shape segment count (`fnSegments`/`fnSegmentsFromCtx`), used by sphere/cylinder/circle.
 - `include/openscad_cpp_evaluator/css_colors.hpp`, `src/css_colors.cpp`, `src/xkcd_colors.{hpp,cpp}` —
-  `parseColor` and `color()`: CLEAN-ROOM, to be described.
+  `parseColor` and `color()`, written from a behaviour specification. A colour is a CSS name, a
+  name of the xkcd survey with the prefix `xkcd:`, or `#` and 3, 4, 6 or 8 digits. A CSS name's channels are
+  c/255 in **single** precision, but for `rebeccapurple`'s; everything else is double: `.csg` files show
+  the difference. The xkcd table is generated from `https://xkcd.com/color/rgb.txt` (CC0). In a list, `true` is
+  0 as every other non-number is, so `toDoubleLenient` will not do. Warnings show one decimal of the
+  single-precision value (1.05 is "1.0"), as OpenSCAD's do. Where OpenSCAD has a colour of -1s for "none", ours
+  is unset: the children keep theirs, and `alpha` is checked but has nothing to change.
 - `src/builtins/{primitives_2d,primitives_3d,transforms,color,booleans,modifiers,control}.cpp` —
   one file per builtin group, each a `ResolveFn`/`GenerateFn` pair (or a few, where several builtin
   names share one pair — circle/square/polygon, translate/rotate/scale/mirror/multmatrix/resize,
@@ -1273,7 +1279,12 @@ grep for `ponytail:`.
   than the face, so an object whose triangles are not all one colour is written as one volume per
   colour — per-triangle `<color>` is legal in the spec but poorly supported by the slicers that are
   the audience for it.
-  `writeSvg`: CLEAN-ROOM, to be described.
+  **`writeSvg`, `writeDxf` and `writePdf` were written from a behaviour specification**, on top of
+  `collect2d`, which finds the contours and bounds, drops contours with no points and refuses 3D and empty models.
+  `writeSvg` gives OpenSCAD's file byte for byte, line breaks after every sixth point and `-0` included, except
+  that every top-level body is a `<path>` of its own with all its contours in it, and that page sizes are whole numbers
+  however large. The order and start of contours are Manifold's, and a point of `circle()` on an axis can be `0`
+  where OpenSCAD has `-0`. The page is the bounds, half the stroke round them, out to whole millimetres.
   **`writePov` writes POV-Ray, as `mesh2`** — one per object `splitBodiesForExport` produces, with
   a welded vertex list, a `texture_list` of the object's colours and a texture index per triangle
   (so per-triangle colour needs no unwelding, unlike PLY), and `inside_vector` so POV-Ray treats it
@@ -1288,7 +1299,8 @@ grep for `ponytail:`.
   becomes POV-Ray's **horizontal** `angle` through an expression on `image_width/image_height`
   (OpenSCAD writes it across unchanged, zooming its renders in by the aspect ratio). No camera frames
   the bounding box, as OpenSCAD does without one.
-  `writeDxf`: CLEAN-ROOM, to be described.
+  `writeDxf` has OpenSCAD's layout, a closed `LWPOLYLINE` per contour, but coordinates in full (`dxfNum`), as
+  the file may drive a cutter, the real maxima for a model below zero, and a `LINE` for a contour of two points.
   **`writeCsg` is the odd one out: it writes the CSG tree, not the bodies**, as OpenSCAD source in
   the layout of OpenSCAD's own `.csg`, so shapes stay exact and FreeCAD, which reads `.csg`, builds
   true cylinders and can save STEP. It needs `ExportOptions::csgTree` and refuses without it; the
@@ -1307,7 +1319,12 @@ grep for `ponytail:`.
   module here. It still fails, on OpenSCAD's files too, for an extrusion or nested boolean inside a
   two-part `union()`/`intersection()`: `checkObjShape` there recomputes the object and not what it
   depends on. Polyhedron faces come out as triangles.
-  `writePdf`: CLEAN-ROOM, to be described.
+  `writePdf` draws the model at its true size, its bounds' middle exactly on the page's (OpenSCAD is up to a
+  point off), and a ruler in the MODEL's coordinates, so that a print can be measured. Page sizes, margins, ticks,
+  labels and the grid's heavy lines are OpenSCAD's; the file is our own: PDF 1.4, y up, Helvetica, one content
+  stream, opaque greys, and the model last, so that the grid is behind it. The grid does not need the ruler,
+  as it does in OpenSCAD. `multiples` counts with an `int` from the first tick, since far from the origin
+  adding 1 to a double may not change it. The Rust port writes the same content stream.
   `colored_body.hpp`/`.cpp`'s `toRenderableBodies()` (thin-extrudes any top-level 2D-only result to
   a 1-unit-tall `flatPreview` Manifold) must run on a body list before handing it to any of the
   MESH writers — none of them look at `ColoredBody::section` at all, only `.body`. Not before
