@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -31,9 +32,43 @@ std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(s
 
 enum class Ord { Lt, Gt, Le, Ge };
 
-// CLEAN-ROOM: to be written from the behaviour specification. `err` is the warning when there is no order.
-std::optional<bool> oscOrder(Ord, const Value&, const Value&, std::string& err, int = 0) {
-    err = "not written yet";
+std::string noOrder(const Value& a, const char* op, const Value& b) {
+    const std::string l = oscTypeName(a), r = oscTypeName(b);
+    return (l == r ? "operation undefined (" : "undefined operation (") + l + " " + op + " " + r + ")";
+}
+
+// How `a` compares to `b`. nullopt when the two have no order; if that is because of an element of theirs,
+// `err` says which.
+std::optional<std::partial_ordering> threeWay(const Value& a, const Value& b, std::string& err, int depth = 0) {
+    if (const double *x = std::get_if<double>(&a), *y = std::get_if<double>(&b); x && y) return *x <=> *y;
+    if (const bool *x = std::get_if<bool>(&a), *y = std::get_if<bool>(&b); x && y) return *x <=> *y;
+    if (const OscRange *x = std::get_if<OscRange>(&a), *y = std::get_if<OscRange>(&b); x && y) return *x <=> *y;
+    if (const SharedString *x = std::get_if<SharedString>(&a), *y = std::get_if<SharedString>(&b); x && y)
+        return x->str().compare(y->str()) <=> 0;
+    const ListPtr *x = std::get_if<ListPtr>(&a), *y = std::get_if<ListPtr>(&b);
+    if (!x || !y || !*x || !*y) return std::nullopt;
+    checkValueDepth(depth + 1);
+    const ListItems &l = (*x)->items, &r = (*y)->items;
+    for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) {
+        const auto c = threeWay(l[i], r[i], err, depth + 1);
+        if (!c) {
+            if (err.empty()) err = noOrder(l[i], "<", r[i]);
+            err += "\n\tin vector comparison at index " + std::to_string(i);
+            return c;
+        }
+        if (*c < 0 || *c > 0) return c;   // a NaN is neither: on to the next
+    }
+    return l.size() <=> r.size();
+}
+
+// `err` is the warning when there is no order.
+std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err) {
+    // `a > b` is `b < a` and `a <= b` is `b >= a`: a warning about an element names its operands that way round.
+    const bool swap = op == Ord::Gt || op == Ord::Le;
+    const auto c = swap ? threeWay(b, a, err) : threeWay(a, b, err);
+    if (c) return op == Ord::Lt || op == Ord::Gt ? *c < 0 : *c >= 0;
+    static constexpr const char* names[] = {"<", ">", "<=", ">="};
+    if (err.empty()) err = noOrder(a, names[static_cast<int>(op)], b);
     return std::nullopt;
 }
 

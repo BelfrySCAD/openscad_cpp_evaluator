@@ -1091,7 +1091,18 @@ grep for `ponytail:`.
   shut. Note the reduction is NOT monotonic in the tolerance (1.0 gave *more* triangles than 0.5 on
   the test model, since simplification can force re-triangulation), so don't read a jump as a bug.
 
-- `polyhedron()` faces: CLEAN-ROOM, to be described.
+- `polyhedron()` faces (`triangulateFace`, `primitives_3d.cpp`) — a face that is not flat folds
+  differently depending on how it is split into triangles, so the split has to be OpenSCAD's. The
+  vendored libtess2 gives it: single precision, odd winding, constrained Delaunay, its own choice of
+  plane, and **the face's points in reverse order**. In the script's order 14 of 68 test solids fold
+  differently; in reverse 67 agree in volume and area with 2026.11-RC1, and the outline of the last
+  crosses itself. Written from a behaviour specification, not from anybody's source.
+
+  Neighbouring points equal in single precision are one. The triangles must use every edge of the
+  outline, each way, as often as the outline does, or the solid would have a hole: libtess2 merges
+  points at one place, adds one where the outline crosses itself and can leave parts out, and such a
+  face goes to `earClipFace`. Coordinates above 1e15 are scaled down by a power of two first, as
+  libtess2's float products overflow from about 1e25 and it can then crash or never end.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
   merely *almost* closed can take part in CSG. Another BelfrySCAD extension: nothing in the language
   could repair geometry, and a mesh from a library generator or an import is routinely a few

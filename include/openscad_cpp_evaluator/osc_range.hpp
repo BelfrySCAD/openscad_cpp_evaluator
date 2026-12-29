@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cmath>
+#include <compare>
+#include <limits>
 
 namespace oscadeval {
 
@@ -27,7 +29,7 @@ struct OscRange {
     // Two EMPTY ranges are equal whatever their bounds -- the reference
     // compares element counts first, so `[5:1:0] == [10:1:0]` is true, and
     // so is `[0:nan:inf] == [5:1:0]`. Only if both yield something does it
-    // compare start/step/end.
+    // compare start, step and the number of elements (so `[0:1:2.5] == [0:2]`).
     //
     // This is not a NaN rule, though a NaN range is caught by it: checked
     // against the reference, `nan == nan` is false and `[nan] == [nan]` is
@@ -37,10 +39,22 @@ struct OscRange {
     // It matters well beyond range comparison: BOSL2 defines
     // `is_nan(x) = (x != x)`, so a self-unequal range made typeof() answer
     // "nan" for one, where the reference says "invalid".
-    friend bool operator==(const OscRange& a, const OscRange& b) {
+    //
+    // An empty range is less than any other.
+    friend std::partial_ordering operator<=>(const OscRange& a, const OscRange& b) {
         const bool ae = a.isEmpty(), be = b.isEmpty();
-        if (ae || be) return ae && be;
-        return a.start == b.start && a.step == b.step && a.end == b.end;
+        if (ae || be) return be <=> ae;
+        if (const auto c = a.start <=> b.start; c != 0) return c;
+        if (const auto c = a.step <=> b.step; c != 0) return c;
+        return a.steps() <=> b.steps();
+    }
+    friend bool operator==(const OscRange& a, const OscRange& b) { return (a <=> b) == 0; }
+
+private:
+    // How many steps a range that is not empty takes: without end if a step is 0.
+    double steps() const {
+        const double n = std::abs((end - start) / step);
+        return std::isnan(n) ? std::numeric_limits<double>::infinity() : std::floor(n + 1e-10);
     }
 };
 

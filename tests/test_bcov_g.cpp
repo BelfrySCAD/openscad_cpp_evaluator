@@ -55,6 +55,53 @@ TEST(BcovOperators, OrderingComparesStringsBooleansAndVectors) {
     });
 }
 
+TEST(BcovOperators, ANanInAVectorIsLikeAnEqualElement) {
+    // Alone it makes all four false; between two vectors the next element, or the length, decides.
+    expectLogs({
+        {"n = 0/0; echo(n < 1, n > 1, n <= 1, n >= 1);",
+         {"ECHO: false, false, false, false"}},
+        {"n = 0/0; echo([n] < [1], [n] > [1], [n] <= [1], [n] >= [1]);",
+         {"ECHO: false, false, true, true"}},
+        {"n = 0/0; echo([n,1] < [1,2], [1,n] > [2], [n] < [1,1], [[n],2] >= [[1],1]);",
+         {"ECHO: true, false, true, true"}},
+    });
+}
+
+TEST(BcovOperators, RangesAreOrdered) {
+    // An empty one is least; then begin, step and number of values decide.
+    expectLogs({
+        {"echo([0:2] < [1:2], [0:2:2] > [0:3], [0:2] < [0:3], [0:2] >= [0:1:2.5]);",
+         {"ECHO: true, true, true, true"}},
+        {"e = [5:-1:6]; echo(e < [-9:0], [0:2] <= e, e < e, e >= [7:-1:9]);",
+         {"ECHO: true, false, false, true"}},
+        {"echo([1:0:1] > [0:9], [1:0:1] < [1:2], [1:0:1] <= [1:0:5], [1:0:1] >= [1:0:5]);",
+         {"ECHO: true, true, true, true"}},
+        {"echo([[0:2]] < [[0:3]], [0:1:2.5] == [0:2], [0:1:3] == [0:2]);",
+         {"ECHO: true, true, false"}},
+    });
+}
+
+TEST(BcovOperators, AWarningNamesTheOperandsAsTheyWereCompared) {
+    // `>` and `<=` compare the elements of two vectors the other way round.
+    expectLogs({
+        {"echo([1] > [\"a\"]);",
+         {"WARNING: undefined operation (string < number)\n\tin vector comparison at index 0 in file <string>, line 1",
+          "ECHO: undef"}},
+        {"echo([1] >= [\"a\"]);",
+         {"WARNING: undefined operation (number < string)\n\tin vector comparison at index 0 in file <string>, line 1",
+          "ECHO: undef"}},
+        {"echo([0,[[1,true]]] <= [0,[[1,undef]]]);",
+         {"WARNING: undefined operation (undefined < bool)\n\tin vector comparison at index 1\n\tin vector comparison at index 0\n\tin vector comparison at index 1 in file <string>, line 1",
+          "ECHO: undef"}},
+        {"echo([1] <= [0:2]);",
+         {"WARNING: undefined operation (vector <= range) in file <string>, line 1",
+          "ECHO: undef"}},
+        {"f = function(x) x; echo(f > f);",
+         {"WARNING: operation undefined (function > function) in file <string>, line 1",
+          "ECHO: undef"}},
+    });
+}
+
 TEST(BcovOperators, UndefinedOperandTypesWarnAndGiveUndef) {
     expectLogs({
         {"echo(5 / \"a\");", {"WARNING: undefined operation (number / string) in file <string>, line 1", "ECHO: undef"}},
@@ -465,6 +512,7 @@ TEST(BcovLimits, ATooDeepValueIsReportedAtTheCallThatWalkedIt) {
     const std::string nest = "function nest(n, a = []) = n <= 0 ? a : nest(n - 1, [a]);\n";
     const std::string msg = "ERROR: a list or object nested more than 1000 levels deep in file <string>, line 2";
     EXPECT_EQ(errorOf(nest + "function cmp(a, b) = a == b;\necho(cmp(nest(2000), nest(2000)));").find(msg), 0u);
+    EXPECT_EQ(errorOf(nest + "function cmp(a, b) = a < b;\necho(cmp(nest(2000), nest(2000)));").find(msg), 0u);
     EXPECT_EQ(errorOf(nest + "module cmp(a, b) echo(a == b);\ncmp(nest(2000), nest(2000));").find(msg), 0u);
 }
 

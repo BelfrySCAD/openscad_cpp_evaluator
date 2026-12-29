@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <set>
@@ -619,6 +620,15 @@ void flipIfInsideOut(Evaluator& ev, manifold::Manifold& body, manifold::MeshGL64
 
 namespace {
 
+// Winding is reversed on the way out: OpenSCAD's faces are clockwise seen
+// from outside, Manifold wants counter-clockwise.
+void emitTriangle(std::vector<uint32_t>& out, size_t a, size_t b, size_t c) {
+    if (a == b || b == c || a == c) return;
+    out.push_back(static_cast<uint32_t>(a));
+    out.push_back(static_cast<uint32_t>(c));
+    out.push_back(static_cast<uint32_t>(b));
+}
+
 // Triangulate one polyhedron face.
 //
 // A fan -- (v0, vi, vi+1) for every i -- is only correct for a polygon
@@ -643,14 +653,7 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
     // the repeats.
     const size_t n = loop.size();
 
-    // Winding is reversed on the way out throughout: OpenSCAD's faces are
-    // clockwise seen from outside, Manifold wants counter-clockwise.
-    auto emit = [&out](size_t a, size_t b, size_t c) {
-        if (a == b || a == c) return;
-        out.push_back(static_cast<uint32_t>(a));
-        out.push_back(static_cast<uint32_t>(c));
-        out.push_back(static_cast<uint32_t>(b));
-    };
+    const auto emit = [&out](size_t a, size_t b, size_t c) { emitTriangle(out, a, b, c); };
 
     std::array<double, 3> nrm = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
@@ -760,10 +763,67 @@ void earClipFace(const std::vector<std::array<double, 3>>& verts, const std::vec
     for (size_t i = 1; i + 1 < idx.size(); ++i) emit(loop[idx[0]], loop[idx[i]], loop[idx[i + 1]]);
 }
 
-// CLEAN-ROOM: to be written from the behaviour specification.
+// Splits a face as OpenSCAD does, which decides how one that is not flat folds: libtess2, given the points in
+// reverse. earClipFace takes what libtess2 cannot give back whole.
 void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std::vector<size_t>& rawLoop,
                       std::vector<uint32_t>& out) {
-    earClipFace(verts, rawLoop, out);
+    if (rawLoop.size() == 3) return emitTriangle(out, rawLoop[0], rawLoop[1], rawLoop[2]);
+
+    // libtess2 multiplies floats, which must not overflow. A power of two keeps every bit.
+    double largest = 0.0;
+    for (size_t i : rawLoop)
+        for (double c : verts[i]) largest = std::max(largest, std::abs(c));
+    const double scale = largest > 1e15 ? std::ldexp(1.0, -std::ilogb(largest)) : 1.0;
+
+    std::vector<size_t> loop;
+    std::vector<std::array<float, 3>> points;
+    for (size_t i : rawLoop) {
+        std::array<float, 3> p;
+        for (size_t c = 0; c < 3; ++c) p[c] = static_cast<float>(verts[i][c] * scale);
+        if (!points.empty() && points.back() == p) continue;
+        loop.push_back(i);
+        points.push_back(p);
+    }
+    while (points.size() > 1 && points.front() == points.back()) {
+        loop.pop_back();
+        points.pop_back();
+    }
+    const size_t n = loop.size();
+    if (n < 3) return;
+    if (n == 3) return emitTriangle(out, loop[0], loop[1], loop[2]);
+
+    std::reverse(points.begin(), points.end());
+    const std::unique_ptr<TESStesselator, decltype(&tessDeleteTess)> tess(tessNewTess(nullptr), tessDeleteTess);
+    if (!tess) return earClipFace(verts, loop, out);
+    tessAddContour(tess.get(), 3, points.data(), sizeof(points[0]), static_cast<int>(n));
+    if (!tessTesselate(tess.get(), TESS_WINDING_ODD, TESS_CONSTRAINED_DELAUNAY_TRIANGLES, 3, 3, nullptr))
+        return earClipFace(verts, loop, out);
+
+    // Each edge of the outline, both ways: how often the outline has it less how often the triangles do.
+    std::map<std::pair<size_t, size_t>, int> missing;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t a = loop[i], b = loop[(i + 1) % n];
+        ++missing[{a, b}];
+        missing[{b, a}];
+    }
+    std::vector<std::array<size_t, 3>> tris;
+    const TESSindex* elements = tessGetElements(tess.get());
+    const TESSindex* indices = tessGetVertexIndices(tess.get());
+    for (int t = 0; t < tessGetElementCount(tess.get()); ++t) {
+        std::array<size_t, 3> tri;
+        for (size_t c = 0; c < 3; ++c) {
+            const TESSindex v = elements[3 * t + 2 - static_cast<int>(c)];
+            const TESSindex i = v == TESS_UNDEF ? TESS_UNDEF : indices[v];
+            if (i == TESS_UNDEF) return earClipFace(verts, loop, out);   // a point it added
+            tri[c] = loop[n - 1 - static_cast<size_t>(i)];
+        }
+        for (size_t c = 0; c < 3; ++c)
+            if (const auto e = missing.find({tri[c], tri[(c + 1) % 3]}); e != missing.end()) --e->second;
+        tris.push_back(tri);
+    }
+    for (const auto& [edge, count] : missing)
+        if (count != 0) return earClipFace(verts, loop, out);
+    for (const auto& [a, b, c] : tris) emitTriangle(out, a, b, c);
 }
 
 } // namespace
