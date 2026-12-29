@@ -1,6 +1,7 @@
 #include "builtins.hpp"
 
-#include <cstdio>
+#include <algorithm>
+#include <charconv>
 
 #include "openscad_cpp_evaluator/call_args.hpp"
 #include "openscad_cpp_evaluator/css_colors.hpp"
@@ -8,51 +9,34 @@
 
 namespace oscadeval {
 
-// color(c, alpha), as OpenSCAD's builtin_color (ColorNode.cc):
-// - a string goes through parseColor (CSS / "xkcd:" names, hex with or
-//   without alpha); one it cannot read warns "Unable to parse color" and
-//   leaves the children's colour alone -- inherited from outside, not reset;
-// - a list fills [r, g, b, a] in order, 1.0 for any it lacks, warning on a
-//   component outside 0..1;
-// - a numeric `alpha` then replaces the alpha of whatever `c` gave -- even a
-//   4-element list's, and even "#rrggbbaa"'s -- warning when outside 0..1;
-// - anything else for `c`, or no `c` at all, sets no colour (OpenSCAD's
-//   unset Color4f is (-1,-1,-1,-1), which is not a colour).
-
-namespace {
-std::string oneDecimal(double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%.1f", v);
-    return buf;
-}
-} // namespace
-
 BuiltinWrapParams computeColorParams(Evaluator& ev, const oscad::ModularCall& node, EvalContext& ctx) {
     auto [args, effCtx] = resolveCallArgs(ev, node, ctx);
-    const Value cArg = getArg(args, 0, "c");
-    const Value alphaArg = getArg(args, 1, "alpha");
+    const auto checkRange = [&](const char* what, double v) {
+        if (!(v < 0.0 || v > 1.0)) return;
+        char shown[64];
+        const auto end = std::to_chars(shown, shown + sizeof shown, static_cast<float>(v), std::chars_format::fixed, 1);
+        ev.warn(std::string("color() expects ") + what + " between 0.0 and 1.0. Value of " +
+                    std::string(shown, end.ptr) + " is out of range",
+                &node.position());
+    };
 
     std::optional<std::array<double, 4>> rgba;
-    if (const SharedString* s = std::get_if<SharedString>(&cArg)) {
-        rgba = parseColor(*s);
-        if (!rgba) ev.warn("Unable to parse color \"" + *s + "\"", &node.position());
-    } else if (const ListPtr* l = std::get_if<ListPtr>(&cArg)) {
-        const auto& items = (*l)->items;
-        std::array<double, 4> c{1.0, 1.0, 1.0, 1.0};
-        for (size_t i = 0; i < 4; ++i) {
-            if (i < items.size()) c[i] = toDoubleLenient(items[i]);
-            if (c[i] > 1 || c[i] < 0)
-                ev.warn("color() expects numbers between 0.0 and 1.0. Value of " + oneDecimal(c[i]) +
-                            " is out of range",
-                        &node.position());
+    const Value c = getArg(args, 0, "c");
+    if (const SharedString* name = std::get_if<SharedString>(&c)) {
+        rgba = parseColor(*name);
+        if (!rgba) ev.warn("Unable to parse color \"" + std::string(*name) + "\"", &node.position());
+    } else if (const ListPtr* list = std::get_if<ListPtr>(&c)) {
+        rgba = {1.0, 1.0, 1.0, 1.0};
+        for (size_t i = 0; *list && i < std::min<size_t>(4, (*list)->items.size()); ++i) {
+            const double* number = std::get_if<double>(&(*list)->items[i]);
+            (*rgba)[i] = number ? *number : 0.0;
+            checkRange("numbers", (*rgba)[i]);
         }
-        rgba = c;
     }
-    if (const double* a = std::get_if<double>(&alphaArg)) {
+    const Value alpha = getArg(args, 1, "alpha");
+    if (const double* a = std::get_if<double>(&alpha)) {
         if (rgba) (*rgba)[3] = *a;
-        if (*a < 0.0 || *a > 1.0)
-            ev.warn("color() expects alpha between 0.0 and 1.0. Value of " + oneDecimal(*a) + " is out of range",
-                    &node.position());
+        checkRange("alpha", *a);
     }
 
     // No colour: the child context inherits the outer one (childCtx's

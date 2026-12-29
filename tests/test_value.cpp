@@ -42,7 +42,9 @@ TEST(OscEqual, RangeComparesComponentwise) {
     // operator== when neither side is a list/object, which for two
     // OscRange values invokes this.
     EXPECT_TRUE(oscEqual(Value{OscRange{1, 2, 5}}, Value{OscRange{1, 2, 5}}));
-    EXPECT_FALSE(oscEqual(Value{OscRange{1, 2, 5}}, Value{OscRange{1, 2, 6}}));
+    EXPECT_FALSE(oscEqual(Value{OscRange{1, 2, 5}}, Value{OscRange{1, 2, 7}}));
+    // The number of elements counts, not the end: 1, 3, 5 both. OpenSCAD 2026.11-RC1: [0:2] == [0:1:2.5].
+    EXPECT_TRUE(oscEqual(Value{OscRange{1, 2, 5}}, Value{OscRange{1, 2, 6}}));
 }
 
 TEST(OscEqual, BoolIsDistinctFromNumber) {

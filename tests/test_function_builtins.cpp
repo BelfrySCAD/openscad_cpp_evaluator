@@ -896,8 +896,7 @@ TEST(LinearSolve, AnExplicitlyUndefRightHandSideCountsAsAbsent) {
 
 // -- degree trig is bit-exact, not merely close ---------------------------
 //
-// A direct port of real OpenSCAD's src/utils/degree_trig.cc, and these
-// identities are the reason. `std::sin(x * pi / 180)` gets them wrong by an
+// These identities, which hold in OpenSCAD, are the reason for our own trig. `std::sin(x * pi / 180)` gets them wrong by an
 // ULP, and that is enough to break real libraries: BOSL2's
 // rect(rounding=...) filters corner intersections with an exact `!=`
 // comparison, so one ULP of drift makes it find two corner points instead

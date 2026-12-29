@@ -126,6 +126,7 @@ bool oscComparable(const Value& a, const Value& b) {
     if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) return true;
     if (std::holds_alternative<SharedString>(a) && std::holds_alternative<SharedString>(b)) return true;
     if (std::holds_alternative<ListPtr>(a) && std::holds_alternative<ListPtr>(b)) return true;
+    if (std::holds_alternative<OscRange>(a) && std::holds_alternative<OscRange>(b)) return true;
     return false;
 }
 

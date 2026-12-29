@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -31,76 +32,45 @@ std::int64_t toBitwiseInt64(const Value& v) { return static_cast<std::int64_t>(s
 
 enum class Ord { Lt, Gt, Le, Ge };
 
-template <class T>
-bool ordered(Ord op, const T& x, const T& y) {
-    switch (op) {
-    case Ord::Lt: return x < y;
-    case Ord::Gt: return y < x;
-    case Ord::Le: return x < y || x == y; // false for NaN, as x <= y
-    default: return y < x || x == y;      // Ge
-    }
+std::string noOrder(const Value& a, const char* op, const Value& b) {
+    const std::string l = oscTypeName(a), r = oscTypeName(b);
+    return (l == r ? "operation undefined (" : "undefined operation (") + l + " " + op + " " + r + ")";
 }
 
-std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err, int depth = 0);
-
-// The reference's VectorType::operator< (Value.cc): lexicographic, each
-// element pair compared with `<` -- equal elements are NOT skipped first, so
-// [undef] < [undef] warns -- and an unordered pair makes the whole result
-// undef, its message gaining "in vector comparison at index i" per level.
-std::optional<bool> vectorLess(const Value& a, const Value& b, std::string& err, int depth) {
-    static const ListItems kEmpty;
-    const ListPtr& la = std::get<ListPtr>(a);
-    const ListPtr& lb = std::get<ListPtr>(b);
-    const auto& ia = la ? la->items : kEmpty;
-    const auto& ib = lb ? lb->items : kEmpty;
-    checkValueDepth(++depth);
-    const size_t n = std::min(ia.size(), ib.size());
-    for (size_t i = 0; i < n; ++i) {
-        const double* da = std::get_if<double>(&ia[i]);
-        const double* db = std::get_if<double>(&ib[i]);
-        if (da && db) {  // the common case, kept cheap
-            if (*da < *db) return true;
-            if (*db < *da) return false;
-            continue;
-        }
-        const auto lt = oscOrder(Ord::Lt, ia[i], ib[i], err, depth);
-        if (!lt) {
+// How `a` compares to `b`. nullopt when the two have no order; if that is because of an element of theirs,
+// `err` says which.
+std::optional<std::partial_ordering> threeWay(const Value& a, const Value& b, std::string& err, int depth = 0) {
+    if (const double *x = std::get_if<double>(&a), *y = std::get_if<double>(&b); x && y) return *x <=> *y;
+    if (const bool *x = std::get_if<bool>(&a), *y = std::get_if<bool>(&b); x && y) return *x <=> *y;
+    if (const OscRange *x = std::get_if<OscRange>(&a), *y = std::get_if<OscRange>(&b); x && y) return *x <=> *y;
+    if (const SharedString *x = std::get_if<SharedString>(&a), *y = std::get_if<SharedString>(&b); x && y)
+        return x->str().compare(y->str()) <=> 0;
+    const ListPtr *x = std::get_if<ListPtr>(&a), *y = std::get_if<ListPtr>(&b);
+    if (!x || !y) return std::nullopt;
+    // A host can hand in a null list: it is an empty one.
+    if (!*x || !*y) return (*x && !(*x)->items.empty()) <=> (*y && !(*y)->items.empty());
+    checkValueDepth(depth + 1);
+    const ListItems &l = (*x)->items, &r = (*y)->items;
+    for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) {
+        const auto c = threeWay(l[i], r[i], err, depth + 1);
+        if (!c) {
+            if (err.empty()) err = noOrder(l[i], "<", r[i]);
             err += "\n\tin vector comparison at index " + std::to_string(i);
-            return std::nullopt;
+            return c;
         }
-        if (*lt) return true;
-        std::string ignored;
-        if (oscOrder(Ord::Lt, ib[i], ia[i], ignored, depth).value_or(false)) return false;
+        if (*c < 0 || *c > 0) return c;   // a NaN is neither: on to the next
     }
-    return ia.size() < ib.size();
+    return l.size() <=> r.size();
 }
 
-// `<`/`>`/`<=`/`>=` as the reference's less_visitor & co. (Value.cc):
-// same-type numbers/strings/bools compare directly; vectors through
-// vectorLess (`a > b` is `b < a`, `a <= b` is `!(b < a)`, `a >= b` is
-// `!(a < b)`). Anything else is undef with `err` set: different types are
-// "undefined operation (A op B)", same-type undef/object/function the
-// reference's own reversed "operation undefined (A op A)". Verified against
-// OpenSCAD 2026.11-RC1. Ranges, which the reference orders, still warn.
-std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err, int depth) {
-    if (const double* da = std::get_if<double>(&a)) {
-        if (const double* db = std::get_if<double>(&b)) return ordered(op, *da, *db);
-    }
-    static constexpr const char* kSym[] = {" < ", " > ", " <= ", " >= "};
-    const char* sym = kSym[static_cast<int>(op)];
-    if (a.index() != b.index()) {
-        err = "undefined operation (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
-        return std::nullopt;
-    }
-    if (const bool* ba = std::get_if<bool>(&a)) return ordered(op, *ba, std::get<bool>(b));
-    if (const SharedString* sa = std::get_if<SharedString>(&a)) return ordered(op, *sa, std::get<SharedString>(b));
-    if (std::holds_alternative<ListPtr>(a)) {
-        const bool swap = op == Ord::Gt || op == Ord::Le;
-        const auto lt = swap ? vectorLess(b, a, err, depth) : vectorLess(a, b, err, depth);
-        if (!lt) return std::nullopt;
-        return (op == Ord::Lt || op == Ord::Gt) ? *lt : !*lt;
-    }
-    err = "operation undefined (" + oscTypeName(a) + sym + oscTypeName(b) + ")";
+// `err` is the warning when there is no order.
+std::optional<bool> oscOrder(Ord op, const Value& a, const Value& b, std::string& err) {
+    // `a > b` is `b < a` and `a <= b` is `b >= a`: a warning about an element names its operands that way round.
+    const bool swap = op == Ord::Gt || op == Ord::Le;
+    const auto c = swap ? threeWay(b, a, err) : threeWay(a, b, err);
+    if (c) return op == Ord::Lt || op == Ord::Gt ? *c < 0 : *c >= 0;
+    static constexpr const char* names[] = {"<", ">", "<=", ">="};
+    if (err.empty()) err = noOrder(a, names[static_cast<int>(op)], b);
     return std::nullopt;
 }
 

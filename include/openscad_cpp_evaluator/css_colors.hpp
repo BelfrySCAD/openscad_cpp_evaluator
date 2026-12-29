@@ -6,11 +6,9 @@
 
 namespace oscadeval {
 
-// A colour string as OpenSCAD's parse_color reads it (ColorUtil.cc):
-// a CSS Color Level 4 name or OpenSCAD's "transparent" (alpha 0), an
-// "xkcd:<name>" from the xkcd colour survey, all case-insensitive; else
-// "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa". Nothing if it is none of
-// those -- color() then warns and leaves its children's colour alone.
+// Red, green, blue and alpha, from 0 to 1, of a CSS name, "xkcd:" and a name
+// of the xkcd survey, or "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa". Case does
+// not matter. nullopt if it is no colour.
 std::optional<std::array<double, 4>> parseColor(const std::string& text);
 
 // parseColor with the alpha replaced, and white for anything unparseable.

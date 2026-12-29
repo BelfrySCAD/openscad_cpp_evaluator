@@ -53,9 +53,9 @@ Vec3f normalized(const Vec3f& v) {
 }
 
 // printf's %.6g, whatever the locale: a comma would break every text format.
-std::string formatG6(float v) {
+std::string formatG6(double v) {
     char buf[32];
-    return {buf, std::to_chars(buf, buf + sizeof buf, static_cast<double>(v), std::chars_format::general, 6).ptr};
+    return {buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, 6).ptr};
 }
 
 // ponytail: writes raw host-endian bytes for float/uint32/uint16, assuming
@@ -1354,6 +1354,8 @@ Flat2d collect2d(const std::vector<ColoredBody>& bodies) {
             continue;
         }
         manifold::Polygons polys = sectionContours(cb);
+        std::erase_if(polys, [](const auto& contour) { return contour.empty(); });
+        if (polys.empty()) continue;
         for (const manifold::SimplePolygon& contour : polys) {
             for (const manifold::vec2& p : contour) {
                 if (!any) {
@@ -1376,48 +1378,49 @@ Flat2d collect2d(const std::vector<ColoredBody>& bodies) {
 
 } // namespace
 
+namespace {
+
+// Numbers in a PDF content stream: short, locale-independent, no exponent.
+// PDF has no "1e-05" -- a writer that emits one produces a file readers
+// silently mis-draw.
+std::string pdfNum(double v) {
+    if (!std::isfinite(v)) v = 0.0;
+    char buf[320];  // the largest double has 309 digits before the point
+    std::string s(buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 4).ptr);
+    const size_t last = s.find_last_not_of('0');
+    s.erase(s[last] == '.' ? last : last + 1);
+    if (s == "-0") s = "0";
+    return s;
+}
+
+} // namespace
+
 void writeSvg(const std::string& path, const std::vector<ColoredBody>& bodies, const ExportSvgOptions& opts) {
     const Flat2d flat = collect2d(bodies);
-    const std::vector<manifold::Polygons>& perBody = flat.perBody;
-    const double minx = flat.minx, miny = flat.miny, maxx = flat.maxx, maxy = flat.maxy;
-
-    // Page = bounding box, padded by half the stroke (the stroke straddles
-    // the contour, so half of it lies outside), rounded outward to whole
-    // millimetres. Note the Y terms use -maxy/-miny: the negation below
-    // turns the TOP of the model into the most negative coordinate.
-    const double pad = opts.stroke ? opts.strokeWidth / 2.0 : 0.0;
-    const long left = static_cast<long>(std::floor(minx - pad));
-    const long top = static_cast<long>(std::floor(-maxy - pad));
-    const long right = static_cast<long>(std::ceil(maxx + pad));
-    const long bottom = static_cast<long>(std::ceil(-miny + pad));
-    const long width = right - left;
-    const long height = bottom - top;
-
     std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
 
-    const std::string stroke = opts.stroke ? opts.strokeColor : "none";
-    const std::string fill = opts.fill ? opts.fillColor : "none";
-
+    // SVG's y runs down the page.
+    const double pad = opts.stroke ? opts.strokeWidth / 2 : 0.0;
+    const double left = std::floor(flat.minx - pad), top = std::floor(-flat.maxy - pad);
+    const std::string width = pdfNum(std::ceil(flat.maxx + pad) - left);
+    const std::string height = pdfNum(std::ceil(-flat.miny + pad) - top);
     out << "<?xml version=\"1.0\" standalone=\"no\"?>\n"
-        << "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
-            "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n"
-        << "<svg width=\"" << width << "mm\" height=\"" << height << "mm\" viewBox=\"" << left << " " << top
-        << " " << width << " " << height << "\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">\n"
-        << "<title>OpenSCAD Model</title>\n";
-
-    for (const manifold::Polygons& polys : perBody) {
+        << "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n"
+        << "<svg width=\"" << width << "mm\" height=\"" << height << "mm\" viewBox=\"" << pdfNum(left) << " "
+        << pdfNum(top) << " " << width << " " << height
+        << "\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">\n<title>OpenSCAD Model</title>\n";
+    for (const manifold::Polygons& body : flat.perBody) {
         out << "<path d=\"\n";
-        for (const manifold::SimplePolygon& contour : polys) {
-            if (contour.empty()) continue;
-            out << "M " << contour[0].x << "," << -contour[0].y;
-            for (size_t i = 1; i < contour.size(); ++i) {
-                out << " L " << contour[i].x << "," << -contour[i].y;
-                if ((i % 6) == 5) out << "\n";
+        for (const manifold::SimplePolygon& contour : body) {
+            for (size_t i = 0; i < contour.size(); ++i) {
+                out << (i == 0 ? "M " : " L ") << formatG6(contour[i].x) << "," << formatG6(-contour[i].y);
+                if (i % 6 == 5) out << "\n";
             }
             out << " z\n";
         }
-        out << "\" stroke=\"" << stroke << "\" fill=\"" << fill << "\" stroke-width=\"" << opts.strokeWidth
+        out << "\" stroke=\"" << (opts.stroke ? xmlEscape(opts.strokeColor) : "none") << "\" fill=\""
+            << (opts.fill ? xmlEscape(opts.fillColor) : "none") << "\" stroke-width=\"" << formatG6(opts.strokeWidth)
             << "\"/>\n";
     }
     out << "</svg>\n";
@@ -1450,69 +1453,43 @@ std::string dxfNum(double v) {
     return o.str();
 }
 
-// The header, tables and (empty) blocks sections, byte-compatible with
-// OpenSCAD's DXF output (needed by Inkscape, LibreCAD, Illustrator,
-// sharecad.org and generic cutters).
-void writeDxfHeader(std::ostream& out, double xMin, double yMin, double xMax, double yMax) {
-    out << "999\nDXF from OpenSCAD\n"
-        << "  0\nSECTION\n  2\nHEADER\n"
-        << "  9\n$ACADVER\n  1\nAC1006\n"
-        << "  9\n$INSBASE\n 10\n0.0\n 20\n0.0\n 30\n0.0\n";
-    for (const char* name : {"$EXTMIN", "$EXTMAX", "$LINMIN", "$LINMAX"}) {
-        const bool isMin = std::string(name).find("MIN") != std::string::npos;
-        out << "  9\n" << name << "\n 10\n" << dxfNum(isMin ? xMin : xMax) << "\n 20\n"
-            << dxfNum(isMin ? yMin : yMax) << "\n";
-    }
-    out << "  0\nENDSEC\n"
-        << "  0\nSECTION\n  2\nTABLES\n"
-        << "  0\nTABLE\n  2\nLTYPE\n 70\n1\n"
-        << "  0\nLTYPE\n  2\nCONTINUOUS\n 70\n64\n  3\nSolid line\n 72\n65\n 73\n0\n 40\n0.000000\n"
-        << "  0\nENDTAB\n"
-        << "  0\nTABLE\n  2\nLAYER\n 70\n6\n"
-        << "  0\nLAYER\n  2\n0\n 70\n64\n 62\n7\n  6\nCONTINUOUS\n"
-        << "  0\nENDTAB\n"
-        << "  0\nTABLE\n  2\nSTYLE\n 70\n0\n  0\nENDTAB\n"
-        << "  0\nENDSEC\n"
-        << "  0\nSECTION\n  2\nBLOCKS\n  0\nENDSEC\n";
-}
-
 } // namespace
 
 void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies) {
     const Flat2d flat = collect2d(bodies);
-
     std::ofstream out(oscad::pathFromUtf8(path));
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
-    // The vertex counts go through the stream itself, which otherwise takes
-    // the global C++ locale -- one with digit grouping writes 1500 as "1.500".
-    out.imbue(std::locale::classic());
 
-    // Extents from collect2d's own bounding box. OpenSCAD starts its maxima
-    // at numeric_limits<double>::min() -- the smallest POSITIVE double, not
-    // the most negative -- so a model lying entirely at negative x or y gets
-    // a wrong $EXTMAX there. That is a bug, not a format rule.
-    writeDxfHeader(out, flat.minx, flat.miny, flat.maxx, flat.maxy);
-
-    out << "  0\nSECTION\n  2\nENTITIES\n";
-    for (const manifold::Polygons& polys : flat.perBody) {
-        for (const manifold::SimplePolygon& contour : polys) {
-            const auto xy = [&](const char* xCode, const char* yCode, const manifold::vec2& p) {
-                out << xCode << "\n" << dxfNum(p.x) << "\n" << yCode << "\n" << dxfNum(p.y) << "\n";
-            };
-            switch (contour.size()) {
-            case 0:
-                break;
-            case 2:
-                // [X1 Y1 X2 Y2]: the order ezdxf and dxfgrabber can read.
+    // A point is the groups 10 and 20; a line's second one 11 and 21.
+    const auto point = [&](double x, double y, char nth = '0') {
+        out << " 1" << nth << "\n" << dxfNum(x) << "\n 2" << nth << "\n" << dxfNum(y) << "\n";
+    };
+    out << "999\nDXF from OpenSCAD\n  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1006\n"
+           "  9\n$INSBASE\n 10\n0.0\n 20\n0.0\n 30\n0.0\n";
+    for (const char* extent : {"$EXT", "$LIN"}) {
+        out << "  9\n" << extent << "MIN\n";
+        point(flat.minx, flat.miny);
+        out << "  9\n" << extent << "MAX\n";
+        point(flat.maxx, flat.maxy);
+    }
+    out << "  0\nENDSEC\n  0\nSECTION\n  2\nTABLES\n"
+           "  0\nTABLE\n  2\nLTYPE\n 70\n1\n"
+           "  0\nLTYPE\n  2\nCONTINUOUS\n 70\n64\n  3\nSolid line\n 72\n65\n 73\n0\n 40\n0.000000\n  0\nENDTAB\n"
+           "  0\nTABLE\n  2\nLAYER\n 70\n6\n"
+           "  0\nLAYER\n  2\n0\n 70\n64\n 62\n7\n  6\nCONTINUOUS\n  0\nENDTAB\n"
+           "  0\nTABLE\n  2\nSTYLE\n 70\n0\n  0\nENDTAB\n  0\nENDSEC\n"
+           "  0\nSECTION\n  2\nBLOCKS\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n";
+    for (const manifold::Polygons& body : flat.perBody) {
+        for (const manifold::SimplePolygon& contour : body) {
+            if (contour.size() == 2) {
                 out << "  0\nLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n";
-                xy(" 10", " 20", contour[0]);
-                xy(" 11", " 21", contour[1]);
-                break;
-            default:
-                out << "  0\nLWPOLYLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbPolyline\n"
-                    << " 90\n" << contour.size() << "\n 70\n1\n";  // 70 = 1: closed
-                for (const manifold::vec2& p : contour) xy(" 10", " 20", p);
+                point(contour[0].x, contour[0].y);
+                point(contour[1].x, contour[1].y, '1');
+                continue;
             }
+            out << "  0\nLWPOLYLINE\n100\nAcDbEntity\n  8\n0\n100\nAcDbPolyline\n 90\n"
+                << std::to_string(contour.size()) << "\n 70\n1\n";
+            for (const manifold::vec2& p : contour) point(p.x, p.y);
         }
     }
     out << "  0\nENDSEC\n  0\nEOF\n";
@@ -1719,45 +1696,10 @@ void writePov(const std::string& path, const std::vector<ExportObject>& objects,
 
 namespace {
 
-// PDF's own unit is 1/72 inch; models are millimetres.
-constexpr double kPtPerMm = 72.0 / 25.4;
-// Page margin the ruler is drawn on, in points. OpenSCAD's own MARGIN.
-constexpr double kPdfMargin = 30.0;
-// Ruler tick length, in millimetres of model space.
-constexpr double kTickMm = 5.0;
-// Ticks every 10mm, labels on every second one. Hard-coded in OpenSCAD
-// too: `grid-size` drives the optional grid, not the ruler.
-constexpr double kTickStepMm = 10.0;
-constexpr int kLabelEveryNTicks = 2;
-
-// Width x height in points, indexed by ExportPdfOptions::Paper.
-constexpr int kPaperDims[7][2] = {
-    {298, 420},   // A6
-    {420, 595},   // A5
-    {595, 842},   // A4
-    {842, 1190},  // A3
-    {612, 792},   // Letter
-    {612, 1008},  // Legal
-    {792, 1224},  // Tabloid
-};
-
 std::string lowerCopy(const std::string& s) {
     std::string out = s;
     std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::tolower(c); });
     return out;
-}
-
-// Numbers in a content stream: short, locale-independent, no exponent.
-// PDF has no "1e-05" -- a writer that emits one produces a file readers
-// silently mis-draw.
-std::string pdfNum(double v) {
-    if (!std::isfinite(v)) v = 0.0;
-    char buf[320];  // the largest double has 309 digits before the point
-    std::string s(buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 4).ptr);
-    const size_t last = s.find_last_not_of('0');
-    s.erase(s[last] == '.' ? last : last + 1);
-    if (s == "-0") s = "0";
-    return s;
 }
 
 // Escapes a PDF literal string's three special bytes. Anything non-ASCII
@@ -1789,29 +1731,6 @@ std::string pdfDateNow() {
     char buf[64];
     std::strftime(buf, sizeof(buf), "D:%Y%m%d%H%M%S+00'00'", &utc);
     return buf;
-}
-
-// Grey level that reads like OpenSCAD's translucent black on white paper.
-// Cairo strokes its ruler at alpha 0.6 and its caption at 0.48; on a white
-// page those are indistinguishable from these greys, and a grey needs no
-// ExtGState -- so the file stays one content stream with no transparency
-// group. Over anything but white they would differ, which no page here has.
-constexpr double kAxisGrey = 0.4;   // 1 - 0.6
-constexpr double kTextGrey = 0.52;  // 1 - 0.48
-constexpr double kGridLightGrey = 0.6;
-
-struct PdfText {
-    double x, y, size;
-    std::string text;
-};
-
-void appendMoveLine(std::string& out, double x0, double y0, double x1, double y1) {
-    out += pdfNum(x0) + " " + pdfNum(y0) + " m " + pdfNum(x1) + " " + pdfNum(y1) + " l S\n";
-}
-
-void appendText(std::string& out, const PdfText& t) {
-    out += "BT /F1 " + pdfNum(t.size) + " Tf 1 0 0 1 " + pdfNum(t.x) + " " + pdfNum(t.y) + " Tm " +
-            pdfString(t.text) + " Tj ET\n";
 }
 
 // zlib stream for /FlateDecode -- exactly what stbi_zlib_compress emits
@@ -1849,210 +1768,135 @@ bool orientationFromName(const std::string& name, ExportPdfOptions::Orientation&
 std::vector<std::string> writePdf(const std::string& path, const std::vector<ColoredBody>& bodies,
                                    const ExportPdfOptions& opts) {
     const Flat2d flat = collect2d(bodies);
-    std::vector<std::string> warnings;
-
-    // -- page ------------------------------------------------------------
-    const int paperIdx = static_cast<int>(opts.paper);
-    const double spanXpt = (flat.maxx - flat.minx) * kPtPerMm;
-    const double spanYpt = (flat.maxy - flat.miny) * kPtPerMm;
+    constexpr double kMm = 72.0 / 25.4, kMargin = 30.0, kTick = 5 * kMm;
+    // In points, in the order of Paper.
+    constexpr double kPapers[][2] = {{298, 420}, {420, 595}, {595, 842}, {842, 1190}, {612, 792}, {612, 1008}, {792, 1224}};
+    const double size[2] = {flat.maxx - flat.minx, flat.maxy - flat.miny};
+    const double middle[2] = {(flat.minx + flat.maxx) / 2, (flat.miny + flat.maxy) / 2};
+    const double* paper = kPapers[static_cast<size_t>(opts.paper)];
     const bool landscape = opts.orientation == ExportPdfOptions::Orientation::Landscape ||
-                            (opts.orientation == ExportPdfOptions::Orientation::Auto && spanXpt > spanYpt);
-    const double pageW = kPaperDims[paperIdx][landscape ? 1 : 0];
-    const double pageH = kPaperDims[paperIdx][landscape ? 0 : 1];
+                           (opts.orientation == ExportPdfOptions::Orientation::Auto && size[0] > size[1]);
+    const double page[2] = {paper[landscape], paper[!landscape]};
+    const double limit[2] = {page[0] - kMargin, page[1] - kMargin};
 
-    if (spanXpt > pageW - 2 * kPdfMargin || spanYpt > pageH - 2 * kPdfMargin) {
-        warnings.push_back("geometry is larger than the printable area of the selected paper size; "
-                            "it is drawn anyway and will run off the page.");
+    std::string content;
+    const auto at = [&](int axis, double mm) { return page[axis] / 2 + (mm - middle[axis]) * kMm; };
+    const auto line = [&](double x0, double y0, double x1, double y1) {
+        content += pdfNum(x0) + " " + pdfNum(y0) + " m " + pdfNum(x1) + " " + pdfNum(y1) + " l S\n";
+    };
+    const auto text = [&](int points, double x, double y, const std::string& s) {
+        content += "BT /F1 " + std::to_string(points) + " Tf 1 0 0 1 " + pdfNum(x) + " " + pdfNum(y) + " Tm " +
+                   pdfString(s) + " Tj ET\n";
+    };
+    // Calls draw(position, n) for each n * step mm of the model between the margins.
+    const auto multiples = [&](int axis, double step, const auto& draw) {
+        const double reach = (page[axis] / 2 - kMargin) / kMm;
+        const double first = std::ceil((middle[axis] - reach) / step);
+        for (int i = 0; i * step <= 2 * reach; ++i) {
+            const double pos = at(axis, (first + i) * step);
+            if (pos >= kMargin && pos <= limit[axis]) draw(pos, first + i);
+        }
+    };
+
+    // The model comes last, so that no grid line hides a part of it.
+    if (opts.showGrid) {
+        const double step = opts.gridSize >= 1 ? std::min(opts.gridSize, 1e6) : 2.0;  // NaN is 2 too
+        const double heavy = std::floor(step > 10 ? step : 10 / step);
+        const auto weight = [&](double n) { content += std::fmod(n, heavy) == 0 ? "0.36 w 0.4 G\n" : "0.24 w 0.6 G\n"; };
+        multiples(0, step, [&](double x, double n) { weight(n); line(x, kMargin, x, limit[1]); });
+        multiples(1, step, [&](double y, double n) { weight(n); line(kMargin, y, limit[0], y); });
     }
-
-    // Model mm -> page pt. PDF is Y-up like model space, so this is a
-    // scale and a translation in BOTH axes -- no negation anywhere, unlike
-    // the SVG writer. The model is centred exactly; OpenSCAD's own centring
-    // is off by a fraction of a point because it truncates the span to an
-    // int on the way, which is a bug rather than something to reproduce.
-    const double tx = pageW / 2.0 - (flat.minx + flat.maxx) / 2.0 * kPtPerMm;
-    const double ty = pageH / 2.0 - (flat.miny + flat.maxy) / 2.0 * kPtPerMm;
-    const auto X = [&](double mm) { return mm * kPtPerMm + tx; };
-    const auto Y = [&](double mm) { return mm * kPtPerMm + ty; };
-    // ... and back, for turning a page margin into the model coordinate
-    // the ruler has to label there.
-    const auto mmAtX = [&](double pt) { return (pt - tx) / kPtPerMm; };
-    const auto mmAtY = [&](double pt) { return (pt - ty) / kPtPerMm; };
-
-    const double ml = kPdfMargin, mr = pageW - kPdfMargin;
-    const double mb = kPdfMargin, mt = pageH - kPdfMargin;
-
-    // -- content ----------------------------------------------------------
-    std::string cs;
-    cs.reserve(4096);
-
-    // The model itself.
-    for (const manifold::Polygons& polys : flat.perBody) {
-        std::string path_;
-        for (const manifold::SimplePolygon& contour : polys) {
-            if (contour.empty()) continue;
-            path_ += pdfNum(X(contour[0].x)) + " " + pdfNum(Y(contour[0].y)) + " m\n";
-            for (size_t i = 1; i < contour.size(); ++i) {
-                path_ += pdfNum(X(contour[i].x)) + " " + pdfNum(Y(contour[i].y)) + " l\n";
-            }
-            path_ += "h\n";
-        }
-        if (path_.empty()) continue;
-        cs += "q\n";
-        if (opts.fill) {
-            const std::array<double, 4> c = cssColor(opts.fillColor);
-            cs += pdfNum(c[0]) + " " + pdfNum(c[1]) + " " + pdfNum(c[2]) + " rg\n";
-        }
-        if (opts.stroke) {
-            const std::array<double, 4> c = cssColor(opts.strokeColor);
-            cs += pdfNum(c[0]) + " " + pdfNum(c[1]) + " " + pdfNum(c[2]) + " RG\n";
-            cs += pdfNum(opts.strokeWidth * kPtPerMm) + " w\n";
-        }
-        cs += path_;
-        // Holes come out right under the nonzero winding rule because
-        // Manifold hands back outer contours and holes wound oppositely.
-        if (opts.fill && opts.stroke) cs += "B\n";
-        else if (opts.fill) cs += "f\n";
-        else if (opts.stroke) cs += "S\n";
-        else cs += "n\n";
-        cs += "Q\n";
-    }
-
-    std::vector<PdfText> texts;
-
+    content += "0.5 g\n";
     if (opts.showScale) {
-        cs += "q\n";
-        cs += pdfNum(kAxisGrey) + " G\n0.36 w\n";
-        // Two axes, not a frame: the left edge and the bottom edge of the
-        // margin box, which is what OpenSCAD draws.
-        appendMoveLine(cs, ml, mb, ml, mt);
-        appendMoveLine(cs, ml, mb, mr, mb);
-
-        const double tick = kTickMm * kPtPerMm;
-        // Ticks land on model multiples of 10mm, NOT on page divisions --
-        // that is what makes the printed ruler measure the model. The `0`
-        // tick therefore sits exactly on the model origin, and labels run
-        // negative wherever the page extends past it.
-        const long xFirst = static_cast<long>(std::ceil(mmAtX(ml) / kTickStepMm));
-        const long xLast = static_cast<long>(std::floor(mmAtX(mr) / kTickStepMm));
-        for (long i = xFirst; i <= xLast; ++i) {
-            const double px = X(i * kTickStepMm);
-            appendMoveLine(cs, px, mb, px, mb - tick);
-            if (i % kLabelEveryNTicks == 0) {
-                texts.push_back({px + 1.0, mb - tick + 2.0, 6.0, std::to_string(i * (long)kTickStepMm)});
-            }
-        }
-        const long yFirst = static_cast<long>(std::ceil(mmAtY(mb) / kTickStepMm));
-        const long yLast = static_cast<long>(std::floor(mmAtY(mt) / kTickStepMm));
-        for (long i = yFirst; i <= yLast; ++i) {
-            const double py = Y(i * kTickStepMm);
-            appendMoveLine(cs, ml, py, ml - tick, py);
-            if (i % kLabelEveryNTicks == 0) {
-                texts.push_back({ml - tick, py + 3.0, 6.0, std::to_string(i * (long)kTickStepMm)});
-            }
-        }
-
-        if (opts.showGrid) {
-            // The one place gridSize is used. OpenSCAD's own clamp, and its
-            // "major line" rule, which is deliberately asymmetric: below
-            // 10mm every (10/gridSize)th line is heavier, above it every
-            // gridSize'th.
-            const double g = opts.gridSize >= 1.0 ? opts.gridSize : 2.0;  // so `major` is 1 or more
-            const long major = static_cast<long>(g > 10.0 ? g : static_cast<long>(10.0 / g));
-            const long gx0 = static_cast<long>(std::ceil(mmAtX(ml) / g));
-            const long gx1 = static_cast<long>(std::floor(mmAtX(mr) / g));
-            for (long i = gx0; i <= gx1; ++i) {
-                const bool heavy = (i % major) == 0;
-                cs += pdfNum(heavy ? kAxisGrey : kGridLightGrey) + " G\n" + (heavy ? "0.36" : "0.24") + " w\n";
-                appendMoveLine(cs, X(i * g), mb, X(i * g), mt);
-            }
-            const long gy0 = static_cast<long>(std::ceil(mmAtY(mb) / g));
-            const long gy1 = static_cast<long>(std::floor(mmAtY(mt) / g));
-            for (long i = gy0; i <= gy1; ++i) {
-                const bool heavy = (i % major) == 0;
-                cs += pdfNum(heavy ? kAxisGrey : kGridLightGrey) + " G\n" + (heavy ? "0.36" : "0.24") + " w\n";
-                appendMoveLine(cs, ml, Y(i * g), mr, Y(i * g));
-            }
-        }
-        cs += "Q\n";
-
-        if (opts.showScaleMsg) {
-            // Without this the ruler is a mystery. It is the instruction
-            // for the job the format exists to do.
-            texts.push_back({ml + 1.0, mb + 2.0, 5.0,
-                              "Scale is to calibrate actual printed dimension. Check both X and Y. "
-                              "Measure between tick 0 and last tick"});
-        }
+        content += "0.36 w 0.4 G\n";
+        line(kMargin, kMargin, kMargin, limit[1]);
+        line(kMargin, kMargin, limit[0], kMargin);
+        constexpr double kEnd = kMargin - kTick;
+        multiples(0, 10, [&](double x, double n) {
+            line(x, kMargin, x, kEnd);
+            if (std::fmod(n, 2) == 0) text(6, x + 1, kEnd + 2, pdfNum(n * 10));
+        });
+        multiples(1, 10, [&](double y, double n) {
+            line(kMargin, y, kEnd, y);
+            if (std::fmod(n, 2) == 0) text(6, kEnd, y + 3, pdfNum(n * 10));
+        });
+        if (opts.showScaleMsg)
+            text(5, kMargin + 1, kMargin + 1, "To check the scale of a print, measure 100 mm along this ruler");
     }
+    if (opts.showFilename && !opts.designFilename.empty()) text(10, kMargin, limit[1], opts.designFilename);
 
-    if (opts.showFilename && !opts.designFilename.empty()) {
-        texts.push_back({ml, mb - kTickMm * kPtPerMm - 10.0, 10.0, opts.designFilename});
+    content += "q\n";
+    const auto colour = [&](const std::string& name, const char* op) {
+        const std::array<double, 4> c = cssColor(name);
+        content += pdfNum(c[0]) + " " + pdfNum(c[1]) + " " + pdfNum(c[2]) + op;
+    };
+    if (opts.fill) colour(opts.fillColor, " rg\n");
+    if (opts.stroke) {
+        colour(opts.strokeColor, " RG\n");
+        content += pdfNum(opts.strokeWidth * kMm) + " w\n";
     }
-
-    if (!texts.empty()) {
-        cs += "q\n" + pdfNum(kTextGrey) + " g\n";
-        for (const PdfText& t : texts) appendText(cs, t);
-        cs += "Q\n";
+    for (const manifold::Polygons& body : flat.perBody) {
+        for (const manifold::SimplePolygon& contour : body) {
+            const char* op = " m\n";
+            for (const manifold::vec2& p : contour) {
+                content += pdfNum(at(0, p.x)) + " " + pdfNum(at(1, p.y)) + op;
+                op = " l\n";
+            }
+            content += "h\n";
+        }
+        content += opts.fill ? (opts.stroke ? "B\n" : "f\n") : (opts.stroke ? "S\n" : "n\n");
     }
+    content += "Q\n";
 
-    // -- objects ----------------------------------------------------------
-    std::vector<uint8_t> stream = zlibStream(cs);
-    const bool deflated = !stream.empty() && stream.size() < cs.size();
-    if (!deflated) stream.assign(cs.begin(), cs.end());
-
-    std::string info;
+    std::string stream = content, filter;
+    const std::vector<uint8_t> packed = zlibStream(content);
+    if (!packed.empty() && packed.size() < content.size()) {
+        stream.assign(packed.begin(), packed.end());
+        filter = "/Filter /FlateDecode ";
+    }
+    std::vector<std::string> objects = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pdfNum(page[0]) + " " + pdfNum(page[1]) +
+            "] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        "<< " + filter + "/Length " + std::to_string(stream.size()) + " >>\nstream\n" + stream + "\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    };
+    std::string trailer = "/Size " + std::to_string(objects.size() + 1 + opts.addMetaData) + " /Root 1 0 R";
     if (opts.addMetaData) {
-        info = "<< /Producer " + pdfString("BelfrySCAD (openscad_cpp_evaluator)") + " /CreationDate " +
-                pdfString(pdfDateNow());
-        if (!opts.metaTitle.empty()) info += " /Title " + pdfString(opts.metaTitle);
-        if (!opts.metaAuthor.empty()) info += " /Author " + pdfString(opts.metaAuthor);
-        if (!opts.metaSubject.empty()) info += " /Subject " + pdfString(opts.metaSubject);
-        if (!opts.metaKeywords.empty()) info += " /Keywords " + pdfString(opts.metaKeywords);
-        info += " >>";
-    }
-
-    std::vector<std::string> objects;
-    objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
-    objects.push_back("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pdfNum(pageW) + " " + pdfNum(pageH) +
-                       "] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
-    objects.push_back("");  // 4: the content stream, assembled below
-    // Base-14 Helvetica: supplied by every PDF reader, so nothing is
-    // embedded and no font metrics are needed to place left-aligned text.
-    objects.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-    if (!info.empty()) objects.push_back(info);
-
-    std::string body = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
-    std::vector<size_t> offsets(objects.size(), 0);
-    for (size_t i = 0; i < objects.size(); ++i) {
-        offsets[i] = body.size();
-        body += std::to_string(i + 1) + " 0 obj\n";
-        if (i == 3) {
-            body += "<< /Length " + std::to_string(stream.size()) +
-                     (deflated ? " /Filter /FlateDecode" : "") + " >>\nstream\n";
-            body.append(reinterpret_cast<const char*>(stream.data()), stream.size());
-            body += "\nendstream\n";
-        } else {
-            body += objects[i] + "\n";
+        std::string info = "<< /Producer " + pdfString("BelfrySCAD (openscad_cpp_evaluator)") + " /CreationDate " +
+                           pdfString(pdfDateNow());
+        const std::pair<const char*, const std::string&> given[] = {{" /Title ", opts.metaTitle},
+                                                                    {" /Author ", opts.metaAuthor},
+                                                                    {" /Subject ", opts.metaSubject},
+                                                                    {" /Keywords ", opts.metaKeywords}};
+        for (const auto& [key, value] : given) {
+            if (!value.empty()) info += key + pdfString(value);
         }
-        body += "endobj\n";
+        objects.push_back(info + " >>");
+        trailer += " /Info 6 0 R";
     }
 
-    const size_t xrefAt = body.size();
-    body += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
-    for (size_t off : offsets) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%010zu 00000 n \n", off);
-        body += buf;
+    // The objects, then the table of where each is. The bytes over 127 mark the file as binary.
+    std::string file = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+    std::string table = "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t i = 0; i < objects.size(); ++i) {
+        char entry[32];
+        std::snprintf(entry, sizeof entry, "%010zu 00000 n \n", file.size());
+        table += entry;
+        file += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
     }
-    body += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R";
-    if (!info.empty()) body += " /Info " + std::to_string(objects.size()) + " 0 R";
-    body += " >>\nstartxref\n" + std::to_string(xrefAt) + "\n%%EOF\n";
-
+    const std::string tableAt = std::to_string(file.size());
+    file += table + "trailer\n<< " + trailer + " >>\nstartxref\n" + tableAt + "\n%%EOF\n";
     std::ofstream out(oscad::pathFromUtf8(path), std::ios::binary);
     if (!out) throw std::runtime_error("Could not open '" + path + "' for writing");
-    out.write(body.data(), static_cast<std::streamsize>(body.size()));
-    return warnings;
+    out.write(file.data(), static_cast<std::streamsize>(file.size()));
+
+    const double area[2] = {(page[0] - 2 * kMargin) / kMm, (page[1] - 2 * kMargin) / kMm};
+    if (size[0] <= area[0] && size[1] <= area[1]) return {};
+    return {"The model is " + formatG6(size[0]) + " x " + formatG6(size[1]) +
+            " mm, larger than the printable area of " + formatG6(area[0]) + " x " + formatG6(area[1]) +
+            " mm: it will run off the page. Choose a larger paper size, turn the page or scale the model down."};
 }
 
 const std::vector<std::string>& exportExtensions() {

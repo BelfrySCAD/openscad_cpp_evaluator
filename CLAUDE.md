@@ -39,6 +39,16 @@ OpenSCAD AST and produces Manifold CSG geometry. This port builds on two depende
   units (`hb_font_set_scale` to unitsPerEm on one side, `FT_LOAD_NO_SCALE` on the other), so the
   split costs nothing to bridge.
 
+## Do not read OpenSCAD's source
+
+OpenSCAD is GPL and this project is MIT. Never read, port or paraphrase its source, not for a detail
+either: work from what the program does (run it and compare), its documentation, and the references of
+the file formats. Where nothing else will do, have one person write down the behaviour and another, who
+has not seen the source, write the code. Other GPL programs (CGAL, FreeCAD) are the same. Permissive
+libraries that OpenSCAD also uses (libtess2, Manifold, Clipper2) are fine, from their own repositories.
+
+## The plan
+
 The full design and phase-by-phase build order live in the plan this repo is being built from:
 `/Users/gminette/.claude/plans/please-plan-out-a-twinkly-anchor.md`. Read it before starting a new
 phase — it has the rationale for every non-obvious choice (value model, `EvalContext` lifetime,
@@ -966,14 +976,13 @@ grep for `ponytail:`.
 - `include/openscad_cpp_evaluator/segments.hpp`, `src/builtins/segments.cpp` — `$fn`/`$fa`/`$fs` ->
   circular-shape segment count (`fnSegments`/`fnSegmentsFromCtx`), used by sphere/cylinder/circle.
 - `include/openscad_cpp_evaluator/css_colors.hpp`, `src/css_colors.cpp`, `src/xkcd_colors.{hpp,cpp}` —
-  `parseColor`, OpenSCAD's `parse_color` (ColorUtil.cc): CSS Color Level 4 names (148, with
-  `rebeccapurple`) plus `transparent` (alpha 0), `"xkcd:<name>"` over the 949 xkcd survey names
-  (generated from OpenSCAD's `XkcdColors.h`, CC0), all case-insensitive, then strict `#rgb` /
-  `#rgba` / `#rrggbb` / `#rrggbbaa`. `color()` (`src/builtins/color.cpp`) follows `builtin_color`:
-  an unreadable string warns `Unable to parse color "…"` and sets NO colour (children keep their
-  own, or the outer one) -- it used to draw white; a list fills missing channels with 1 and warns
-  outside 0..1; a numeric `alpha` replaces any alpha, a 4-list's included (checked on the 2026.02.01
-  binary's 3MF export). `cssColor` (white fallback) is only for SVG/PDF export options.
+  `parseColor` and `color()`, written from a behaviour specification. A colour is a CSS name, a
+  name of the xkcd survey with the prefix `xkcd:`, or `#` and 3, 4, 6 or 8 digits. A CSS name's channels are
+  c/255 in **single** precision, but for `rebeccapurple`'s; everything else is double: `.csg` files show
+  the difference. The xkcd table is generated from `https://xkcd.com/color/rgb.txt` (CC0). In a list, `true` is
+  0 as every other non-number is, so `toDoubleLenient` will not do. Warnings show one decimal of the
+  single-precision value (1.05 is "1.0"), as OpenSCAD's do. Where OpenSCAD has a colour of -1s for "none", ours
+  is unset: the children keep theirs, and `alpha` is checked but has nothing to change.
 - `src/builtins/{primitives_2d,primitives_3d,transforms,color,booleans,modifiers,control}.cpp` —
   one file per builtin group, each a `ResolveFn`/`GenerateFn` pair (or a few, where several builtin
   names share one pair — circle/square/polygon, translate/rotate/scale/mirror/multmatrix/resize,
@@ -1098,19 +1107,18 @@ grep for `ponytail:`.
   shut. Note the reduction is NOT monotonic in the tolerance (1.0 gave *more* triangles than 0.5 on
   the test model, since simplification can force re-triangulation), so don't read a jump as a bug.
 
-- `polyhedron()` faces are split by **libtess2, as OpenSCAD splits them** (`triangulateFace`,
-  `primitives_3d.cpp`; vendored at `third_party/libtess2`, upstream c655ece plus OpenSCAD's two
-  patches, see its README). A face that is not flat has no right split -- the split decides how it
-  folds -- so only the reference's own tessellator cannot drift from it: the earlier
-  best-shaped-ear rule folded a BOSL2 `skin()` cap across its middle where OpenSCAD runs it along an
-  edge, and flipped as a parameter moved by 0.005 (BelfrySCAD #1127). Same settings as
-  `GeometryUtils::tessellatePolygonWithHoles`: odd winding, constrained Delaunay, float input,
-  libtess2 picks the plane, a triangle running an input edge backwards is flipped. A triangle
-  passes straight through; a face libtess2 does not cover whole falls back to the ear clipper.
-  A face with a coordinate past 1e15 is handed over scaled by a power of two: libtess2 multiplies
-  coordinates in floats, and an overflow there made it crash or flip one edge forever.
-  Flat regions may still be split differently from OpenSCAD's STL (Manifold re-splits coplanar
-  triangles), which changes nothing: the dovetail matches it to 7e-8.
+- `polyhedron()` faces (`triangulateFace`, `primitives_3d.cpp`) — a face that is not flat folds
+  differently depending on how it is split into triangles, so the split has to be OpenSCAD's. The
+  vendored libtess2 gives it: single precision, odd winding, constrained Delaunay, its own choice of
+  plane, and **the face's points in reverse order**. In the script's order 14 of 68 test solids fold
+  differently; in reverse 67 agree in volume and area with 2026.11-RC1, and the outline of the last
+  crosses itself. Written from a behaviour specification, not from anybody's source.
+
+  Neighbouring points equal in single precision are one. The triangles must use every edge of the
+  outline, each way, as often as the outline does, or the solid would have a hole: libtess2 merges
+  points at one place, adds one where the outline crosses itself and can leave parts out, and such a
+  face goes to `earClipFace`. Coordinates above 1e15 are scaled down by a power of two first, as
+  libtess2's float products overflow from about 1e25 and it can then crash or never end.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
   merely *almost* closed can take part in CSG. Another BelfrySCAD extension: nothing in the language
   could repair geometry, and a mesh from a library generator or an import is routinely a few
@@ -1292,23 +1300,19 @@ grep for `ponytail:`.
   than the face, so an object whose triangles are not all one colour is written as one volume per
   colour — per-triangle `<color>` is legal in the spec but poorly supported by the slicers that are
   the audience for it.
-  **`writeSvg` is the one 2D writer**, and the only one that reads `ColoredBody::section` rather
-  than `.body`: SVG 1.1, millimetres at 1:1, every contour of a body (holes included) a
-  `M .. L .. z` subpath of that body's single `<path>`. Model space is Y-up and SVG's is Y-down, so
-  the whole point transform is a Y negation; the page is the bounding box padded by **half the
-  stroke width** and rounded outward to whole millimetres, which is why the margin is not a
-  constant and why `stroke=false` shrinks the document. Both rules are OpenSCAD's, read from its
-  `export_svg.cc` — `ExportSvg.MatchesRealOpenscadByteForByte` pins the output against the real
-  binary's, vertex order and 6-vertex line wrap included. A 3D body in the list throws
-  ("Current top level object is not a 2D object"), as OpenSCAD refuses too: there is no projection
-  to fall back on. `ExportOptions::svg` carries OpenSCAD's five `-O export-svg/...` settings.
+  **`writeSvg`, `writeDxf` and `writePdf` were written from a behaviour specification**, on top of
+  `collect2d`, which finds the contours and bounds, drops contours with no points and refuses 3D and empty models.
+  `writeSvg` gives OpenSCAD's file byte for byte, line breaks after every sixth point and `-0` included, except
+  that every top-level body is a `<path>` of its own with all its contours in it, and that page sizes are whole numbers
+  however large. The order and start of contours are Manifold's, and a point of `circle()` on an axis can be `0`
+  where OpenSCAD has `-0`. The page is the bounds, half the stroke round them, out to whole millimetres.
   **`writePov` writes POV-Ray, as `mesh2`** — one per object `splitBodiesForExport` produces, with
   a welded vertex list, a `texture_list` of the object's colours and a texture index per triangle
   (so per-triangle colour needs no unwelding, unlike PLY), and `inside_vector` so POV-Ray treats it
-  as a SOLID (the `ior 1.32` interior refracts; CSG works). OpenSCAD's `export_pov.cc` writes every
-  face as its own flat `polygon` object instead. The rest of the scene is OpenSCAD's: header,
-  MATERIAL finish, 27 lights around the bounding box, radiosity from `rad_def.inc`, colour as
-  `rgbf` with filter = 1 − alpha. `ExportPovOptions::camera` ($vpt, $vpr, distance, fov; Python
+  as a SOLID (the `ior 1.32` interior refracts; CSG works). OpenSCAD writes every
+  face as its own flat `polygon` object instead. The rest of the scene is our own (`dceba46`, from a
+  behaviour specification): a neutral studio backdrop, key, fill and rim lights placed from the
+  bounding box, radiosity from `rad_def.inc`, colour as `rgbf` with filter = 1 − alpha. `ExportPovOptions::camera` ($vpt, $vpr, distance, fov; Python
   `pov_camera`, 8 numbers) writes OpenSCAD's camera block with **two fixes, both found by rendering
   in POV-Ray 3.7 and comparing with BelfrySCAD's PNG of the same camera** (they now agree to a
   pixel): `rotate` comes before `translate`, since the eye orbits `$vpt` (OpenSCAD translates first
@@ -1316,16 +1320,8 @@ grep for `ponytail:`.
   becomes POV-Ray's **horizontal** `angle` through an expression on `image_width/image_height`
   (OpenSCAD writes it across unchanged, zooming its renders in by the aspect ratio). No camera frames
   the bounding box, as OpenSCAD does without one.
-  **`writeDxf` is the third 2D writer**, also on `collect2d()`: OpenSCAD's own `export_dxf.cc`
-  layout verbatim (AC1006 header with the extents, one CONTINUOUS linetype, layer 0, every contour
-  a closed `LWPOLYLINE` on layer 0 with holes as ordinary contours; a 2-vertex contour, a hull of
-  points in a line, as a `LINE`), pinned byte-for-byte by `ExportDxf.MatchesRealOpenscadByteForByte`. Two
-  deliberate differences: coordinates are the **shortest text that round-trips the double**
-  (`dxfNum`), not OpenSCAD's 6 significant digits -- a DXF feeds a cutter, and its circles do not
-  survive a re-import otherwise; and `$EXTMAX` is right for a model below zero (OpenSCAD seeds its
-  maxima with `numeric_limits<double>::min()`, the smallest POSITIVE double). Every number goes
-  through the classic locale, the file stream included: Qt sets the process locale, and a grouping
-  locale writes a 1500-vertex count as `1.500`.
+  `writeDxf` has OpenSCAD's layout, a closed `LWPOLYLINE` per contour, but coordinates in full (`dxfNum`), as
+  the file may drive a cutter, the real maxima for a model below zero, and a `LINE` for a contour of two points.
   **`writeCsg` is the odd one out: it writes the CSG tree, not the bodies**, as OpenSCAD source in
   the layout of OpenSCAD's own `.csg`, so shapes stay exact and FreeCAD, which reads `.csg`, builds
   true cylinders and can save STEP. It needs `ExportOptions::csgTree` and refuses without it; the
@@ -1344,22 +1340,12 @@ grep for `ponytail:`.
   module here. It still fails, on OpenSCAD's files too, for an extrusion or nested boolean inside a
   two-part `union()`/`intersection()`: `checkObjShape` there recomputes the object and not what it
   depends on. Polyhedron faces come out as triangles.
-  **`writePdf` is the other 2D writer**, and shares `collect2d()` with `writeSvg` so the all-2D
-  rule and its refusal have one implementation. Everything else differs from SVG: the drawing is
-  **centred on a fixed paper size** rather than the page being cut to fit, and **PDF user space is
-  Y-up like the model's, so there is NO Y negation** — `pt = mm * 72/25.4` plus a centring offset,
-  symmetric in both axes. (OpenSCAD's own file negates Y only because Cairo draws Y-down and then
-  flips the whole page; its centring is also a fraction of a point off, because it truncates the
-  span to an `int` — a bug, not a spec, so ours centres exactly.) With `showScale` it draws
-  OpenSCAD's ruler: two axes at a 30pt margin, ticks every **10mm of model space** (hard-coded —
-  `gridSize` drives only the optional grid), labels on every second tick, and the caption telling
-  you what to measure. That ruler is the point of the format: it is what lets a printed page reveal
-  a printer's scaling error. Text is the **base-14 `/Helvetica`** every reader supplies, so nothing
-  is embedded and no font metrics are needed — Cairo's subset-embedded font is a Cairo habit, not a
-  PDF requirement, and skipping it is what turned this from a project into a writer. The content
-  stream is Flate-compressed through `zip_stored.hpp`'s `zlibCompress` (PDF's `/FlateDecode` *is* a
-  zlib stream), falling back to raw when that would not shrink it. `writePdf` returns warnings
-  rather than `void`: a model too big for the page is drawn anyway and said so.
+  `writePdf` draws the model at its true size, its bounds' middle exactly on the page's (OpenSCAD is up to a
+  point off), and a ruler in the MODEL's coordinates, so that a print can be measured. Page sizes, margins, ticks,
+  labels and the grid's heavy lines are OpenSCAD's; the file is our own: PDF 1.4, y up, Helvetica, one content
+  stream, opaque greys, and the model last, so that the grid is behind it. The grid does not need the ruler,
+  as it does in OpenSCAD. `multiples` counts with an `int` from the first tick, since far from the origin
+  adding 1 to a double may not change it. The Rust port writes the same content stream.
   `colored_body.hpp`/`.cpp`'s `toRenderableBodies()` (thin-extrudes any top-level 2D-only result to
   a 1-unit-tall `flatPreview` Manifold) must run on a body list before handing it to any of the
   MESH writers — none of them look at `ColoredBody::section` at all, only `.body`. Not before
@@ -1509,7 +1495,7 @@ grep for `ponytail:`.
   SVG spec says, where libsvg divides by zero and draws NaN vertices at the origin; and
   OpenSCAD's 2D pipeline drops vertices within ~1.1e-8 mm of collinear, which ours (any 2D
   shape, not just SVG) does not -- spec `paths-cubic02` keeps two such vertices at an S-curve's
-  inflection. **Placement is `pageMap()`, matching the reference's `import_svg.cc` by its
+  inflection. **Placement is `pageMap()`, matching the reference by its
   output**: the page's `width`/`height` to mm (a unitless length at `dpi=`,
   72 by default; `px` at 96; a `dpi` below 0.001 warns and is 72), the `viewBox` scaled onto the
   page under `preserveAspectRatio`
@@ -1862,7 +1848,7 @@ than the current pause point). Ported identically (same qualifier syntax, same e
 
 ## Curve discretization: `$fn`/`$fe`/`$fa`/`$fs` (`Discretizer`, segments.hpp)
 
-A port of upstream's `CurveDiscretizer` (src/core/CurveDiscretizer.cc): circle/arc segment counts,
+Written from a behaviour specification (`d7ca3b6`, `c15b5b6`), not OpenSCAD's code: circle/arc segment counts,
 `linear_extrude` slice counts (helix, conical helix, diagonal) and outline splitting. Every count was
 checked against the 2026.02.01 binary (`--enable=discretization-by-error`), including volumes, since
 the side-quad diagonal choice changes a twisted solid without changing its triangle count.
@@ -1881,7 +1867,7 @@ the side-quad diagonal choice changes a twisted solid without changing its trian
   - A fractional `$fn` truncated instead of rounding up.
 - **Twisted/non-uniform extrusions are built by hand** (`extrudeTwisted`, extrude.cpp), not by
   `Manifold::Extrude`: their side quads are not planar and upstream splits each along its SHORTER
-  diagonal (`sgn_vdiff`, ties broken by twist direction and hole-ness). `Manifold::Extrude` always picks
+  diagonal (ties broken by twist direction and hole-ness). `Manifold::Extrude` always picks
   the same diagonal: same triangle count, different volume (241 vs 254 for a 180-degree twist).
   Planar cases (no twist, uniform scale) and a top scaled to zero stay on `Manifold::Extrude`.
 - **1-2 section arcs** (short `rotate_extrude` angles at coarse settings): `Revolve` substitutes its own

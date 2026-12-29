@@ -343,7 +343,7 @@ double toDoubleLenient(const Value& v);
 bool truthy(const Value& v);
 
 // `<`/`>`/`<=`/`>=` gate: true only for same-type number/number, string/
-// string, vector/vector, or bool/bool pairs -- anything else is an
+// string, vector/vector, range/range, or bool/bool pairs -- anything else is an
 // "undefined operation" warning at the caller. This function only answers
 // "is comparing these two meaningful at all"; it does not itself order
 // values (ordering is expr_eval's job, a later phase).

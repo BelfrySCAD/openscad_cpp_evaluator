@@ -153,31 +153,15 @@ struct ExportSvgOptions {
     double strokeWidth = 0.35;
 };
 
-// SVG 1.1 of a 2D-only model, in millimetres at 1:1 -- so a print of it
-// measures what the script says. Every contour of a body, holes included,
-// becomes a `M .. L .. z` subpath of that body's single `<path>`.
-//
-// Model space is Y-up and SVG's is Y-down, so the whole point transform is
-// a Y negation. The page is the bounding box padded by half the stroke
-// width and rounded OUTWARD to whole millimetres, which is why the margin
-// is not a constant (0 to just under 1mm per side, depending where the
-// bounds fall). Both rules are OpenSCAD's, read from its export_svg.cc and
-// checked against its binary.
-//
-// Throws std::runtime_error if any top-level body is 3D -- OpenSCAD's rule,
-// and the only honest answer, since there is no projection to fall back on.
+// SVG 1.1, 1 unit = 1 mm: one <path> per body with all its contours in it, on
+// a page that is the model's bounds (and half the stroke round them) in whole
+// millimetres. Throws std::runtime_error if the model is 3D.
 void writeSvg(const std::string& path, const std::vector<ColoredBody>& bodies,
               const ExportSvgOptions& opts = {});
 
-// DXF, the third 2D writer: byte-compatible with OpenSCAD's layout (an AC1006
-// header with the model's extents, one CONTINUOUS linetype, layer 0) and
-// every contour of every body a closed LWPOLYLINE on layer 0 -- holes are
-// contours like any other, as in OpenSCAD. A 1-vertex contour is a POINT
-// and a 2-vertex one a LINE, again as OpenSCAD writes them. Shares
-// collect2d() with writeSvg/writePdf, so a 3D model is refused the same
-// way. Coordinates are written at full round-trip precision, NOT OpenSCAD's
-// 6 significant digits: a DXF goes to a cutter, where 1234.567 written as
-// 1234.57 is a real error.
+// DXF: each contour a closed LWPOLYLINE on layer 0, or a LINE if it has two
+// points. Coordinates are written in full, as the file may drive a cutter.
+// Throws as writeSvg does.
 void writeDxf(const std::string& path, const std::vector<ColoredBody>& bodies);
 
 // Options for the PDF writer, named and defaulted after OpenSCAD's own
@@ -196,7 +180,7 @@ struct ExportPdfOptions {
     bool showScaleMsg = true;
     bool showGrid = false;
     double gridSize = 10.0;
-    // Drawn bottom-left when set. The DESIGN's name -- the writer has no
+    // Drawn top-left when set. The DESIGN's name -- the writer has no
     // way to know it, so a caller that wants it must pass it.
     bool showFilename = false;
     std::string designFilename;
@@ -218,27 +202,10 @@ bool paperFromName(const std::string& name, ExportPdfOptions::Paper& out);
 // "portrait"/"landscape"/"auto" -> Orientation, same contract.
 bool orientationFromName(const std::string& name, ExportPdfOptions::Orientation& out);
 
-// PDF 1.4 of a 2D-only model, drawn at 1:1 and CENTRED on a fixed paper
-// size -- unlike SVG, where the page is cut to fit the model.
-//
-// PDF user space is Y-up like model space, so unlike writeSvg there is NO
-// Y negation: the placement is `pt = mm * 72/25.4` plus a centring offset,
-// symmetric in both axes. (OpenSCAD's own file negates Y only because
-// Cairo draws Y-down and then flips the whole page.)
-//
-// With `showScale` on it also draws OpenSCAD's ruler: a left and bottom
-// axis at a 30pt margin, ticks every 10mm of MODEL space (hard-coded --
-// `gridSize` belongs to the optional grid, not to this), numeric labels on
-// every second tick, and the caption explaining what to measure. That
-// ruler is the point of the format: it is what lets a printed page tell
-// you how far off your printer's scaling is.
-//
-// Text uses the base-14 Helvetica every PDF reader supplies, so nothing is
-// embedded and no font metrics are needed.
-//
-// Returns the warnings to surface (a model too large for the page is drawn
-// anyway, and said so). Throws std::runtime_error if any top-level body is
-// 3D, if there is nothing to draw, or if the file cannot be opened.
+// PDF 1.4: one page of a fixed size, the model at its true size in the middle,
+// and a ruler in the model's coordinates to check a print by. Returns the
+// warnings to surface; throws std::runtime_error if the model is not 2D, there
+// is nothing to draw, or the file cannot be opened.
 std::vector<std::string> writePdf(const std::string& path, const std::vector<ColoredBody>& bodies,
                                    const ExportPdfOptions& opts = {});
 

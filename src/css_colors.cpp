@@ -2,6 +2,7 @@
 #include "xkcd_colors.hpp"
 
 #include <cctype>
+#include <cstdint>
 #include <optional>
 #include <unordered_map>
 
@@ -9,202 +10,82 @@ namespace oscadeval {
 
 namespace {
 
-// Originally generated from the Python reference's _css_colors.py (itself
-// from a live PySide6 install). Now OpenSCAD's own WebColors.h list: every
-// RGB here matches it, `rebeccapurple` (CSS Color Level 4) is added, and
-// `transparent`, which needs an alpha of 0, is handled in parseColor.
-const std::unordered_map<std::string, std::array<double, 3>>& colorTable() {
-    static const std::unordered_map<std::string, std::array<double, 3>> table = {
-        {"aliceblue", {0.9411764740943909, 0.9725490212440491, 1.0}},
-        {"antiquewhite", {0.9803921580314636, 0.9215686321258545, 0.843137264251709}},
-        {"aqua", {0.0, 1.0, 1.0}},
-        {"aquamarine", {0.49803921580314636, 1.0, 0.8313725590705872}},
-        {"azure", {0.9411764740943909, 1.0, 1.0}},
-        {"beige", {0.9607843160629272, 0.9607843160629272, 0.8627451062202454}},
-        {"bisque", {1.0, 0.8941176533699036, 0.7686274647712708}},
-        {"black", {0.0, 0.0, 0.0}},
-        {"blanchedalmond", {1.0, 0.9215686321258545, 0.8039215803146362}},
-        {"blue", {0.0, 0.0, 1.0}},
-        {"blueviolet", {0.5411764979362488, 0.16862745583057404, 0.886274516582489}},
-        {"brown", {0.6470588445663452, 0.16470588743686676, 0.16470588743686676}},
-        {"burlywood", {0.8705882430076599, 0.7215686440467834, 0.529411792755127}},
-        {"cadetblue", {0.37254902720451355, 0.6196078658103943, 0.6274510025978088}},
-        {"chartreuse", {0.49803921580314636, 1.0, 0.0}},
-        {"chocolate", {0.8235294222831726, 0.4117647111415863, 0.11764705926179886}},
-        {"coral", {1.0, 0.49803921580314636, 0.3137255012989044}},
-        {"cornflowerblue", {0.3921568691730499, 0.5843137502670288, 0.929411768913269}},
-        {"cornsilk", {1.0, 0.9725490212440491, 0.8627451062202454}},
-        {"crimson", {0.8627451062202454, 0.0784313753247261, 0.23529411852359772}},
-        {"cyan", {0.0, 1.0, 1.0}},
-        {"darkblue", {0.0, 0.0, 0.545098066329956}},
-        {"darkcyan", {0.0, 0.545098066329956, 0.545098066329956}},
-        {"darkgoldenrod", {0.7215686440467834, 0.5254902243614197, 0.04313725605607033}},
-        {"darkgray", {0.6627451181411743, 0.6627451181411743, 0.6627451181411743}},
-        {"darkgreen", {0.0, 0.3921568691730499, 0.0}},
-        {"darkgrey", {0.6627451181411743, 0.6627451181411743, 0.6627451181411743}},
-        {"darkkhaki", {0.7411764860153198, 0.7176470756530762, 0.41960784792900085}},
-        {"darkmagenta", {0.545098066329956, 0.0, 0.545098066329956}},
-        {"darkolivegreen", {0.3333333432674408, 0.41960784792900085, 0.18431372940540314}},
-        {"darkorange", {1.0, 0.5490196347236633, 0.0}},
-        {"darkorchid", {0.6000000238418579, 0.19607843458652496, 0.800000011920929}},
-        {"darkred", {0.545098066329956, 0.0, 0.0}},
-        {"darksalmon", {0.9137254953384399, 0.5882353186607361, 0.47843137383461}},
-        {"darkseagreen", {0.5607843399047852, 0.7372549176216125, 0.5607843399047852}},
-        {"darkslateblue", {0.2823529541492462, 0.239215686917305, 0.545098066329956}},
-        {"darkslategray", {0.18431372940540314, 0.30980393290519714, 0.30980393290519714}},
-        {"darkslategrey", {0.18431372940540314, 0.30980393290519714, 0.30980393290519714}},
-        {"darkturquoise", {0.0, 0.8078431487083435, 0.8196078538894653}},
-        {"darkviolet", {0.5803921818733215, 0.0, 0.8274509906768799}},
-        {"deeppink", {1.0, 0.0784313753247261, 0.5764706134796143}},
-        {"deepskyblue", {0.0, 0.7490196228027344, 1.0}},
-        {"dimgray", {0.4117647111415863, 0.4117647111415863, 0.4117647111415863}},
-        {"dimgrey", {0.4117647111415863, 0.4117647111415863, 0.4117647111415863}},
-        {"dodgerblue", {0.11764705926179886, 0.5647059082984924, 1.0}},
-        {"firebrick", {0.6980392336845398, 0.13333334028720856, 0.13333334028720856}},
-        {"floralwhite", {1.0, 0.9803921580314636, 0.9411764740943909}},
-        {"forestgreen", {0.13333334028720856, 0.545098066329956, 0.13333334028720856}},
-        {"fuchsia", {1.0, 0.0, 1.0}},
-        {"gainsboro", {0.8627451062202454, 0.8627451062202454, 0.8627451062202454}},
-        {"ghostwhite", {0.9725490212440491, 0.9725490212440491, 1.0}},
-        {"gold", {1.0, 0.843137264251709, 0.0}},
-        {"goldenrod", {0.8549019694328308, 0.6470588445663452, 0.125490203499794}},
-        {"gray", {0.501960813999176, 0.501960813999176, 0.501960813999176}},
-        {"green", {0.0, 0.501960813999176, 0.0}},
-        {"greenyellow", {0.6784313917160034, 1.0, 0.18431372940540314}},
-        {"grey", {0.501960813999176, 0.501960813999176, 0.501960813999176}},
-        {"honeydew", {0.9411764740943909, 1.0, 0.9411764740943909}},
-        {"hotpink", {1.0, 0.4117647111415863, 0.7058823704719543}},
-        {"indianred", {0.8039215803146362, 0.3607843220233917, 0.3607843220233917}},
-        {"indigo", {0.29411765933036804, 0.0, 0.5098039507865906}},
-        {"ivory", {1.0, 1.0, 0.9411764740943909}},
-        {"khaki", {0.9411764740943909, 0.9019607901573181, 0.5490196347236633}},
-        {"lavender", {0.9019607901573181, 0.9019607901573181, 0.9803921580314636}},
-        {"lavenderblush", {1.0, 0.9411764740943909, 0.9607843160629272}},
-        {"lawngreen", {0.48627451062202454, 0.9882352948188782, 0.0}},
-        {"lemonchiffon", {1.0, 0.9803921580314636, 0.8039215803146362}},
-        {"lightblue", {0.6784313917160034, 0.8470588326454163, 0.9019607901573181}},
-        {"lightcoral", {0.9411764740943909, 0.501960813999176, 0.501960813999176}},
-        {"lightcyan", {0.8784313797950745, 1.0, 1.0}},
-        {"lightgoldenrodyellow", {0.9803921580314636, 0.9803921580314636, 0.8235294222831726}},
-        {"lightgray", {0.8274509906768799, 0.8274509906768799, 0.8274509906768799}},
-        {"lightgreen", {0.5647059082984924, 0.9333333373069763, 0.5647059082984924}},
-        {"lightgrey", {0.8274509906768799, 0.8274509906768799, 0.8274509906768799}},
-        {"lightpink", {1.0, 0.7137255072593689, 0.7568627595901489}},
-        {"lightsalmon", {1.0, 0.6274510025978088, 0.47843137383461}},
-        {"lightseagreen", {0.125490203499794, 0.6980392336845398, 0.6666666865348816}},
-        {"lightskyblue", {0.529411792755127, 0.8078431487083435, 0.9803921580314636}},
-        {"lightslategray", {0.46666666865348816, 0.5333333611488342, 0.6000000238418579}},
-        {"lightslategrey", {0.46666666865348816, 0.5333333611488342, 0.6000000238418579}},
-        {"lightsteelblue", {0.6901960968971252, 0.7686274647712708, 0.8705882430076599}},
-        {"lightyellow", {1.0, 1.0, 0.8784313797950745}},
-        {"lime", {0.0, 1.0, 0.0}},
-        {"limegreen", {0.19607843458652496, 0.8039215803146362, 0.19607843458652496}},
-        {"linen", {0.9803921580314636, 0.9411764740943909, 0.9019607901573181}},
-        {"magenta", {1.0, 0.0, 1.0}},
-        {"maroon", {0.501960813999176, 0.0, 0.0}},
-        {"mediumaquamarine", {0.4000000059604645, 0.8039215803146362, 0.6666666865348816}},
-        {"mediumblue", {0.0, 0.0, 0.8039215803146362}},
-        {"mediumorchid", {0.729411780834198, 0.3333333432674408, 0.8274509906768799}},
-        {"mediumpurple", {0.5764706134796143, 0.43921568989753723, 0.8588235378265381}},
-        {"mediumseagreen", {0.23529411852359772, 0.7019608020782471, 0.4431372582912445}},
-        {"mediumslateblue", {0.48235294222831726, 0.40784314274787903, 0.9333333373069763}},
-        {"mediumspringgreen", {0.0, 0.9803921580314636, 0.6039215922355652}},
-        {"mediumturquoise", {0.2823529541492462, 0.8196078538894653, 0.800000011920929}},
-        {"mediumvioletred", {0.7803921699523926, 0.08235294371843338, 0.5215686559677124}},
-        {"midnightblue", {0.09803921729326248, 0.09803921729326248, 0.43921568989753723}},
-        {"mintcream", {0.9607843160629272, 1.0, 0.9803921580314636}},
-        {"mistyrose", {1.0, 0.8941176533699036, 0.8823529481887817}},
-        {"moccasin", {1.0, 0.8941176533699036, 0.7098039388656616}},
-        {"navajowhite", {1.0, 0.8705882430076599, 0.6784313917160034}},
-        {"navy", {0.0, 0.0, 0.501960813999176}},
-        {"oldlace", {0.9921568632125854, 0.9607843160629272, 0.9019607901573181}},
-        {"olive", {0.501960813999176, 0.501960813999176, 0.0}},
-        {"olivedrab", {0.41960784792900085, 0.5568627715110779, 0.13725490868091583}},
-        {"orange", {1.0, 0.6470588445663452, 0.0}},
-        {"orangered", {1.0, 0.2705882489681244, 0.0}},
-        {"orchid", {0.8549019694328308, 0.43921568989753723, 0.8392156958580017}},
-        {"palegoldenrod", {0.9333333373069763, 0.9098039269447327, 0.6666666865348816}},
-        {"palegreen", {0.5960784554481506, 0.9843137264251709, 0.5960784554481506}},
-        {"paleturquoise", {0.686274528503418, 0.9333333373069763, 0.9333333373069763}},
-        {"palevioletred", {0.8588235378265381, 0.43921568989753723, 0.5764706134796143}},
-        {"papayawhip", {1.0, 0.9372549057006836, 0.8352941274642944}},
-        {"peachpuff", {1.0, 0.8549019694328308, 0.7254902124404907}},
-        {"peru", {0.8039215803146362, 0.5215686559677124, 0.24705882370471954}},
-        {"pink", {1.0, 0.7529411911964417, 0.7960784435272217}},
-        {"plum", {0.8666666746139526, 0.6274510025978088, 0.8666666746139526}},
-        {"powderblue", {0.6901960968971252, 0.8784313797950745, 0.9019607901573181}},
-        {"purple", {0.501960813999176, 0.0, 0.501960813999176}},
-        {"rebeccapurple", {0.4, 0.2, 0.6}},
-        {"red", {1.0, 0.0, 0.0}},
-        {"rosybrown", {0.7372549176216125, 0.5607843399047852, 0.5607843399047852}},
-        {"royalblue", {0.2549019753932953, 0.4117647111415863, 0.8823529481887817}},
-        {"saddlebrown", {0.545098066329956, 0.2705882489681244, 0.07450980693101883}},
-        {"salmon", {0.9803921580314636, 0.501960813999176, 0.4470588266849518}},
-        {"sandybrown", {0.95686274766922, 0.6431372761726379, 0.3764705955982208}},
-        {"seagreen", {0.18039216101169586, 0.545098066329956, 0.34117648005485535}},
-        {"seashell", {1.0, 0.9607843160629272, 0.9333333373069763}},
-        {"sienna", {0.6274510025978088, 0.32156863808631897, 0.1764705926179886}},
-        {"silver", {0.7529411911964417, 0.7529411911964417, 0.7529411911964417}},
-        {"skyblue", {0.529411792755127, 0.8078431487083435, 0.9215686321258545}},
-        {"slateblue", {0.4156862795352936, 0.3529411852359772, 0.8039215803146362}},
-        {"slategray", {0.43921568989753723, 0.501960813999176, 0.5647059082984924}},
-        {"slategrey", {0.43921568989753723, 0.501960813999176, 0.5647059082984924}},
-        {"snow", {1.0, 0.9803921580314636, 0.9803921580314636}},
-        {"springgreen", {0.0, 1.0, 0.49803921580314636}},
-        {"steelblue", {0.27450981736183167, 0.5098039507865906, 0.7058823704719543}},
-        {"tan", {0.8235294222831726, 0.7058823704719543, 0.5490196347236633}},
-        {"teal", {0.0, 0.501960813999176, 0.501960813999176}},
-        {"thistle", {0.8470588326454163, 0.7490196228027344, 0.8470588326454163}},
-        {"tomato", {1.0, 0.38823530077934265, 0.27843138575553894}},
-        {"turquoise", {0.250980406999588, 0.8784313797950745, 0.8156862854957581}},
-        {"violet", {0.9333333373069763, 0.5098039507865906, 0.9333333373069763}},
-        {"wheat", {0.9607843160629272, 0.8705882430076599, 0.7019608020782471}},
-        {"white", {1.0, 1.0, 1.0}},
-        {"whitesmoke", {0.9607843160629272, 0.9607843160629272, 0.9607843160629272}},
-        {"yellow", {1.0, 1.0, 0.0}},
-        {"yellowgreen", {0.6039215922355652, 0.8039215803146362, 0.19607843458652496}},
+// The 148 names of CSS Color Level 4.
+const std::unordered_map<std::string, uint32_t>& cssColorTable() {
+    static const std::unordered_map<std::string, uint32_t> table = {
+        {"aliceblue", 0xf0f8ff}, {"antiquewhite", 0xfaebd7}, {"aqua", 0x00ffff}, {"aquamarine", 0x7fffd4},
+        {"azure", 0xf0ffff}, {"beige", 0xf5f5dc}, {"bisque", 0xffe4c4}, {"black", 0x000000},
+        {"blanchedalmond", 0xffebcd}, {"blue", 0x0000ff}, {"blueviolet", 0x8a2be2}, {"brown", 0xa52a2a},
+        {"burlywood", 0xdeb887}, {"cadetblue", 0x5f9ea0}, {"chartreuse", 0x7fff00}, {"chocolate", 0xd2691e},
+        {"coral", 0xff7f50}, {"cornflowerblue", 0x6495ed}, {"cornsilk", 0xfff8dc}, {"crimson", 0xdc143c},
+        {"cyan", 0x00ffff}, {"darkblue", 0x00008b}, {"darkcyan", 0x008b8b}, {"darkgoldenrod", 0xb8860b},
+        {"darkgray", 0xa9a9a9}, {"darkgreen", 0x006400}, {"darkgrey", 0xa9a9a9}, {"darkkhaki", 0xbdb76b},
+        {"darkmagenta", 0x8b008b}, {"darkolivegreen", 0x556b2f}, {"darkorange", 0xff8c00},
+        {"darkorchid", 0x9932cc}, {"darkred", 0x8b0000}, {"darksalmon", 0xe9967a}, {"darkseagreen", 0x8fbc8f},
+        {"darkslateblue", 0x483d8b}, {"darkslategray", 0x2f4f4f}, {"darkslategrey", 0x2f4f4f},
+        {"darkturquoise", 0x00ced1}, {"darkviolet", 0x9400d3}, {"deeppink", 0xff1493},
+        {"deepskyblue", 0x00bfff}, {"dimgray", 0x696969}, {"dimgrey", 0x696969}, {"dodgerblue", 0x1e90ff},
+        {"firebrick", 0xb22222}, {"floralwhite", 0xfffaf0}, {"forestgreen", 0x228b22}, {"fuchsia", 0xff00ff},
+        {"gainsboro", 0xdcdcdc}, {"ghostwhite", 0xf8f8ff}, {"gold", 0xffd700}, {"goldenrod", 0xdaa520},
+        {"gray", 0x808080}, {"green", 0x008000}, {"greenyellow", 0xadff2f}, {"grey", 0x808080},
+        {"honeydew", 0xf0fff0}, {"hotpink", 0xff69b4}, {"indianred", 0xcd5c5c}, {"indigo", 0x4b0082},
+        {"ivory", 0xfffff0}, {"khaki", 0xf0e68c}, {"lavender", 0xe6e6fa}, {"lavenderblush", 0xfff0f5},
+        {"lawngreen", 0x7cfc00}, {"lemonchiffon", 0xfffacd}, {"lightblue", 0xadd8e6}, {"lightcoral", 0xf08080},
+        {"lightcyan", 0xe0ffff}, {"lightgoldenrodyellow", 0xfafad2}, {"lightgray", 0xd3d3d3},
+        {"lightgreen", 0x90ee90}, {"lightgrey", 0xd3d3d3}, {"lightpink", 0xffb6c1}, {"lightsalmon", 0xffa07a},
+        {"lightseagreen", 0x20b2aa}, {"lightskyblue", 0x87cefa}, {"lightslategray", 0x778899},
+        {"lightslategrey", 0x778899}, {"lightsteelblue", 0xb0c4de}, {"lightyellow", 0xffffe0},
+        {"lime", 0x00ff00}, {"limegreen", 0x32cd32}, {"linen", 0xfaf0e6}, {"magenta", 0xff00ff},
+        {"maroon", 0x800000}, {"mediumaquamarine", 0x66cdaa}, {"mediumblue", 0x0000cd},
+        {"mediumorchid", 0xba55d3}, {"mediumpurple", 0x9370db}, {"mediumseagreen", 0x3cb371},
+        {"mediumslateblue", 0x7b68ee}, {"mediumspringgreen", 0x00fa9a}, {"mediumturquoise", 0x48d1cc},
+        {"mediumvioletred", 0xc71585}, {"midnightblue", 0x191970}, {"mintcream", 0xf5fffa},
+        {"mistyrose", 0xffe4e1}, {"moccasin", 0xffe4b5}, {"navajowhite", 0xffdead}, {"navy", 0x000080},
+        {"oldlace", 0xfdf5e6}, {"olive", 0x808000}, {"olivedrab", 0x6b8e23}, {"orange", 0xffa500},
+        {"orangered", 0xff4500}, {"orchid", 0xda70d6}, {"palegoldenrod", 0xeee8aa}, {"palegreen", 0x98fb98},
+        {"paleturquoise", 0xafeeee}, {"palevioletred", 0xdb7093}, {"papayawhip", 0xffefd5},
+        {"peachpuff", 0xffdab9}, {"peru", 0xcd853f}, {"pink", 0xffc0cb}, {"plum", 0xdda0dd},
+        {"powderblue", 0xb0e0e6}, {"purple", 0x800080}, {"rebeccapurple", 0x663399}, {"red", 0xff0000},
+        {"rosybrown", 0xbc8f8f}, {"royalblue", 0x4169e1}, {"saddlebrown", 0x8b4513}, {"salmon", 0xfa8072},
+        {"sandybrown", 0xf4a460}, {"seagreen", 0x2e8b57}, {"seashell", 0xfff5ee}, {"sienna", 0xa0522d},
+        {"silver", 0xc0c0c0}, {"skyblue", 0x87ceeb}, {"slateblue", 0x6a5acd}, {"slategray", 0x708090},
+        {"slategrey", 0x708090}, {"snow", 0xfffafa}, {"springgreen", 0x00ff7f}, {"steelblue", 0x4682b4},
+        {"tan", 0xd2b48c}, {"teal", 0x008080}, {"thistle", 0xd8bfd8}, {"tomato", 0xff6347},
+        {"turquoise", 0x40e0d0}, {"violet", 0xee82ee}, {"wheat", 0xf5deb3}, {"white", 0xffffff},
+        {"whitesmoke", 0xf5f5f5}, {"yellow", 0xffff00}, {"yellowgreen", 0x9acd32},
     };
     return table;
-}
-
-std::string toLower(const std::string& s) {
-    std::string r = s;
-    for (char& c : r) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return r;
-}
-
-// OpenSCAD's parse_hex_color (ColorUtil.cc): "#rgb", "#rgba", "#rrggbb" or
-// "#rrggbbaa", every character after '#' a hex digit, or nothing at all.
-std::optional<std::array<double, 4>> parseHex(const std::string& hex) {
-    const bool shortForm = hex.size() == 4 || hex.size() == 5;
-    const bool longForm = hex.size() == 7 || hex.size() == 9;
-    if ((!shortForm && !longForm) || hex[0] != '#') return std::nullopt;
-    for (size_t i = 1; i < hex.size(); ++i)
-        if (!std::isxdigit(static_cast<unsigned char>(hex[i]))) return std::nullopt;
-    const size_t stride = shortForm ? 1 : 2;
-    const double channelMax = shortForm ? 15.0 : 255.0;
-    std::array<double, 4> rgba{0.0, 0.0, 0.0, 1.0};
-    for (size_t i = 0; i < (hex.size() - 1) / stride; ++i)
-        rgba[i] = std::stoi(hex.substr(1 + i * stride, stride), nullptr, 16) / channelMax;
-    return rgba;
 }
 
 } // namespace
 
 std::optional<std::array<double, 4>> parseColor(const std::string& text) {
-    // OpenSCAD's parse_color: a name first (case-insensitive; "xkcd:" reaches
-    // the xkcd survey table, falling back to the CSS table), then hex.
-    const std::string name = toLower(text);
-    if (name.rfind("xkcd:", 0) == 0) {
-        const auto& xk = xkcdColorTable();
-        if (auto it = xk.find(name.substr(5)); it != xk.end())
-            return std::array<double, 4>{it->second[0] / 255.0, it->second[1] / 255.0, it->second[2] / 255.0, 1.0};
+    std::string name = text;
+    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (name == "transparent") return {{0.0, 0.0, 0.0, 0.0}};
+
+    if (name[0] == '#') {
+        const size_t digits = name.size() - 1, wide = digits > 4 ? 2 : 1;
+        if ((digits != 3 && digits != 4 && digits != 6 && digits != 8) ||
+            name.find_first_not_of("0123456789abcdef", 1) != std::string::npos)
+            return std::nullopt;
+        std::array<double, 4> rgba{0.0, 0.0, 0.0, 1.0};
+        for (size_t i = 0; i * wide < digits; ++i)
+            rgba[i] = std::stoi(name.substr(1 + i * wide, wide), nullptr, 16) / (wide == 2 ? 255.0 : 15.0);
+        return rgba;
     }
-    // OpenSCAD's own addition to the CSS list: fully transparent black.
-    if (name == "transparent") return std::array<double, 4>{0.0, 0.0, 0.0, 0.0};
-    if (auto it = colorTable().find(name); it != colorTable().end())
-        return std::array<double, 4>{it->second[0], it->second[1], it->second[2], 1.0};
-    return parseHex(text);
+
+    const bool xkcd = name.rfind("xkcd:", 0) == 0;
+    const auto& table = xkcd ? xkcdColorTable() : cssColorTable();
+    const auto found = table.find(xkcd ? name.substr(5) : name);
+    if (found == table.end()) return std::nullopt;
+    // A CSS name's channels are single precision, but for the newest one's: .csg files show it.
+    const bool single = !xkcd && name != "rebeccapurple";
+    const auto channel = [&](int shift) -> double {
+        const int c = found->second >> shift & 0xff;
+        return single ? static_cast<float>(c) / 255.0f : c / 255.0;
+    };
+    return {{channel(16), channel(8), channel(0), 1.0}};
 }
 
 std::array<double, 4> cssColor(const std::string& name, double alpha) {

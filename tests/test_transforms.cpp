@@ -1,3 +1,4 @@
+#include "openscad_cpp_evaluator/css_colors.hpp"
 #include "openscad_cpp_evaluator/evaluator.hpp"
 
 #include "test_helpers.hpp"
@@ -321,8 +322,7 @@ TEST(Color, ShortHexColorParses) {
     EXPECT_FLOAT_EQ((*e.bodies[0].color)[2], 0.0f);
 }
 
-// color() parses as OpenSCAD's builtin_color / parse_color do (ColorNode.cc,
-// ColorUtil.cc at upstream master cc19000e0). Before, an unreadable colour
+// color() reads a colour as OpenSCAD does. Before, an unreadable colour
 // drew white, `transparent` was opaque black, and rebeccapurple, xkcd names
 // and hex with alpha were all unreadable.
 
@@ -419,6 +419,44 @@ TEST(Color, OutOfRangeComponentsAndAlphaWarn) {
               std::string::npos);
     EXPECT_NE(r->log[1].find("color() expects alpha between 0.0 and 1.0. Value of -1.0 is out of range"),
               std::string::npos);
+}
+
+TEST(Color, CssNamesAreSinglePrecisionAndTheRestDouble) {
+    EXPECT_EQ((*parseColor("LightGoldenRodYellow"))[0], 0.9803921580314636);
+    EXPECT_EQ((*parseColor("#fafad2"))[0], 250 / 255.0);
+    EXPECT_EQ((*parseColor("rebeccapurple"))[0], 0x66 / 255.0);
+    EXPECT_EQ((*parseColor("xkcd:light blue"))[1], 0xd0 / 255.0);
+    EXPECT_EQ(parseColor("darkslategrey"), parseColor("darkslategray"));
+}
+
+TEST(Color, WhatOnlyLooksLikeAColorIsNone) {
+    for (const char* text : {"", " red", "red ", "fff", "#", "#12", "#12345", "#1234567", "#123456789", "#12g", "#fff ",
+                             "#+12", "puke", "xkcd:", "xkcd:#fff", "xkcd:transparent"})
+        EXPECT_FALSE(parseColor(text)) << text;
+}
+
+TEST(Color, WhatIsNotANumberInAListIsZero) {
+    expectColor(colorRun("color([true, \"a\", undef]) cube(1);")->e.bodies[0], 0, 0, 0, 1);
+    expectColor(colorRun("color([1, [1], 0, 0.5, 0.7]) cube(1);")->e.bodies[0], 1, 0, 0, 0.5f);
+    expectColor(colorRun("color([]) cube(1);")->e.bodies[0], 1, 1, 1, 1);
+}
+
+TEST(Color, AWarningRoundsTheSinglePrecisionValue) {
+    auto r = colorRun("color([1.05, 2.35, -7.77], 1.04) cube(1);");
+    ASSERT_EQ(r->log.size(), 4u);
+    const char* shown[] = {"1.0", "2.3", "-7.8", "1.0"};
+    for (int i = 0; i < 4; ++i)
+        EXPECT_NE(r->log[i].find(std::string("Value of ") + shown[i] + " is out of range"), std::string::npos) << r->log[i];
+    expectColor(r->e.bodies[0], 1.05f, 2.35f, -7.77f, 1.04f); // used as it is
+}
+
+TEST(Color, AlphaIsCheckedWithoutAColorToo) {
+    auto r = colorRun("color(\"nosuch\", 2) cube(1);");
+    ASSERT_EQ(r->log.size(), 2u);
+    EXPECT_NE(r->log[0].find("Unable to parse color \"nosuch\""), std::string::npos);
+    EXPECT_NE(r->log[1].find("Value of 2.0 is out of range"), std::string::npos);
+    EXPECT_FALSE(r->e.bodies[0].color.has_value());
+    EXPECT_TRUE(colorRun("color(\"red\", 0/0) cube(1);")->log.empty());
 }
 
 TEST(Color, NoChildrenIsEmpty) {

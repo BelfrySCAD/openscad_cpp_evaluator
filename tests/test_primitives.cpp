@@ -317,9 +317,8 @@ TEST(Polyhedron, ClosedButUglyMeshesStillBuildSolids) {
 // old drop-it behaviour -- but now says so instead of vanishing mutely.
 // BelfrySCAD #1127: the skin() of a dovetail whose two 12-point end caps
 // are not flat. How a face that is not flat folds is a choice; the
-// best-shaped-ear rule folded the far cap across its middle where
-// OpenSCAD's libtess2 runs it along an edge, and came out 0.007 larger.
-// Faces now go through libtess2 as OpenSCAD's do. 6.79212 is OpenSCAD
+// first rule here folded the far cap across its middle where OpenSCAD
+// runs it along an edge, and came out 0.007 larger. 6.79212 is OpenSCAD
 // 2026.02's volume for exactly this polyhedron.
 TEST(Polyhedron, FaceThatIsNotFlatFoldsAsOpenScadFoldsIt) {
     Evaluated e = evalSrc("v = [[[0.8, 0, 0], [0.65, 0, 0.158579], [0.65, 0, 0.441421], [1.15, 0, 0.941421], [1.15, 0, 1.05858], [1.00858, 0, 1.2], [-1.00858, 0, 1.2], [-1.15, 0, 1.05858], [-1.15, 0, 0.941421], [-0.65, 0, 0.441421], [-0.65, 0, 0.158579], [-0.8, 0, 0], [0.941667, 0.1, 0], [0.741667, 0.1, 0.2], [0.741667, 0.1, 0.4], [1.24167, 0.1, 0.9], [1.24167, 0.1, 1.1], [1.04167, 0.1, 1.3], [-1.04167, 0.1, 1.3], [-1.24167, 0.1, 1.1], [-1.24167, 0.1, 0.9], [-0.741667, 0.1, 0.4], [-0.741667, 0.1, 0.2], [-0.941667, 0.1, 0], [0.708333, 2.9, 0], [0.508333, 2.9, 0.2], [0.508333, 2.9, 0.4], [1.00833, 2.9, 0.9], [1.00833, 2.9, 1.1], [0.808333, 2.9, 1.3], [-0.808333, 2.9, 1.3], [-1.00833, 2.9, 1.1], [-1.00833, 2.9, 0.9], [-0.508333, 2.9, 0.4], [-0.508333, 2.9, 0.2], [-0.708333, 2.9, 0], [0.55, 3.185, 0], [0.4, 3, 0.158579], [0.4, 3, 0.441421], [0.9, 3, 0.941421], [0.9, 3, 1.05858], [0.758579, 3, 1.2], [-0.758579, 3, 1.2], [-0.9, 3, 1.05858], [-0.9, 3, 0.941421], [-0.4, 3, 0.441421], [-0.4, 3, 0.158579], [-0.55, 3.185, 0]], [[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0], [36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47], [0, 13, 12], [0, 1, 13], [1, 2, 13], [13, 2, 14], [2, 3, 14], [14, 3, 15], [3, 4, 15], [15, 4, 16], [4, 5, 16], [16, 5, 17], [5, 6, 17], [17, 6, 18], [6, 19, 18], [6, 7, 19], [7, 8, 19], [19, 8, 20], [8, 21, 20], [8, 9, 21], [9, 10, 21], [21, 10, 22], [10, 11, 22], [22, 11, 23], [11, 0, 23], [23, 0, 12], [12, 13, 24], [24, 13, 25], [13, 14, 25], [25, 14, 26], [14, 27, 26], [14, 15, 27], [15, 16, 27], [27, 16, 28], [16, 17, 28], [28, 17, 29], [17, 18, 29], [29, 18, 30], [18, 31, 30], [18, 19, 31], [19, 20, 31], [31, 20, 32], [20, 21, 32], [32, 21, 33], [21, 22, 33], [33, 22, 34], [22, 35, 34], [22, 23, 35], [23, 12, 35], [35, 12, 24], [24, 25, 36], [36, 25, 37], [25, 26, 37], [37, 26, 38], [26, 39, 38], [26, 27, 39], [27, 28, 39], [39, 28, 40], [28, 29, 40], [40, 29, 41], [29, 30, 41], [41, 30, 42], [30, 43, 42], [30, 31, 43], [31, 32, 43], [43, 32, 44], [32, 33, 44], [44, 33, 45], [33, 34, 45], [45, 34, 46], [34, 47, 46], [34, 35, 47], [35, 24, 47], [47, 24, 36]]]; polyhedron(points=v[0], faces=v[1]);");
@@ -369,8 +368,7 @@ TEST(Polyhedron, PointsThatAreNotAListWarnAsOpenScadDoes) {
 
 TEST(Polyhedron, FaceWithARepeatedPointIsTheTriangleItReducesTo) {
     // [0,1,2,2] repeats a point, and [0,2,4,3] has point 4 at point 3's
-    // position: each is a triangle once the repeat is dropped, as OpenSCAD's
-    // tessellate_faces drops it. The tetrahedron comes out whole.
+    // position: each is a triangle once the repeat is dropped. The tetrahedron comes out whole.
     std::vector<std::string> log;
     Evaluated e = evalSrc("polyhedron(points=[[0,0,0],[10,0,0],[0,10,0],[0,0,10],[0,0,10]],"
                           " faces=[[0,1,2,2],[0,3,1],[0,2,4,3],[1,3,2]]);",
@@ -406,6 +404,54 @@ TEST(Polyhedron, KeyholeFaceIsTriangulatedByTheEarClipper) {
     EXPECT_EQ(e.bodies[0].body->Status(), manifold::Manifold::Error::NoError);
     EXPECT_NEAR(e.bodies[0].body->Volume(), 168.0, 1e-9);
     EXPECT_EQ(e.bodies[0].body->Genus(), 1);
+}
+
+TEST(Polyhedron, AFaceThatIsNotFlatFoldsAsInOpenScad) {
+    // The split into triangles decides the shape. Volumes and areas of what OpenSCAD 2026.11-RC1 writes.
+    struct Case { const char* code; double volume, area; };
+    const Case cases[] = {
+        {"polyhedron([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 5], [10, 0, 8], [10, 10, 5], [0, "
+         "10, 8]],[[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]]);",
+         700, 468.628},
+        {"polyhedron([[7.0949, 0.0, 0], [2.1399, 6.586, 0], [-3.0965, 2.2497, 0], [-6.8255, -4.959, 0], "
+         "[1.7785, -5.4738, 0], [8.3749, -0.6964, 7.0338], [1.3552, 5.4144, 7.2916], [-3.9912, 1.6857, 8.44], "
+         "[-7.4556, -4.9587, 7.4232], [0.333, -6.2225, 6.1228]],[[0, 1, 2, 3, 4], [9, 8, 7, 6, 5], [0, 5, 6, "
+         "1], [1, 6, 7, 2], [2, 7, 8, 3], [3, 8, 9, 4], [4, 9, 5, 0]]);",
+         677.824, 488.911},
+        {"polyhedron([[8.2603, 0.0, 0], [2.6802, 4.6422, 0], [-3.2846, 5.6891, 0], [-9.8459, 0.0, 0], "
+         "[-3.5613, -6.1683, 0], [2.4256, -4.2012, 0], [8.2603, 0.0, 11.1559], [2.6802, 4.6422, 7.0185], "
+         "[-3.2846, 5.6891, 11.9123], [-9.8459, 0.0, 8.4067], [-3.5613, -6.1683, 7.2933], [2.4256, -4.2012, "
+         "7.7602]],[[0, 1, 2, 3, 4, 5], [11, 10, 9, 8, 7, 6], [0, 6, 7, 1], [1, 7, 8, 2], [2, 8, 9, 3], [3, 9, "
+         "10, 4], [4, 10, 11, 5], [5, 11, 6, 0]]);",
+         1121.64, 665.411},
+        // a face that ends on its first point
+        {"polyhedron([[5.9372, 0.0, 0], [4.7639, 5.9738, 0], [-1.7661, 7.7378, 0], [-6.1438, 2.9587, 0], "
+         "[-7.3593, -3.544, 0], [-1.3084, -5.7326, 0], [3.0362, -3.8073, 0], [5.9372, 0.0, 8.3016], [4.7639, "
+         "5.9738, 10.4387], [-1.7661, 7.7378, 11.9269], [-6.1438, 2.9587, 8.1356], [-7.3593, -3.544, 11.4468], "
+         "[-1.3084, -5.7326, 11.0823], [3.0362, -3.8073, 10.2161]],[[0, 1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, "
+         "8, 7, 13], [0, 7, 8, 1], [1, 8, 9, 2], [2, 9, 10, 3], [3, 10, 11, 4], [4, 11, 12, 5], [5, 12, 13, "
+         "6], [6, 13, 7, 0]]);",
+         1211.03, 696.034},
+    };
+    for (const Case& c : cases) {
+        std::vector<std::string> log;
+        Evaluated e = evalSrc(c.code, [&](const std::string& m) { log.push_back(m); });
+        EXPECT_TRUE(log.empty()) << ::testing::PrintToString(log);
+        ASSERT_EQ(e.bodies.size(), 1u);
+        EXPECT_NEAR(e.bodies[0].body->Volume(), c.volume, c.volume * 1e-4) << c.code;
+        EXPECT_NEAR(e.bodies[0].body->SurfaceArea(), c.area, c.area * 1e-4) << c.code;
+    }
+}
+
+TEST(Polyhedron, AFaceOfHugeCoordinatesFoldsAsASmallOne) {
+    // libtess2 multiplies coordinates in single precision, which overflows from about 1e25. 2^100 and 2^300 are exact.
+    for (int power : {100, 300}) {
+        Evaluated e = evalSrc("s = 2^" + std::to_string(power) + "; polyhedron(s * "
+                              "[[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,5],[10,0,8],[10,10,5],[0,10,8]],"
+                              "[[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]]);");
+        ASSERT_EQ(e.bodies.size(), 1u);
+        EXPECT_NEAR(e.bodies[0].body->Volume() / std::pow(2.0, 3 * power), 700.0, 1e-9) << power;
+    }
 }
 
 // -- sphere(style=) -------------------------------------------------------
