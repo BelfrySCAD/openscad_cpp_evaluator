@@ -143,7 +143,7 @@ std::vector<ColoredBody> generateText(Evaluator& ev, const CSGParams& params, co
     const int segs = static_cast<int>(std::get<double>(params.at("segs")));
     const auto& glyphs = std::get<ListPtr>(params.at("glyphs"))->items;
 
-    std::optional<manifold::CrossSection> cs;
+    std::vector<manifold::CrossSection> drawn;
     for (const Value& gv : glyphs) {
         const auto& placed = std::get<ListPtr>(gv)->items;
         const GlyphId glyph = static_cast<GlyphId>(std::get<double>(placed[0]));
@@ -165,11 +165,10 @@ std::vector<ColoredBody> generateText(Evaluator& ev, const CSGParams& params, co
         // other), so the fill rule is what makes the counter of an 'o' a
         // hole rather than a second filled blob.
         manifold::CrossSection glyphCs(polys, manifold::CrossSection::FillRule::NonZero);
-        glyphCs = glyphCs.Scale(manifold::vec2(scale, scale)).Translate(manifold::vec2(penX, penY));
-        cs = cs ? (*cs + glyphCs) : glyphCs;
+        drawn.push_back(glyphCs.Scale(manifold::vec2(scale, scale)).Translate(manifold::vec2(penX, penY)));
     }
 
-    manifold::CrossSection result = cs.value_or(manifold::CrossSection());
+    manifold::CrossSection result = unionOf(drawn);
     result = result.Translate(manifold::vec2(std::get<double>(params.at("offset_x")), std::get<double>(params.at("offset_y"))));
 
     ColoredBody body;
