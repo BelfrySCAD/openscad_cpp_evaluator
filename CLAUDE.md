@@ -1119,7 +1119,8 @@ grep for `ponytail:`.
   outline, each way, as often as the outline does, or the solid would have a hole: libtess2 merges
   points at one place, adds one where the outline crosses itself and can leave parts out, and such a
   face goes to `earClipFace`. Coordinates above 1e15 are scaled down by a power of two first, as
-  libtess2's float products overflow from about 1e25 and it can then crash or never end.
+  libtess2's float products overflow from about 1e25 and it can then crash or never end. A face a few
+  float steps wide crashed it too: `Margin()` in its `sweep.c` is ours.
 - `mesh_repair()` (also `topology.cpp`) — makes a broken mesh watertight, so geometry that was
   merely *almost* closed can take part in CSG. Another BelfrySCAD extension: nothing in the language
   could repair geometry, and a mesh from a library generator or an import is routinely a few

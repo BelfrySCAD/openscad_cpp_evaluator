@@ -465,6 +465,18 @@ TEST(PolyhedronFaces, FacesTooLargeForSinglePrecisionAreSplit) {
     }
 }
 
+TEST(PolyhedronFaces, AFaceAFewFloatStepsWideIsDrawn) {
+    // Between 4 and the float below it: the sweep's margin rounded away, and
+    // it ran past its own sentinel and crashed.
+    Evaluated e = evalSrc(R"(
+        p = [[4-pow(2,-22),4,0],[8,4,0],[8,4-pow(2,-22),0],[0,4,0],[2,3,5]];
+        polyhedron(p, [[3,2,1,0],[4,0,1],[4,1,2],[4,2,3],[4,3,0]]);
+    )");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    ASSERT_FALSE(e.bodies[0].isDisplayOnly());
+    EXPECT_EQ(e.bodies[0].body->NumTri(), 6u);
+}
+
 TEST(PolyhedronFaces, AThinFaceFarFromTheOriginKeepsItsSide) {
     // Tetrahedra with one edge split into a face 1e-12 wide, which libtess2
     // cannot cover. Rounding at 1e4 gave the ear clipper a normal of its own
