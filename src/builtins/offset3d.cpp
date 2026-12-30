@@ -1136,7 +1136,7 @@ Manifold rightSideOut(const Manifold& v) {
 namespace offset3d_detail {
 
 Manifold withAllPieces(Manifold result, const std::vector<Manifold>& pieces, bool wantInside, double e,
-                       const std::function<Manifold(const Manifold&, const Manifold&)>& join) {
+                       const std::function<Manifold(const Manifold&, const std::vector<Manifold>&)>& join) {
     for (int round = 0; round < 3; ++round) {
         const std::vector<size_t> lost = lostPieces(pieces, result, wantInside, e);
         if (lost.empty()) break;
@@ -1144,7 +1144,7 @@ Manifold withAllPieces(Manifold result, const std::vector<Manifold>& pieces, boo
         for (size_t i : lost) again.push_back(pieces[i]);
         // Onto the finished result, as a leaf: re-running the whole
         // union lost other pieces each round (6, 5, 5 on seed 13).
-        result = join(bare(result), unionPieces(again));
+        result = join(bare(result), again);
     }
     return result;
 }
@@ -1433,8 +1433,12 @@ Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int 
         // short is added again, and the result checked again.
         const double D = std::fabs(d) + 1e-9 * scale;
         const double e = std::min(D, std::max(1e-5 * D, 1e-9 * scale));
-        simple = withAllPieces(simple, ps, d > 0, e,
-                               [&](const Manifold& a, const Manifold& b) { return simplified(join(a, b)); });
+        simple = withAllPieces(simple, ps, d > 0, e, [&](const Manifold& leaf, const std::vector<Manifold>& again) {
+            // In two steps: the union of `again` may not outlive the first, or
+            // Manifold does not merge the two operations into one.
+            const Manifold raw = join(leaf, unionPieces(again));
+            return simplified(raw);
+        });
     }
     timer.lap("lost");
     Manifold res = cleanShells(simple, m, makePieces, d);

@@ -15,7 +15,7 @@ std::vector<vec3> cornerPoints(const vec3& pv, const std::vector<vec3>& ns, doub
 
 // Joins to `result` again what the union lost of the pieces, at most three times.
 Manifold withAllPieces(Manifold result, const std::vector<Manifold>& pieces, bool wantInside, double e,
-                       const std::function<Manifold(const Manifold&, const Manifold&)>& join);
+                       const std::function<Manifold(const Manifold&, const std::vector<Manifold>&)>& join);
 
 Manifold cleanShells(const Manifold& out, const Manifold& A, const std::function<std::vector<Manifold>()>& makePieces,
                      double d);

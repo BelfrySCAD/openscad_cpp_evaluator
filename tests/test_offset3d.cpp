@@ -313,10 +313,10 @@ TEST(Offset3D, APieceTheUnionLostIsAddedAgainThreeTimesAtMost) {
     using offset3d_detail::withAllPieces;
     const std::vector<Manifold> cube{Manifold::Cube({1, 1, 1})};
     int tries = 0;
-    const auto second = [&](const Manifold& a, const Manifold& b) { return ++tries == 2 ? a + b : a; };
+    const auto second = [&](const Manifold& a, const auto& lost) { return ++tries == 2 ? a + lost[0] : a; };
     EXPECT_EQ(withAllPieces(Manifold(), cube, true, 1e-9, second).Volume(), 1);
     EXPECT_EQ(tries, 2);
-    const auto never = [&](const Manifold& a, const Manifold&) { return ++tries, a; };
+    const auto never = [&](const Manifold& a, const auto&) { return ++tries, a; };
     EXPECT_TRUE(withAllPieces(Manifold(), cube, true, 1e-9, never).IsEmpty());
     EXPECT_EQ(tries, 5);
 }
