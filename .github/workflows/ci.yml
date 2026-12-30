@@ -109,16 +109,19 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install bison/flex, Clang and its own llvm-cov
+      # libc++, as on macOS: Clang does not compile CompiledChunk, which holds
+      # a vector of pairs with itself, with libstdc++ 15.
+      - name: Install bison/flex, Clang, its libc++ and llvm-cov
         if: steps.gate.outputs.skip != 'true'
         run: |
-          sudo apt-get update && sudo apt-get install -y bison flex clang llvm
+          sudo apt-get update && sudo apt-get install -y bison flex clang llvm libc++-dev libc++abi-dev
           llvm-config --bindir >> "$GITHUB_PATH"
 
       - name: Build
         if: steps.gate.outputs.skip != 'true'
         run: |
-          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Release -DOSCAD_COVERAGE=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Release -DOSCAD_COVERAGE=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-stdlib=libc++
           cmake --build build-cov -j "$(nproc)" --target oscad_eval_tests
 
       - name: Every branch has a test
