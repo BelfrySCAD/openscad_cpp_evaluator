@@ -794,10 +794,11 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
 
     std::reverse(points.begin(), points.end());
     const std::unique_ptr<TESStesselator, decltype(&tessDeleteTess)> tess(tessNewTess(nullptr), tessDeleteTess);
-    if (!tess) return earClipFace(verts, loop, out);
+    if (OSCAD_NEVER(!tess)) return earClipFace(verts, loop, out);
     tessAddContour(tess.get(), 3, points.data(), sizeof(points[0]), static_cast<int>(n));
-    if (!tessTesselate(tess.get(), TESS_WINDING_ODD, TESS_CONSTRAINED_DELAUNAY_TRIANGLES, 3, 3, nullptr))
-        return earClipFace(verts, loop, out);
+    // Both fail only without memory.
+    const int done = tessTesselate(tess.get(), TESS_WINDING_ODD, TESS_CONSTRAINED_DELAUNAY_TRIANGLES, 3, 3, nullptr);
+    if (OSCAD_NEVER(!done)) return earClipFace(verts, loop, out);
 
     // Each edge of the outline, both ways: how often the outline has it less how often the triangles do.
     std::map<std::pair<size_t, size_t>, int> missing;
@@ -813,7 +814,7 @@ void triangulateFace(const std::vector<std::array<double, 3>>& verts, const std:
         std::array<size_t, 3> tri;
         for (size_t c = 0; c < 3; ++c) {
             const TESSindex v = elements[3 * t + 2 - static_cast<int>(c)];
-            const TESSindex i = v == TESS_UNDEF ? TESS_UNDEF : indices[v];
+            const TESSindex i = OSCAD_NEVER(v == TESS_UNDEF) ? TESS_UNDEF : indices[v];   // a face has three corners
             if (i == TESS_UNDEF) return earClipFace(verts, loop, out);   // a point it added
             tri[c] = loop[n - 1 - static_cast<size_t>(i)];
         }

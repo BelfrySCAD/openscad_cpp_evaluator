@@ -1445,11 +1445,11 @@ std::string exactNum(T v) {
     };
     // to_chars finds the fewest digits that will do; %g then rounds `v` to so
     // many. Just above a power of two that can be another number, which does
-    // not read back: only where one digit more is the most there are.
+    // not read back: only where one digit more is the most there are. Before the 'e' are digits, '-' and '.'.
     const std::string_view shortest = write(buf, std::chars_format::scientific);
     int digits = static_cast<int>(
         std::count_if(shortest.begin(), shortest.begin() + static_cast<std::ptrdiff_t>(shortest.find('e')),
-                      [](char c) { return c >= '0' && c <= '9'; }));
+                      [](char c) { return c >= '0'; }));
     if (digits == kMost - 1 && write(rounded, std::chars_format::scientific, digits - 1) != shortest) digits = kMost;
     return std::string(write(buf, std::chars_format::general, std::max(digits, 6)));
 }

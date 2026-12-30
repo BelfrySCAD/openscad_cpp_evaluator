@@ -21,6 +21,7 @@
 // "offset() in 3D".
 
 #include "openscad_cpp_evaluator/offset3d.hpp"
+#include "offset3d_detail.hpp"
 
 #include "openscad_cpp_evaluator/always.hpp"
 
@@ -285,6 +286,10 @@ vec3 toward(const vec3& p, const vec3& q, double t) {
 
 vec3 miter(const vec3& n1, const vec3& n2) { return (n1 + n2) / (1 + la::dot(n1, n2)); }
 
+} // namespace
+
+namespace offset3d_detail {
+
 // A convex vertex's mitered corner is Q = {x : n.(x - v) <= d}, and its
 // corners are the facets of the polar dual hull(0, n/d) that miss the origin
 // -- O(k log k), where every triple of planes was O(k^3) (3 s at a 64-face
@@ -316,6 +321,12 @@ std::vector<vec3> cornerPoints(const vec3& pv, const std::vector<vec3>& ns, doub
     }
     return out;
 }
+
+} // namespace offset3d_detail
+
+namespace {
+
+using namespace offset3d_detail;
 
 // w cut to every n.x <= o, but only by planes that still cut it: the one it
 // violates most each time, rechecked after every cut. Cutting by each plane in
@@ -1118,6 +1129,10 @@ Manifold rightSideOut(const Manifold& v) {
     return fromMesh(m.V, m.T);
 }
 
+} // namespace
+
+namespace offset3d_detail {
+
 // Each solid and void the union came out with, checked against the definition
 // at one point inside it -- against the convex pieces themselves, which are
 // exact, not their union, which is where rounding went wrong.
@@ -1190,6 +1205,30 @@ Manifold cleanShells(const Manifold& out, const Manifold& A, const std::function
     }
     return res;
 }
+
+// Whether `h` is provably the offset of a convex solid, whose faces moved out are the planes
+// fn.x = fc: one shell, inside every plane (so within the offset), and holding every one of the
+// pieces' `points` (so every piece, and their union).
+bool isConvexOffset(const Manifold& h, const std::vector<vec3>& points, const std::vector<vec3>& fn,
+                    const std::vector<double>& fc, double tol) {
+    if (h.IsEmpty() || h.Genus() != 0 || h.Decompose().size() != 1) return false;
+    const Planes pl = planesOf(h);
+    std::atomic<bool> ok{true};
+    parallelFor(points.size(), [&](size_t a) {
+        for (size_t j = 0; ok && j < pl.n.size(); ++j)
+            if (la::dot(points[a], pl.n[j]) > pl.c[j] + tol) ok = false;
+    });
+    const std::vector<vec3> hv = meshOf(h).V;
+    parallelFor(hv.size(), [&](size_t a) {
+        for (size_t j = 0; ok && j < fn.size(); ++j)
+            if (la::dot(fn[j], hv[a]) > fc[j] + tol) ok = false;
+    });
+    return ok;
+}
+
+} // namespace offset3d_detail
+
+namespace {
 
 // One closed, connected surface with no concave edge: a convex solid (a
 // locally convex closed surface bounds a convex body).
@@ -1342,27 +1381,9 @@ Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int 
             std::vector<vec3> pts;
             for (size_t a = 0; a < all.size(); ++a)
                 if (corner[a]) pts.push_back(all[a]);
-            // Trusted only if provably the offset: one shell, inside every
-            // shifted plane (so within the offset), and holding every piece
-            // vertex (so every piece, and their union). Otherwise the union
-            // runs as for any other input.
-            Manifold h = pts.size() >= 4 ? whitenedHull(pts) : Manifold();
-            bool good = !h.IsEmpty() && h.Genus() == 0 && h.Decompose().size() == 1;
-            if (good) {
-                const Planes pl = planesOf(h);
-                std::atomic<bool> ok{true};
-                parallelFor(all.size(), [&](size_t a) {
-                    for (size_t j = 0; ok && j < pl.n.size(); ++j)
-                        if (la::dot(all[a], pl.n[j]) > pl.c[j] + 10 * tol) ok = false;
-                });
-                const std::vector<vec3> hv = meshOf(h).V;
-                parallelFor(hv.size(), [&](size_t a) {
-                    for (size_t j = 0; ok && j < fn.size(); ++j)
-                        if (la::dot(fn[j], hv[a]) > fc[j] + 10 * tol) ok = false;
-                });
-                good = ok;
-            }
-            if (good) {
+            // Trusted only if provably the offset. Otherwise the union runs as for any other input.
+            const Manifold h = pts.size() >= 4 ? whitenedHull(pts) : Manifold();
+            if (isConvexOffset(h, all, fn, fc, 10 * tol)) {
                 ps.clear();   // nothing for lostPieces() to check: no union ran
                 tools = h;
             } else {
