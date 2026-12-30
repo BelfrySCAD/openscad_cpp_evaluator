@@ -299,6 +299,28 @@ TEST(Offset3D, FacetsOfTheDualInAPlaneWithTheOriginAreNoCorners) {
     }
 }
 
+// The same with nothing to round, so on every processor.
+TEST(Offset3D, PlanesThatMeetInALineOrNotAtAllMakeNoCorner) {
+    using offset3d_detail::cornerPoints;
+    using offset3d_detail::vec3;
+    const vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+    EXPECT_EQ(cornerPoints({0, 0, 0}, {x, -x, y, z}, 1).size(), 2u);
+    // Seven and up go by the dual.
+    EXPECT_EQ(cornerPoints({0, 0, 0}, {z, x, -x, y, -y, {0.6, 0.8, 0}, {-0.6, 0.8, 0}}, 1).size(), 6u);
+}
+
+TEST(Offset3D, APieceTheUnionLostIsAddedAgainThreeTimesAtMost) {
+    using offset3d_detail::withAllPieces;
+    const std::vector<Manifold> cube{Manifold::Cube({1, 1, 1})};
+    int tries = 0;
+    const auto second = [&](const Manifold& a, const auto& lost) { return ++tries == 2 ? a + lost[0] : a; };
+    EXPECT_EQ(withAllPieces(Manifold(), cube, true, 1e-9, second).Volume(), 1);
+    EXPECT_EQ(tries, 2);
+    const auto never = [&](const Manifold& a, const auto&) { return ++tries, a; };
+    EXPECT_TRUE(withAllPieces(Manifold(), cube, true, 1e-9, never).IsEmpty());
+    EXPECT_EQ(tries, 5);
+}
+
 TEST(Offset3D, ShellsTheUnionMadeUpAreDropped) {
     using offset3d_detail::cleanShells;
     const auto box = [](double size, double at) {

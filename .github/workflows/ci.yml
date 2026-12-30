@@ -21,7 +21,8 @@ jobs:
     steps:
       # A release PR changes pyproject.toml's version and nothing else, which
       # no test can see: every step below is skipped and the check passes.
-      - name: Is this only a version bump?
+      - &gate
+        name: Is this only a version bump?
         id: gate
         shell: bash
         env:
@@ -95,6 +96,37 @@ jobs:
       - name: Test
         if: steps.gate.outputs.skip != 'true'
         run: ctest --test-dir build --output-on-failure -C Release
+
+  # Every branch outcome taken by a test, or marked as impossible (CLAUDE.md,
+  # "Branch coverage of the C++ code").
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - *gate
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          submodules: recursive
+
+      # libc++, as on macOS: Clang does not compile CompiledChunk, which holds
+      # a vector of pairs with itself, with libstdc++ 15.
+      - name: Install bison/flex, Clang, its libc++ and llvm-cov
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bison flex clang llvm libc++-dev libc++abi-dev
+          llvm-config --bindir >> "$GITHUB_PATH"
+
+      - name: Build
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Release -DOSCAD_COVERAGE=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-stdlib=libc++
+          cmake --build build-cov -j "$(nproc)" --target oscad_eval_tests
+
+      - name: Every branch has a test
+        if: steps.gate.outputs.skip != 'true'
+        run: tools/coverage.py build-cov
 
   # The WebAssembly build (wasm/): the JS binding and the CLI, and the Python
   # binding tests ported to JS. Emscripten pinned, as every other dependency is.

@@ -323,11 +323,9 @@ class RoofBuilder {
         const Vec2 focus = pointSite(pc);
         const OutlineEdge& line = edges_[sc.source_index()];
         Vec2 n = Vec2{-(line.b - line.a).y, (line.b - line.a).x} / la::length(line.b - line.a);
-        double h = la::dot(focus - line.a, n);
-        if (h < 0) {
-            n = -n;
-            h = -h;
-        }
+        // Of either sign, as it may be 0 but for rounding.
+        const double side = la::dot(focus - line.a, n), h = std::fabs(side);
+        n = n * std::copysign(1.0, side);
         if (h < kTol) return std::nullopt;
         const Vec2 a = info(e.vertex0()).p - focus, b = info(e.vertex1()).p - focus;
         return Parabola{focus, n, h, std::atan2(a.y, a.x), std::atan2(cross2(a, b), la::dot(a, b))};
@@ -878,7 +876,7 @@ class StraightSkeletonRoof {
             if (kept.front() == kept.back()) {
                 kept.pop_back();
                 changed = true;
-            } else if (kept.size() >= 3 && kept[kept.size() - 2] == kept.front()) {
+            } else if (kept[kept.size() - 2] == kept.front()) { // of two, neither is left
                 kept.pop_back();
                 changed = true;
             }
