@@ -317,7 +317,9 @@ std::vector<vec3> cornerPoints(const vec3& pv, const std::vector<vec3>& ns, doub
     for (const auto& t : dual.T) {
         const vec3 a = dual.V[t[0]], b = dual.V[t[1]], c = dual.V[t[2]];
         if (std::min({la::length(a), la::length(b), la::length(c)}) < 1e-12) continue;   // unbounded
-        if (const auto x = solve3(a, b, c, 1, 1, 1)) out.push_back(pv + *x);
+        // One in a plane with the origin has none. As the hull's points are on a grid of 1e-12, it can
+        // seem to have one very far off.
+        if (const auto x = solve3(a, b, c, 1, 1, 1); x && la::length(*x) < 1e9 * d) out.push_back(pv + *x);
     }
     return out;
 }

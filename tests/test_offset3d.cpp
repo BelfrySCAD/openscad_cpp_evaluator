@@ -278,14 +278,24 @@ TEST(Offset3D, TwoDimensionalOffsetIsUnchanged) {
 // What Manifold's rounding does to a union only now and then, handed over directly.
 TEST(Offset3D, FacetsOfTheDualInAPlaneWithTheOriginAreNoCorners) {
     using offset3d_detail::vec3;
-    // A prism of seven sides without a floor: the bottom of its dual is flat, with the origin in it.
-    std::vector<vec3> ns{{0, 0, 1}};
-    for (int i = 0; i < 7; ++i) ns.push_back({std::cos(2 * M_PI * i / 7), std::sin(2 * M_PI * i / 7), 0});
-    const auto corners = offset3d_detail::cornerPoints({1, 2, 3}, ns, 2);
-    ASSERT_EQ(corners.size(), 7u);
-    for (const vec3& c : corners) {
-        EXPECT_NEAR(c.z, 5, 1e-9);
-        EXPECT_NEAR(std::hypot(c.x - 1, c.y - 2), 2 / std::cos(M_PI / 7), 1e-9);
+    // A prism of seven sides without a floor: the bottom of its dual is flat, with the origin in it,
+    // though a tilted one only but for rounding.
+    for (int tilt = 0; tilt < 20; ++tilt) {
+        const double s = std::sin(tilt), c = std::cos(tilt);
+        const vec3 up{0, -s, c};
+        std::vector<vec3> ns{up};
+        for (int i = 0; i < 7; ++i) {
+            const double x = std::cos(2 * M_PI * i / 7), y = std::sin(2 * M_PI * i / 7);
+            ns.push_back({x, y * c, y * s});
+        }
+        const vec3 at{1, 2, 3};
+        const auto corners = offset3d_detail::cornerPoints(at, ns, 2);
+        ASSERT_EQ(corners.size(), 7u) << tilt;
+        for (const vec3& p : corners) {
+            const double z = manifold::la::dot(p - at, up);
+            EXPECT_NEAR(z, 2, 1e-9);
+            EXPECT_NEAR(manifold::la::length(p - at - z * up), 2 / std::cos(M_PI / 7), 1e-9);
+        }
     }
 }
 
