@@ -291,7 +291,7 @@ struct Cell {
     int n[4];                // neighbour across the face opposite v[i]; -1: none
     bool alive = true;
     bool infinite = false;   // has a corner of the outermost tetrahedron
-    bool outside = false;    // reached from outside; a new cell is only if infinite
+    bool outside = false;    // reached from outside, or dead; a new cell is only if infinite
     unsigned gen = 0;        // bumped when the slot is reused, so a stale gate is recognised
     V3 cc{};                 // circumcentre
     double r2 = 0;           // squared circumradius
@@ -414,7 +414,8 @@ private:
                 bound.push_back(b);
             }
         for (int c : cavity) {
-            cells_[c].alive = cells_[c].outside = false;
+            cells_[c].alive = false;
+            cells_[c].outside = true;   // no part of the skin
             free_.push_back(c);
         }
 
@@ -591,7 +592,7 @@ manifold::MeshGL64 Wrapper::skin() const {
     };
     for (size_t c = 0; c < cells_.size(); ++c) {
         const Cell& C = cells_[c];
-        if (!C.alive || C.outside) continue;
+        if (C.outside) continue;
         for (int f = 0; f < 4; ++f) {
             const int nb = C.n[f];
             // The outermost faces are all of infinite cells, which are outside.

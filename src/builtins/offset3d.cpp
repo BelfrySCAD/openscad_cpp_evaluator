@@ -1135,6 +1135,20 @@ Manifold rightSideOut(const Manifold& v) {
 
 namespace offset3d_detail {
 
+Manifold withAllPieces(Manifold result, const std::vector<Manifold>& pieces, bool wantInside, double e,
+                       const std::function<Manifold(const Manifold&, const Manifold&)>& join) {
+    for (int round = 0; round < 3; ++round) {
+        const std::vector<size_t> lost = lostPieces(pieces, result, wantInside, e);
+        if (lost.empty()) break;
+        std::vector<Manifold> again;
+        for (size_t i : lost) again.push_back(pieces[i]);
+        // Onto the finished result, as a leaf: re-running the whole
+        // union lost other pieces each round (6, 5, 5 on seed 13).
+        result = join(bare(result), unionPieces(again));
+    }
+    return result;
+}
+
 // Each solid and void the union came out with, checked against the definition
 // at one point inside it -- against the convex pieces themselves, which are
 // exact, not their union, which is where rounding went wrong.
@@ -1296,6 +1310,7 @@ Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int 
     auto same = [&](const Manifold& s, const Manifold& x, double off, double least) {
         return std::fabs(s.Volume() - x.Volume()) <= off && shape(s, least) == shape(x, least);
     };
+    auto join = [&](const Manifold& a, const Manifold& b) { return d > 0 ? a + b : a - b; };
     auto ifSame = [&](const Manifold& s, const Manifold& x) { return same(s, x, tiny, tiny) ? s : x; };
     auto tidy = [&](const Manifold& x) { return ifSame(bare(x).Simplify(1e-9 * scale), x); };
     // A step narrower than the hair the pieces are grown by has no normal to
@@ -1395,7 +1410,7 @@ Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int 
             tools = unionPieces(ps);
         }
         timer.lap("union");
-        out = d > 0 ? m + tools : m - tools;
+        out = join(m, tools);
         out.NumTri();
         timer.lap("A+-tools");
         makePieces = [&] { return ps; };
@@ -1418,17 +1433,8 @@ Manifold offsetCentered(const Manifold& given, double d, Offset3DMode mode, int 
         // short is added again, and the result checked again.
         const double D = std::fabs(d) + 1e-9 * scale;
         const double e = std::min(D, std::max(1e-5 * D, 1e-9 * scale));
-        for (int round = 0; round < 3; ++round) {
-            const std::vector<size_t> lost = lostPieces(ps, simple, d > 0, e);
-            if (lost.empty()) break;
-            std::vector<Manifold> again;
-            for (size_t i : lost) again.push_back(ps[i]);
-            // Onto the finished result, as a leaf: re-running the whole
-            // union lost other pieces each round (6, 5, 5 on seed 13).
-            const Manifold leaf = bare(simple);
-            const Manifold raw = d > 0 ? leaf + unionPieces(again) : leaf - unionPieces(again);
-            simple = simplified(raw);
-        }
+        simple = withAllPieces(simple, ps, d > 0, e,
+                               [&](const Manifold& a, const Manifold& b) { return simplified(join(a, b)); });
     }
     timer.lap("lost");
     Manifold res = cleanShells(simple, m, makePieces, d);
