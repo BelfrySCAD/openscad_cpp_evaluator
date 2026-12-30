@@ -93,6 +93,9 @@ TEST(BcovOperators, AWarningNamesTheOperandsAsTheyWereCompared) {
         {"echo([0,[[1,true]]] <= [0,[[1,undef]]]);",
          {"WARNING: undefined operation (undefined < bool)\n\tin vector comparison at index 1\n\tin vector comparison at index 0\n\tin vector comparison at index 1 in file <string>, line 1",
           "ECHO: undef"}},
+        {"echo([[1]] < [1]);",
+         {"WARNING: undefined operation (vector < number)\n\tin vector comparison at index 0 in file <string>, line 1",
+          "ECHO: undef"}},
         {"echo([1] <= [0:2]);",
          {"WARNING: undefined operation (vector <= range) in file <string>, line 1",
           "ECHO: undef"}},
@@ -828,6 +831,7 @@ TEST(BcovApi, NullListsAndObjectsReadAsEmpty) {
     EXPECT_FALSE(std::get<bool>(ev.applyBinaryOp(K::LessThanOp, one, none, pos)));
     // Nested too, and equal to another null or an empty list: then the 1 and 2 after it decide.
     const Value empty{makeList()}, null1{makeList({none, Value{1.0}})};
+    EXPECT_FALSE(std::get<bool>(ev.applyBinaryOp(K::LessThanOp, empty, none, pos)));
     for (const Value& e : {none, empty})
         EXPECT_TRUE(std::get<bool>(ev.applyBinaryOp(K::GreaterThanOp, Value{makeList({e, Value{2.0}})}, null1, pos)));
     const Value undef{};
@@ -880,6 +884,16 @@ TEST(BcovApi, AFunctionFromAnotherRunIsALocatedError) {
         EXPECT_EQ(std::string(e.what()).find("ERROR: internal error: this code could not be compiled in file <string>, line 1"),
                   0u) << e.what();
     }
+}
+
+TEST(BcovApi, ANullListIsNoColor) {
+    auto ast = parseSrc("color($c) cube(1);");
+    auto scope = oscad::buildScopes(ast);
+    EvalContext ctx = EvalContext::makeRoot(scope.get());
+    Evaluator ev;
+    const auto bodies = ev.evaluate(ast, ctx, {{"$c", Value{ListPtr{}}}});
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_EQ(bodies[0].color, (std::array<float, 4>{1, 1, 1, 1}));   // as for an empty list
 }
 
 TEST(BcovApi, AProductOfNullListsSaysWhatWasMultiplied) {

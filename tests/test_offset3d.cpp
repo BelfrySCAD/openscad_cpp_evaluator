@@ -7,6 +7,7 @@
 
 #include <cmath>
 
+#include "../src/builtins/offset3d_detail.hpp"
 #include "test_helpers.hpp"
 
 using namespace oscadeval;
@@ -272,4 +273,63 @@ TEST(Offset3D, TwoDimensionalOffsetIsUnchanged) {
     Evaluated e = evalSrc("linear_extrude(1) offset(delta=1) square(10);");
     ASSERT_EQ(e.bodies.size(), 1u);
     EXPECT_NEAR(e.bodies[0].body->Volume(), 144, 1e-9);
+}
+
+// What Manifold's rounding does to a union only now and then, handed over directly.
+TEST(Offset3D, FacetsOfTheDualInAPlaneWithTheOriginAreNoCorners) {
+    using offset3d_detail::vec3;
+    // A prism of seven sides without a floor: the bottom of its dual is flat, with the origin in it,
+    // though a tilted one only but for rounding.
+    for (int tilt = 0; tilt < 20; ++tilt) {
+        const double s = std::sin(tilt), c = std::cos(tilt);
+        const vec3 up{0, -s, c};
+        std::vector<vec3> ns{up};
+        for (int i = 0; i < 7; ++i) {
+            const double x = std::cos(2 * M_PI * i / 7), y = std::sin(2 * M_PI * i / 7);
+            ns.push_back({x, y * c, y * s});
+        }
+        const vec3 at{1, 2, 3};
+        const auto corners = offset3d_detail::cornerPoints(at, ns, 2);
+        ASSERT_EQ(corners.size(), 7u) << tilt;
+        for (const vec3& p : corners) {
+            const double z = manifold::la::dot(p - at, up);
+            EXPECT_NEAR(z, 2, 1e-9);
+            EXPECT_NEAR(manifold::la::length(p - at - z * up), 2 / std::cos(M_PI / 7), 1e-9);
+        }
+    }
+}
+
+TEST(Offset3D, ShellsTheUnionMadeUpAreDropped) {
+    using offset3d_detail::cleanShells;
+    const auto box = [](double size, double at) {
+        return Manifold::Cube({size, size, size}, true).Translate({at, 0, 0});
+    };
+    const Manifold part = box(10, 0);
+    const auto none = [] { return std::vector<Manifold>(); };
+    // Grown to 12: a void inside the part itself.
+    EXPECT_NEAR(cleanShells(box(12, 0) - box(2, 0), part, none, 1).Volume(), 1728, 1e-9);
+    // Shrunk to 8: a void in no piece taken out, and a solid outside the part.
+    EXPECT_NEAR(cleanShells(box(8, 0) - box(2, 0), part, none, -1).Volume(), 512, 1e-9);
+    EXPECT_NEAR(cleanShells(box(8, 0) + box(2, 20), part, none, -1).Volume(), 512, 1e-9);
+    // One that a piece does take out stays.
+    EXPECT_NEAR(cleanShells(box(8, 0) - box(2, 0), part, [&] { return std::vector{box(2, 0)}; }, -1).Volume(), 504,
+                1e-9);
+}
+
+TEST(Offset3D, AHullIsTheOffsetOnlyIfItIsOneSolidThatFits) {
+    using offset3d_detail::isConvexOffset;
+    using offset3d_detail::vec3;
+    const std::vector<vec3> planes{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const std::vector<double> at(6, 1.0);
+    const std::vector<vec3> corners{{1, 1, 1}, {-1, -1, -1}};
+    const auto fits = [&](const Manifold& h) { return isConvexOffset(h, corners, planes, at, 1e-8); };
+    const Manifold cube = Manifold::Cube({2, 2, 2}, true);
+    EXPECT_TRUE(fits(cube));
+    EXPECT_FALSE(fits(Manifold()));
+    EXPECT_FALSE(fits(cube - Manifold::Cube({1, 1, 4}, true)));                  // a hole through it
+    EXPECT_FALSE(fits(cube + Manifold::Cube({1, 1, 1}).Translate({5, 0, 0})));   // two solids
+    // Two again, whose genus adds up to that of one.
+    EXPECT_FALSE(fits(cube - Manifold::Cube({1, 1, 4}, true) + Manifold::Cube({1, 1, 1}).Translate({5, 0, 0})));
+    EXPECT_FALSE(fits(Manifold::Cube({1, 1, 1}, true)));                         // short of a corner
+    EXPECT_FALSE(fits(Manifold::Cube({2, 2, 3}, true)));                         // past a plane
 }

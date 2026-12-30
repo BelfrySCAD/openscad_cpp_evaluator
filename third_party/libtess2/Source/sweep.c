@@ -30,6 +30,7 @@
 */
 
 #include <assert.h>
+#include <math.h>
 #include <stddef.h>
 #include <setjmp.h>		/* longjmp */
 
@@ -1106,6 +1107,18 @@ static void AddSentinel( TESStesselator *tess, TESSreal smin, TESSreal smax, TES
 }
 
 
+static TESSreal Margin( TESSreal lo, TESSreal hi )
+/*
+* How far outside the bounds a sentinel is. Not in the original: at a power of
+* two, bounds a few float steps apart had a margin that rounded away, and the
+* sweep then ran past the sentinel and crashed.
+*/
+{
+	TESSreal size = hi - lo;
+	TESSreal least = (TESSreal)1e-6 * (TESSreal)( fabs(hi) > fabs(lo) ? fabs(hi) : fabs(lo) );
+	return size > least ? size : least > 0 ? least : (TESSreal)0.01;
+}
+
 static void InitEdgeDict( TESStesselator *tess )
 /*
 * We maintain an ordering of edge intersections with the sweep line.
@@ -1118,15 +1131,13 @@ static void InitEdgeDict( TESStesselator *tess )
 	tess->dict = dictNewDict( &tess->alloc, tess, (int (*)(void *, DictKey, DictKey)) EdgeLeq );
 	if (tess->dict == NULL) longjmp(tess->env,1);
 
-	w = (tess->bmax[0] - tess->bmin[0]);
-	h = (tess->bmax[1] - tess->bmin[1]);
-
-        /* If the bbox is empty, ensure that sentinels are not coincident by
-           slightly enlarging it. */
-	smin = tess->bmin[0] - (w > 0 ? w : 0.01);
-        smax = tess->bmax[0] + (w > 0 ? w : 0.01);
-        tmin = tess->bmin[1] - (h > 0 ? h : 0.01);
-        tmax = tess->bmax[1] + (h > 0 ? h : 0.01);
+	/* Sentinels must not be coincident, even if the bbox is empty. */
+	w = Margin( tess->bmin[0], tess->bmax[0] );
+	h = Margin( tess->bmin[1], tess->bmax[1] );
+	smin = tess->bmin[0] - w;
+	smax = tess->bmax[0] + w;
+	tmin = tess->bmin[1] - h;
+	tmax = tess->bmax[1] + h;
 
 	AddSentinel( tess, smin, smax, tmin );
 	AddSentinel( tess, smin, smax, tmax );

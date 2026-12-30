@@ -344,6 +344,7 @@ TEST(BcovValues, OnlyValuesOfOneOrderedTypeAreComparable) {
     EXPECT_TRUE(oscComparable(l, l));
     EXPECT_FALSE(oscComparable(l, n));
     EXPECT_TRUE(oscComparable(Value{OscRange{}}, Value{OscRange{}}));
+    EXPECT_FALSE(oscComparable(Value{OscRange{}}, l));
 }
 
 TEST(BcovValues, ListAtThrowsPastTheEnd) {

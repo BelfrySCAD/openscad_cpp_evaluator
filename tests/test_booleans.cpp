@@ -465,6 +465,18 @@ TEST(PolyhedronFaces, FacesTooLargeForSinglePrecisionAreSplit) {
     }
 }
 
+TEST(PolyhedronFaces, AFaceAFewFloatStepsWideIsDrawn) {
+    // Between 4 and the float below it: the sweep's margin rounded away, and
+    // it ran past its own sentinel and crashed.
+    Evaluated e = evalSrc(R"(
+        p = [[4-pow(2,-22),4,0],[8,4,0],[8,4-pow(2,-22),0],[0,4,0],[2,3,5]];
+        polyhedron(p, [[3,2,1,0],[4,0,1],[4,1,2],[4,2,3],[4,3,0]]);
+    )");
+    ASSERT_EQ(e.bodies.size(), 1u);
+    ASSERT_FALSE(e.bodies[0].isDisplayOnly());
+    EXPECT_EQ(e.bodies[0].body->NumTri(), 6u);
+}
+
 TEST(PolyhedronFaces, AThinFaceFarFromTheOriginKeepsItsSide) {
     // Tetrahedra with one edge split into a face 1e-12 wide, which libtess2
     // cannot cover. Rounding at 1e4 gave the ear clipper a normal of its own
@@ -2527,12 +2539,16 @@ TEST(Union2dColor, AColourComesBackAfterAnother) {
 
 // One statement with two colours: it covers what came before it, not itself.
 TEST(Union2dColor, AStatementOfTwoColoursCoversWhatCameBefore) {
-    Evaluated e = evalSrc(
-        "union() { color(\"red\") square(10);"
-        "for (i=[0, 1]) color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }");
-    const auto parts = colouredAreas(e.bodies);
-    ASSERT_EQ(parts.size(), 2u);
-    EXPECT_EQ(parts[0].first, kRed);
-    EXPECT_NEAR(parts[0].second, 50.0 + 100.0, 1e-6);
-    EXPECT_NEAR(parts[1].second, 100.0, 1e-6);
+    // Whichever of the two comes first.
+    for (const char* order : {"[0, 1]", "[1, 0]"}) {
+        Evaluated e = evalSrc(
+            "union() { color(\"red\") square(10);"
+            "for (i=" + std::string(order) +
+            ") color(i == 0 ? \"blue\" : \"red\") translate([i == 0 ? 5 : 12, 0]) square(10); }");
+        const auto parts = colouredAreas(e.bodies);
+        ASSERT_EQ(parts.size(), 2u);
+        EXPECT_EQ(parts[0].first, kRed);
+        EXPECT_NEAR(parts[0].second, 50.0 + 100.0, 1e-6);
+        EXPECT_NEAR(parts[1].second, 100.0, 1e-6);
+    }
 }
