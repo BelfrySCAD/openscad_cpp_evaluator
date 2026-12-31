@@ -1,5 +1,7 @@
 # openscad_cpp_evaluator
 
+[![Branch coverage: 100%](https://img.shields.io/badge/branch_coverage-100%25-brightgreen)](https://github.com/BelfrySCAD/openscad_cpp_evaluator/actions/workflows/ci.yml)
+
 A C++20 port of [`openscad_evaluator`](https://github.com/BelfrySCAD) (Python): an AST-walking
 geometry engine that takes a parsed OpenSCAD AST and produces [Manifold](https://github.com/elalish/manifold)
 CSG geometry, ready to export to STL/OBJ/OFF/3MF or hand off to a renderer.
